@@ -1,4 +1,4 @@
-# qchain technical whitepaper (v13.2)
+# qchain technical whitepaper (v0.16.2)
 
 Status: research prototype. Not audited, not production-ready, no real value should ever depend on it.
 This document describes what the code in this repository does; anything not implemented is listed in
@@ -159,7 +159,7 @@ Reward split: the proposer's block reward is shared pro rata between the validat
 delegators; the validator takes its commission on the delegators' part; integer-division dust goes to the
 validator. `supply = genesis + minted - burned` is asserted in the self-test.
 
-The block reward in the previous README said "100"; the code has always used 1,000. v13 keeps the code value
+The block reward in the previous README said "100"; the code has always used 1,000. v0.13 keeps the code value
 (changing it would change every economic test) and corrects the documentation. The reward is a placeholder
 for a testnet; there is no inflation schedule or fee market design.
 
@@ -234,7 +234,7 @@ of separate servers.
 | 10,000 wallets in genesis (408 KB genesis, created in 5 s), 3,000 transfers (16 parallel CLI processes) | 3,000/3,000 finalized in 238 s (about 12.6 tx/s, limited by one CLI process per transaction); height 14 to 217 with no round change; a sample of 400 of the 4,834 touched wallets read from a second node matched exactly |
 | Restart with the 10,000-wallet state | all 4 nodes recovered from disk at height 217 and kept finalizing (about 25 s to replay) |
 | `qchain bench`, 2,000 pre-signed nonce-chained transfers, 8 connections | 2,000/2,000 finalized, 0 rejects, all blocks in round 0, about 41 tx/s end to end |
-| **100,000 transfers** between 10,000 genesis wallets (v13.1) | **100,000/100,000 finalized in 543 s (about 184 tx/s; v13.0: 642 s)**; 415 blocks all in round 0; 0 rejected blocks; all 4 nodes on the same tip; all 10,000 balances exact; supply matched |
+| **100,000 transfers** between 10,000 genesis wallets (v0.13.1) | **100,000/100,000 finalized in 543 s (about 184 tx/s; v0.13.0: 642 s)**; 415 blocks all in round 0; 0 rejected blocks; all 4 nodes on the same tip; all 10,000 balances exact; supply matched |
 | Browser wallet, two wallets (create, faucet, send, receive, history, overspend, bad address, stake, wrong password, unlock) | 11/11 checks passed |
 
 Performance fixes found by these runs are listed in `RELEASE_NOTES.md` (addenda 2 and 3).
@@ -246,6 +246,6 @@ checked all 10,000 balances and total supply.
 
 **Finding fixed.** A leader used to place the whole mempool in one block. A 1,456-transaction block took longer to
 verify than the propose timeout and needed 3 rounds before it finalized: safety and liveness held, but the delay was
-large. Leaders now propose at most 300 transactions (`MAX_PROPOSE_TXS`). This is local policy. Since v13.1 there is also a
+large. Leaders now propose at most 300 transactions (`MAX_PROPOSE_TXS`). This is local policy. Since v0.13.1 there is also a
 consensus rule: every node rejects a block with more than 1,000 transactions (`MAX_BLOCK_TXS`), so a malicious
 leader cannot force slow verification with an oversized block.

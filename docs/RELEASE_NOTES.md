@@ -79,17 +79,17 @@ Not audited. Wire-compatible with v0.13 (no change to blocks, votes or the netwo
 - Still not done: a checkpoint published on a public Bitcoin network (needs a funded wallet), automatic
   publication.
 
-## v13 (Cargo version 0.13.0) — consensus rewrite, hardening, tests, docs
+## v0.13 (Cargo version 0.13.0) — consensus rewrite, hardening, tests, docs
 
-Not audited. Not production-ready. **Wire-incompatible with v12** (new vote, proposal and handshake formats;
-all nodes of a network must upgrade together; v12 data directories can be replayed only if started from
-genesis, v12 `lock.bin` is ignored).
+Not audited. Not production-ready. **Wire-incompatible with v0.12** (new vote, proposal and handshake formats;
+all nodes of a network must upgrade together; v0.12 data directories can be replayed only if started from
+genesis, v0.12 `lock.bin` is ignored).
 
 ### Consensus (the main change)
 - Replaced the single-vote-per-height protocol by Tendermint-style propose / prevote / precommit with locking,
   unlocking by proof of lock, growing timeouts, round skipping and decide-in-any-round, as a pure state machine
   (`src/consensus.rs`) with a thin node adapter.
-- **Fixed the v12 liveness hole**: an equivocating leader could split honest votes (e.g. 2-2 of 4 validators)
+- **Fixed the v0.12 liveness hole**: an equivocating leader could split honest votes (e.g. 2-2 of 4 validators)
   and stall a height forever, because honest validators could never change their vote. Test:
   `sim_equivocating_leader_split_vote_recovers`.
 - New signed formats: votes bind chain id, kind, height, round and value; proposals are signed by the round's
@@ -132,7 +132,7 @@ genesis, v12 `lock.bin` is ignored).
   (block reward; DEPLOY referenced a wrong archive name, `qchain-v7.tar.gz`); DEPLOY gained validator
   operating rules and the anchoring procedure.
 
-### Files changed vs v12
+### Files changed vs v0.12
 `Cargo.toml`, `Cargo.lock`, `README.md`, `DEPLOY.md`, `src/main.rs`, `src/crypto.rs`, `src/chain.rs`,
 `src/consensus.rs` (new), `src/consensus/tests.rs` (new), `src/node.rs`, `src/p2p.rs`, `src/api.rs`,
 `src/client.rs`, `src/demo.rs`, `src/anchor.rs`, `testnet-byzantine.sh` (new), `docs/*` (new).
@@ -141,7 +141,7 @@ genesis, v12 `lock.bin` is ignored).
 See `docs/SECURITY.md`. Most important: leader equivocation and lock violations are not slashable; vote gossip
 does not scale to large validator sets; no SPV/publishing for Bitcoin anchoring; seeds are unencrypted on disk.
 
-## v13 addendum: load test findings
+## v0.13 addendum: load test findings
 
 Measured on one 2-core machine running 4 validators (not a realistic deployment):
 
@@ -152,7 +152,7 @@ Measured on one 2-core machine running 4 validators (not a realistic deployment)
 - After the fix: 2000 transactions, all rounds 0, 41 tx/s end-to-end. That figure is bounded by the client's submit pacing (the node limits each client to 50 requests/s), not a measured chain maximum.
 - Per-client rate limiting was confirmed: a polling client that exceeded 50 requests/s was disconnected.
 
-## v13 addendum 2: why 100,000 transactions were slow on 2 cores, and what was fixed
+## v0.13 addendum 2: why 100,000 transactions were slow on 2 cores, and what was fixed
 
 Measured with `cargo test --release scale_probe -- --ignored --nocapture` (ML-DSA-65 verify = 0.15 ms):
 
@@ -170,7 +170,7 @@ Measured with `cargo test --release scale_probe -- --ignored --nocapture` (ML-DS
 
 Observed after fixes 1 and 2 (same machine): 8,000 transactions, 8,000 finalized, all round 0, about 98 tx/s end to end (was 41). A 100,000-transaction streaming run was started; 31,200 transactions in 180 blocks finalized with no rejected blocks and no panics before all processes (nodes and bench) disappeared at once. No error appears in any log, so this looks like the sandbox stopping background processes, but that was not proven and the 100,000 run was NOT completed. Do not cite a 100,000-transaction result.
 
-## v13 addendum 3: 100,000 transactions completed
+## v0.13 addendum 3: 100,000 transactions completed
 
 Three more per-block costs were measured (`per_block_mempool_costs` probe, 10,000 pending) and removed:
 
@@ -192,10 +192,10 @@ The bench now signs on all cores and waits for finality with one status request 
 
 Still not measured: separate servers over the internet, more validators, long-run state growth. `state_root` (whole-state hash, 72 ms at 10,000 accounts) and the 300-transaction proposer cap with a 1 s block time remain the limits.
 
-## v13.1: bug fixes after the 100,000-transaction run
+## v0.13.1: bug fixes after the 100,000-transaction run
 
-Consensus-format change: the state root and two block rules changed, so v13.1 nodes cannot follow a chain
-created by v13.0. Start testnets from a fresh genesis.
+Consensus-format change: the state root and two block rules changed, so v0.13.1 nodes cannot follow a chain
+created by v0.13.0. Start testnets from a fresh genesis.
 
 - **Leader equivocation is now slashable.** New `ProposalEvidence` transaction: two different signed
   proposals for one height and round. Nodes submit it automatically when they see the second proposal.
@@ -214,16 +214,16 @@ created by v13.0. Start testnets from a fresh genesis.
   `blocks.bin`, which would have erased the stored chain on every restart; it is now `truncate(false)` with a
   comment.
 
-Verification of v13.1 (all run and observed in this session):
+Verification of v0.13.1 (all run and observed in this session):
 - `cargo fmt --check` clean; `cargo clippy --release` 0 warnings; `cargo test` 64 passed, 0 failed (2 ignored
   timing probes); `QCHAIN_FUZZ_SEEDS=3000` simulation 11 passed; `qchain selftest` ALL CHECKS PASSED.
 - Live scripts, all exit 0: testnet.sh, testnet-delegate.sh, testnet-genesis.sh, testnet-anchor.sh,
   testnet-recovery.sh, testnet-public.sh, testnet-leader.sh (new), testnet-byzantine.sh.
 - 100,000 transfers on a fresh 10,000-wallet network: 100,000/100,000 finalized in 543 s (about 184 tx/s,
-  was 156 in v13.0), 415 blocks all in round 0, 0 rejected blocks, 0 panics, all 4 nodes on the same tip,
+  was 156 in v0.13.0), 415 blocks all in round 0, 0 rejected blocks, 0 panics, all 4 nodes on the same tip,
   all 10,000 balances exact, supply = 10,001,815,000 as expected.
 
-## v13.2: encrypted keys and a deployment kit
+## v0.13.2: encrypted keys and a deployment kit
 
 - **Key files encrypted at rest** (`src/keystore.rs`): `qchain-key-v1:salt:nonce:ciphertext`, key derived
   with Argon2id (64 MiB, 3 passes) and the seed sealed with ChaCha20-Poly1305 (format tag as associated
@@ -240,12 +240,12 @@ Verification of v13.1 (all run and observed in this session):
   `deploy/test-setup.sh` rehearses it with four servers plus a joiner on one machine, starting each node with
   the unit's exact command line and credential. systemd itself was not run (the test machine has no systemd),
   and nothing has been deployed to a real server.
-- **Leader rotation fix (consensus rule).** `testnet-byzantine.sh` failed once in v13.2 testing: after a
+- **Leader rotation fix (consensus rule).** `testnet-byzantine.sh` failed once in v0.13.2 testing: after a
   restart, rounds 1-5 of height 20 all picked the same offline validator as leader (each round was an
   independent random pick), costing about 30 s of growing timeouts. Round 0 is still a stake-weighted random
   pick; later rounds now rotate through the active set, so f offline validators waste at most f rounds in a
-  row. Test `leader_rotation_is_round_robin_and_round0_weighted`. This changes who may propose, so v13.2
-  nodes cannot follow a v13.1 chain.
+  row. Test `leader_rotation_is_round_robin_and_round0_weighted`. This changes who may propose, so v0.13.2
+  nodes cannot follow a v0.13.1 chain.
 
 ## Cryptography proof (docs/CRYPTO_PROOF.md)
 

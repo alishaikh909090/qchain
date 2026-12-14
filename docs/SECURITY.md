@@ -1,4 +1,4 @@
-# Security assumptions and known limitations (v13)
+# Security assumptions and known limitations (v0.16.2)
 
 qchain is a research prototype. It has **not** been independently audited. Nothing here is a claim of
 production readiness. This file lists what the design assumes and what is known to be missing.
@@ -35,7 +35,7 @@ load, or against an adversary who adapts to the implementation. A simulation pro
 ## Known limitations and vulnerabilities
 
 Consensus
-- Leader equivocation (two signed proposals in one round) is slashable since v13.1 (`ProposalEvidence`).
+- Leader equivocation (two signed proposals in one round) is slashable since v0.13.1 (`ProposalEvidence`).
 - **No "amnesia" evidence**: a validator that violates the locking rule (votes for a block conflicting with its
   lock without a proof of lock) is not provably punishable with the current evidence format. Safety against
   < 1/3 faulty does not depend on it, but accountability is incomplete.
@@ -59,8 +59,8 @@ Cryptography
 - X25519 is classical; the hybrid is only as strong as ML-KEM against a quantum attacker, by design.
 - Handshake identities are not tied to the validator set: any key may connect; authorization is by signed
   consensus messages, not by connection.
-- The transport has no protocol-version negotiation; v13 changed the handshake signing contexts and wire
-  messages, so v13 nodes cannot talk to v12 nodes.
+- The transport has no protocol-version negotiation; v0.13 changed the handshake signing contexts and wire
+  messages, so v0.13 nodes cannot talk to v0.12 nodes.
 - The browser wallet is a JS implementation; its key is exposed to any code running in that page's origin.
 
 Economics

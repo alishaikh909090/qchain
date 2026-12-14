@@ -1368,6 +1368,7 @@ impl Node {
                     "round": self.eng.round(),
                     "peers": self.peers.values().filter(|p| p.node).count(),
                     "known_peers": self.known_peers.len(),
+                    "version": env!("CARGO_PKG_VERSION"),
                     "mempool": self.mempool.len(),
                     "validators": s.active_set().len(),
                     "total_stake": s.total_power(),
@@ -1721,8 +1722,9 @@ pub fn run(dir: &Path, o: NodeOpts) {
         .or_else(|| Some(o.listen.clone()))
         .filter(|a| valid_peer_addr(a));
     println!(
-        "[{}] qchain node up  addr={}  chain_id={}  height={}  validator={}  advertise={}  http={}",
+        "[{}] qchain {} node up  addr={}  chain_id={}  height={}  validator={}  advertise={}  http={}",
         o.key,
+        env!("CARGO_PKG_VERSION"),
         short(&me),
         g.chain_id,
         chain.height(),

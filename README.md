@@ -1,4 +1,4 @@
-# qchain: post-quantum proof-of-stake L1 prototype (v13.2)
+# qchain: post-quantum proof-of-stake L1 prototype (v0.16.2)
 
 > Research prototype. **Not audited, not production-ready.** Read `docs/SECURITY.md` for assumptions and known limitations before relying on anything here.
 
@@ -15,7 +15,7 @@ Docs: [`docs/WHITEPAPER.md`](docs/WHITEPAPER.md) (design) · [`docs/ARCHITECTURE
 | Consensus | Tendermint-style BFT (propose / prevote / precommit, locking, rounds); >2/3 of staked coins = final | no reorgs; halts instead of forking while <1/3 of stake is faulty. Tested by simulation + live multi-process runs, not audited |
 | Sybil resistance | Proof-of-stake, stake-weighted voting and leader choice | attacking costs real coins |
 
-## Public testnet features (v5)
+## Public testnet features (since v0.5)
 - Peer discovery: give a node one `--seeds` address; it learns and dials the rest, and remembers peers across restarts
 - DoS limits: inbound connection cap, per-peer rate limit with identity ban, bounded send queues, per-sender mempool cap
 - `qchain keygen` (key never leaves your machine), `qchain fetch-genesis`, HTTP API + web explorer + faucet (`--http`, `--faucet`)
@@ -23,7 +23,7 @@ Docs: [`docs/WHITEPAPER.md`](docs/WHITEPAPER.md) (design) · [`docs/ARCHITECTURE
 - `./testnet-leader.sh`: a leader signs two different proposals and is slashed
 - `deploy/test-setup.sh`: rehearses the server setup kit (`deploy/setup-node.sh`, encrypted keys, systemd unit)
 
-## Bitcoin anchoring (v5)
+## Bitcoin anchoring (since v0.5)
 Closes the long-range attack: old validators who unstaked could secretly sign a forged history that a new node can't tell apart. Bitcoin's hash-based proof-of-work gives an independent record of the real one.
 - `qchain checkpoint` prints a 48-byte OP_RETURN payload (`QCH2 | chain id | height | block hash`) every 10 blocks, with the bitcoin-cli commands to publish it. The chain id stops an anchor from one network being replayed for another.
 - `qchain verify-anchor --txhex <raw bitcoin tx>` strictly parses the transaction and compares its anchor with a node's history (MATCH / MISMATCH; wrong chain id refused).
@@ -39,7 +39,7 @@ Closes the long-range attack: old validators who unstaked could secretly sign a 
 - Double-signing (two different prevotes or precommits for one height and round): provable on-chain, so 100% of stake (including unbonding coins) is slashed and the validator is tombstoned forever. Reporter gets 10%, the rest is burned. Nodes detect and report automatically.
 - Downtime: 10 consecutive missed blocks means jailed + 1% slashed; after 15 blocks the node auto-submits `Unjail`
 - Unstake: coins locked 20 blocks and still slashable (so you can't misbehave and run)
-- Block reward: **1,000** per block (`BLOCK_REWARD` in chain.rs), shared between the proposer's own stake and its delegators (minus commission), plus fees. (Earlier READMEs said 100; the code has always minted 1,000 and v13 corrects the documentation, see docs/WHITEPAPER.md §5.)
+- Block reward: **1,000** per block (`BLOCK_REWARD` in chain.rs), shared between the proposer's own stake and its delegators (minus commission), plus fees. (Earlier READMEs said 100; the code has always minted 1,000 and v0.13 corrects the documentation, see docs/WHITEPAPER.md §5.)
 - Supply invariant (checked in selftest): genesis + minted - burned = on-chain total
 
 ## Run

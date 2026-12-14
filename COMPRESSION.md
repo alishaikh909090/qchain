@@ -2,7 +2,7 @@
 
 Measured with `qchain sizes` (4 validators, 10 transfers per block).
 
-| | Before (v5) | After (v6) |
+| | Before (v0.5) | After (v0.6) |
 |---|---|---|
 | Transfer from a returning sender | 5,342 B | 3,415 B (-36%) |
 | Block, 10 returning senders | 80,420 B | 61,150 B (-24%) |
@@ -10,14 +10,14 @@ Measured with `qchain sizes` (4 validators, 10 transfers per block).
 
 Per-transfer cryptography is now one 3,309 B ML-DSA-65 signature (was signature + 1,952 B public key).
 
-## Done in v6: reveal the public key once
+## Done in v0.6: reveal the public key once
 A transaction names its sender by address (a SHA3 hash of the key). The full key travels only
 with an account's first transaction; the chain stores it and verifies later transactions
 against the stored key. Tested: missing key on first spend, wrong key for the address, and
 a signature by someone else are all rejected; resync from genesis works with compact txs.
 
 ## Next savings, cheapest first (not built)
-1. ~~Votes are stored twice~~ **DONE (v7).** Block N+1's `last_commit` is now the finality
+1. ~~Votes are stored twice~~ **DONE (v0.7).** Block N+1's `last_commit` is now the finality
    certificate for block N (it must carry > 2/3 of the previous active set, or the block is
    invalid). Older blocks drop their own copy: -45% on empty blocks, -22% on a 10-transfer block.
    On disk: `blocks.bin` holds stripped blocks, `tip.bin` the newest block with its votes. On the

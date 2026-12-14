@@ -9,6 +9,7 @@ use std::path::PathBuf;
 #[derive(Parser)]
 #[command(
     name = "qchain",
+    version,
     about = "Post-quantum proof-of-stake blockchain: ML-DSA signatures, ML-KEM transport, BFT finality, slashing"
 )]
 struct Cli {

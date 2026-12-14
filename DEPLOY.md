@@ -6,7 +6,7 @@ You need: 1-3 small Linux VPS (1 vCPU / 1 GB is plenty, about $5/month each), a 
 
     # on the server
     curl https://sh.rustup.rs -sSf | sh && source ~/.cargo/env
-    tar xzf qchain-v13.2.tar.gz && cd qchain && cargo build --release   # use the archive you were given
+    git clone --branch v0.16.2 https://github.com/alishaikh909090/qchain && cd qchain && cargo build --release
     sudo cp target/release/qchain /usr/local/bin/
 
     # create the network ONCE (on your own machine is safer; keep keys/ private)
@@ -79,7 +79,7 @@ Your node finds the rest of the network from the seed by itself.
 - Keep key files encrypted (`keygen --encrypt`, `init --encrypt`, `encrypt-key`; Argon2id + ChaCha20-Poly1305,
   passphrase from `QCHAIN_PASSPHRASE_FILE`). Without the passphrase the key is lost: write it down offline.
 - Back up `keys/<name>.seed` (offline, encrypted). Do not back up/restore `consensus.bin` independently of the key.
-- v13 changed the wire format and handshake: all nodes of a network must run the same version.
+- v0.13 changed the wire format and handshake: all nodes of a network must run the same version.
 - Check health with `qchain status`; with >1/3 of stake offline the chain halts by design and resumes when the
   validators return.
 

@@ -467,7 +467,7 @@ pub fn votes_root(v: &[Vote]) -> Hash {
 /// Leader of (height, round). Round 0: a stake-weighted pick seeded by the previous block hash and
 /// the height (unpredictable before the previous block exists, deterministic after). Later rounds
 /// rotate through the active set from there, so every validator leads once in any n consecutive
-/// rounds and f offline validators can waste at most f rounds in a row. (Until v13.2 every round was
+/// rounds and f offline validators can waste at most f rounds in a row. (Until v0.13.2 every round was
 /// an independent pick: a 4-validator testnet once spent rounds 1-5 of one height on the same
 /// offline leader, about 30 s of growing timeouts.)
 pub fn pick_proposer(active: &[(Address, u64)], prev: &Hash, height: u64, round: u32) -> Address {
