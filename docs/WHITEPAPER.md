@@ -217,12 +217,12 @@ of separate servers.
 Performance fixes found by these runs are listed in `RELEASE_NOTES.md` (addenda 2 and 3).
 
 Not measured: the chain's maximum throughput (the bench figure is limited by client pacing, because a node allows
-each client 50 requests per second), behaviour across a real wide-area network, state growth over long runs, and
-supply conservation across all 10,000 wallets (only a sample was compared). Only 400 of the 4,834 touched wallets
-were checked in the 10,000-wallet run.
+each client 50 requests per second), behaviour across a real wide-area network, and state growth over long runs.
+The earlier 3,000-transfer run checked only a sample (400 of the 4,834 touched wallets); the 100,000-transfer run
+checked all 10,000 balances and total supply.
 
 **Finding fixed.** A leader used to place the whole mempool in one block. A 1,456-transaction block took longer to
 verify than the propose timeout and needed 3 rounds before it finalized: safety and liveness held, but the delay was
-large. Leaders now propose at most 300 transactions (`MAX_PROPOSE_TXS`). This is local policy, not a consensus
-rule, so a malicious leader can still propose a larger block and force extra rounds. A consensus-level cap on block
-size is an open item.
+large. Leaders now propose at most 300 transactions (`MAX_PROPOSE_TXS`). This is local policy. Since v13.1 there is also a
+consensus rule: every node rejects a block with more than 1,000 transactions (`MAX_BLOCK_TXS`), so a malicious
+leader cannot force slow verification with an oversized block.
