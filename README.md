@@ -73,6 +73,7 @@ Manual:
 - client.rs: wallet/ops CLI + hostile-client attack suite
 
 ## Known gaps (next steps)
+Full internal pre-audit review, fixed and open findings: docs/AUDIT_PREP.md
 - `init --validators N` generates every genesis key on one machine (testnet only); use `init --pubkeys` so each operator keeps their own key
 - No validator-count cap; reward payout loops over a validator's delegators each block (fine for a testnet, needs a reward-index design at scale)
 - Anchors are published manually; none has been published on a public Bitcoin network yet. Confirmation is checked by SPV proof (see above), not by a full Bitcoin node

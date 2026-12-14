@@ -15,7 +15,9 @@ const st = (await api('/api/status')).j;
 const to = '11'.repeat(32);
 const tx = W.buildTx(seed, { type: 'transfer', to, amount: 123 }, { fee: 1, nonce: a.nonce + a.pending, chainId: st.chain_id, includePk: !a.has_pubkey });
 console.log('tx bytes', tx.hex.length / 2);
-console.log('submit', JSON.stringify(await api('/api/tx', { method: 'POST', body: JSON.stringify({ tx: tx.hex }) })));
+const sub = await api('/api/tx', { method: 'POST', body: JSON.stringify({ tx: tx.hex }) });
+console.log('submit', JSON.stringify(sub));
+console.log('wallet tx id matches node:', sub.j.message.endsWith(tx.id.slice(0, 12)) ? 'YES' : 'NO (' + tx.id.slice(0, 12) + ')');
 for (let i = 0; i < 15; i++) { await wait(1000); a = (await api('/api/account/' + k.address)).j; if (a.nonce > 0) break; }
 console.log('after: balance', a.balance, 'nonce', a.nonce, 'has_pubkey', a.has_pubkey, '(expect balance', 20000 - 124, ')');
 console.log('recipient', JSON.stringify((await api('/api/account/' + to)).j.balance));

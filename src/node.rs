@@ -42,6 +42,8 @@ const REBROADCAST: Duration = Duration::from_millis(1500);
 const SYNC_GRACE: Duration = Duration::from_millis(3000);
 const SYNC_BATCH: usize = 200;
 const MEMPOOL_MAX: usize = 10_000;
+/// How far a proposal's header time may be ahead of this node's clock before it refuses to vote.
+const MAX_CLOCK_DRIFT_MS: u64 = 15_000;
 const MEMPOOL_PER_SENDER: usize = 64;
 /// Local proposer policy (NOT a consensus rule): at most this many transactions in a block we propose.
 /// Without it a leader packs the whole mempool; measured on a 2-core box, a ~1450-tx block took longer
@@ -729,8 +731,20 @@ impl Node {
             }
             None => {}
         }
+        // 3a. voting policy (not a validity rule): refuse a header time far ahead of our clock,
+        //     otherwise one leader could push every later block's time into the future
+        //     (times must not decrease). Not cached: the same block may become acceptable later.
+        let too_far = block.header.time > now_ms().saturating_add(MAX_CLOCK_DRIFT_MS);
+        if too_far {
+            self.log(format!(
+                "REJECT proposal {}: time {} ms is more than {} s ahead of this node's clock",
+                short(&hash),
+                block.header.time,
+                MAX_CLOCK_DRIFT_MS / 1000
+            ));
+        }
         // 3. deterministic validation against our own chain state (cached per block)
-        let valid = match self.valid_cache.get(&hash) {
+        let valid = !too_far && match self.valid_cache.get(&hash) {
             Some(v) => *v,
             None => {
                 let r = self.chain.validate_proposal(&block);

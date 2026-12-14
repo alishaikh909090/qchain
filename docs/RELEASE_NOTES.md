@@ -1,5 +1,19 @@
 # Release notes
 
+## v0.15.0 — pre-audit fixes
+
+Not audited. See docs/AUDIT_PREP.md for the full list of findings, fixed and open.
+**Transaction ids change** (they no longer cover the unsigned public key), so blocks that contain
+transactions hash differently: all nodes of a network must upgrade together, and chains with
+transactions made by v0.14 cannot be replayed by v0.15. Empty blocks are unaffected.
+
+- Transaction id malleability fixed: id = SHA3("qchain/txid/v2" || body || signature). Wallet updated.
+- Evidence must arrive strictly within UNBOND_BLOCKS (an offender's unbonding coins escaped at the boundary).
+- An offender cannot report its own equivocation (it got the 10% reporter reward back).
+- Nodes refuse to vote for a proposal timed more than 15 s ahead of their clock.
+- Dependencies: serde_json 1.0.157 (three advisories), x25519-dalek 3 / curve25519-dalek 5.1 (one advisory).
+  Remaining: bincode 1 is unmaintained (no known vulnerability).
+
 ## v0.14.0 — Bitcoin confirmation proofs (SPV)
 
 Not audited. Wire-compatible with v0.13 (no change to blocks, votes or the network protocol).

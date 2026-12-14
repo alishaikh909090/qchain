@@ -1444,8 +1444,53 @@ mod tests {
         // from the future
         let future = double_sign(&vals[3], 999);
         assert!(matches!(run(&mut c, future)[0].1, Reject::BadEvidence(_)));
+        // the offender cannot report itself (it would get the reporter reward back)
+        let self_tx = Tx::build(&vals[3], TxKind::Evidence(Box::new(good.clone())), 0, 0, CID);
+        let (_, d) = next(&c, &vals, &[self_tx], &[0, 1, 2, 3]);
+        assert!(matches!(d[0].1, Reject::BadEvidence(_)), "self-report accepted");
         // the genuine one works
         assert!(run(&mut c, good).is_empty());
+    }
+
+    #[test]
+    fn evidence_window_ends_before_unbonding_releases() {
+        // offender equivocates at height 1; evidence is accepted while height - 1 < UNBOND_BLOCKS
+        let (mut c, vals, alice) = setup();
+        let e = double_sign(&vals[3], 1);
+        let tx = Tx::build(&alice, TxKind::Evidence(Box::new(e)), 0, 0, CID);
+        // advance to height 1 + UNBOND_BLOCKS - 1 (the next block is height 1 + UNBOND_BLOCKS)
+        while c.height() < UNBOND_BLOCKS {
+            let (b, _) = next(&c, &vals, &[], &[0, 1, 2, 3]);
+            c.commit(b).unwrap();
+        }
+        assert_eq!(c.height() + 1, 1 + UNBOND_BLOCKS);
+        let (_, d) = next(&c, &vals, std::slice::from_ref(&tx), &[0, 1, 2, 3]);
+        assert!(matches!(d[0].1, Reject::BadEvidence("outside evidence window")));
+        // one block earlier it was still inside the window
+        let (mut c2, vals2, alice2) = setup();
+        let e2 = double_sign(&vals2[3], 1);
+        let tx2 = Tx::build(&alice2, TxKind::Evidence(Box::new(e2)), 0, 0, CID);
+        while c2.height() < UNBOND_BLOCKS - 1 {
+            let (b, _) = next(&c2, &vals2, &[], &[0, 1, 2, 3]);
+            c2.commit(b).unwrap();
+        }
+        let (_, d2) = next(&c2, &vals2, &[tx2], &[0, 1, 2, 3]);
+        assert!(d2.is_empty(), "{:?}", d2);
+    }
+
+    #[test]
+    fn tx_id_ignores_the_unsigned_public_key() {
+        let k = Keypair::generate();
+        let tx = Tx::new(&k, [9; 32], 5, 1, 0, CID);
+        assert!(tx.pk.is_some());
+        assert_eq!(tx.id(), tx.clone().without_pk().id(), "a relay could change the id");
+        // but the id still covers the signed body and the signature
+        let mut other = tx.clone();
+        other.body.fee = 2;
+        assert_ne!(tx.id(), other.id());
+        let mut sig = tx.clone();
+        sig.sig[0] ^= 1;
+        assert_ne!(tx.id(), sig.id());
     }
 
     #[test]

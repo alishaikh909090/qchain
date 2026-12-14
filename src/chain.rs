@@ -188,8 +188,14 @@ impl Tx {
     pub fn new(kp: &Keypair, to: Address, amount: u64, fee: u64, nonce: u64, chain_id: u32) -> Tx {
         Tx::build(kp, TxKind::Transfer { to, amount }, fee, nonce, chain_id)
     }
+    /// Transaction id = hash of the signed body and the signature. The optional `pk` is NOT part
+    /// of it: it is unsigned, so anyone relaying a transaction could add or strip it, and an id
+    /// that covered it would let a third party change a pending transaction's id (malleability).
     pub fn id(&self) -> Hash {
-        sha3(&bincode::serialize(self).unwrap())
+        let mut m = b"qchain/txid/v2".to_vec();
+        m.extend_from_slice(&bincode::serialize(&self.body).unwrap());
+        m.extend_from_slice(&self.sig);
+        sha3(&m)
     }
     pub fn sender(&self) -> Address {
         self.body.from
@@ -741,8 +747,14 @@ fn apply_tx_impl(
             if e.hash_a == e.hash_b {
                 return Err(Reject::BadEvidence("same value"));
             }
-            if e.height > height || height - e.height > UNBOND_BLOCKS {
+            if e.height > height || height - e.height >= UNBOND_BLOCKS {
+                // strictly inside the unbonding period: at exactly UNBOND_BLOCKS the offender's
+                // unbonding coins have already been released by begin_block and would escape
                 return Err(Reject::BadEvidence("outside evidence window"));
+            }
+            if e.offender == from {
+                // self-report would hand the offender back the reporter reward
+                return Err(Reject::BadEvidence("offender cannot report itself"));
             }
             let v = t
                 .validators
@@ -762,8 +774,14 @@ fn apply_tx_impl(
             if (e.hash_a, e.pol_a) == (e.hash_b, e.pol_b) {
                 return Err(Reject::BadEvidence("same proposal"));
             }
-            if e.height > height || height - e.height > UNBOND_BLOCKS {
+            if e.height > height || height - e.height >= UNBOND_BLOCKS {
+                // strictly inside the unbonding period: at exactly UNBOND_BLOCKS the offender's
+                // unbonding coins have already been released by begin_block and would escape
                 return Err(Reject::BadEvidence("outside evidence window"));
+            }
+            if e.offender == from {
+                // self-report would hand the offender back the reporter reward
+                return Err(Reject::BadEvidence("offender cannot report itself"));
             }
             let v = t
                 .validators

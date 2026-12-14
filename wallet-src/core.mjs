@@ -68,7 +68,10 @@ export function buildTx(seed, kind, { fee, nonce, chainId, includePk }) {
   const tx = new W().raw(bodyBytes).vec(sig);
   if (includePk) tx.u8(1).vec(publicKey); else tx.u8(0);
   const bytes = tx.done();
-  return { hex: hex(bytes), id: hex(sha3_256(bytes)) };
+  // id = SHA3("qchain/txid/v2" || body || signature): the optional public key is unsigned, so it is
+  // not part of the id (otherwise a relay could change a pending transaction's id)
+  const id = hex(sha3_256(new W().raw(enc.encode('qchain/txid/v2')).raw(bodyBytes).raw(sig).done()));
+  return { hex: hex(bytes), id };
 }
 
 // ---- encrypted vault (PBKDF2-SHA256 + AES-256-GCM) ----

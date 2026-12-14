@@ -1,0 +1,37 @@
+WARNING: keys/me.seed is not encrypted at rest; run `qchain encrypt-key --name me` (see DEPLOY.md)
+[me] qchain node up  addr=842c7e0e0d88  chain_id=7777  height=0  validator=false  advertise=127.0.0.1:9110  http=127.0.0.1:8081
+[me #0] peer a5066c43a773 connected (PQ handshake ok)
+[me] FINAL #1 a53c5f6cb05d txs=0 votes=4 active=4 power=400000 proposer=a5066c43a773 round=0
+[me] FINAL #2 442559a1d9d6 txs=0 votes=4 active=4 power=400000 proposer=42219635033b round=0
+[me] FINAL #3 1ada57b62c45 txs=0 votes=4 active=4 power=400000 proposer=cba2c2d5f4d9 round=0
+[me] FINAL #4 61abe4f59831 txs=0 votes=4 active=4 power=400000 proposer=42219635033b round=0
+[me] FINAL #5 05370172a6a1 txs=0 votes=4 active=4 power=400000 proposer=cba2c2d5f4d9 round=0
+[me] FINAL #6 b04ad8eeb769 txs=0 votes=4 active=4 power=400000 proposer=4a1b474f9d23 round=0
+[me] FINAL #7 1852146be59f txs=1 votes=4 active=4 power=400000 proposer=cba2c2d5f4d9 round=0
+[me] FINAL #8 65993be4fb70 txs=0 votes=4 active=4 power=400000 proposer=cba2c2d5f4d9 round=0
+[me] FINAL #9 a22799abfe1b txs=0 votes=3 active=4 power=400000 proposer=a5066c43a773 round=0
+[me #9] synced 9 blocks
+[me #9] peer cba2c2d5f4d9 connected (PQ handshake ok)
+[me #9] peer 4a1b474f9d23 connected (PQ handshake ok)
+[me #9] peer 42219635033b connected (PQ handshake ok)
+[me] FINAL #10 13d35f6441d5 txs=0 votes=3 active=4 power=400000 proposer=cba2c2d5f4d9 round=0
+[me] FINAL #11 9a15b01a8b9c txs=0 votes=3 active=4 power=400000 proposer=4a1b474f9d23 round=0
+[me] FINAL #12 5f171d9887bc txs=0 votes=3 active=4 power=400000 proposer=42219635033b round=0
+[me] FINAL #13 0c7321275be7 txs=0 votes=3 active=4 power=400000 proposer=a5066c43a773 round=0
+[me] FINAL #14 1ea03f6d3737 txs=0 votes=3 active=4 power=400000 proposer=a5066c43a773 round=0
+[me] FINAL #15 bbb166e5c128 txs=0 votes=3 active=4 power=400000 proposer=cba2c2d5f4d9 round=0
+[me] FINAL #16 26db03516b43 txs=0 votes=3 active=4 power=400000 proposer=42219635033b round=0
+[me] FINAL #17 27f8d2b7de9c txs=0 votes=3 active=4 power=400000 proposer=42219635033b round=0
+[me] FINAL #18 778def67d1be txs=1 votes=3 active=5 power=415000 proposer=cba2c2d5f4d9 round=0
+[me #18] validator 842c7e0e0d88 is now ACTIVE with stake 15000
+[me #18] this node is now a validator
+[me] FINAL #19 b464e5e1dbdc txs=0 votes=4 active=5 power=415000 proposer=a5066c43a773 round=0
+[me] FINAL #20 3d06bdd7e6d2 txs=0 votes=4 active=5 power=415000 proposer=42219635033b round=0
+[me] FINAL #21 1a3cbee8b790 txs=0 votes=4 active=5 power=415000 proposer=a5066c43a773 round=0
+[me] FINAL #22 f74f062438c5 txs=0 votes=4 active=5 power=415000 proposer=cba2c2d5f4d9 round=0
+[me] FINAL #23 d4058ce57700 txs=0 votes=4 active=5 power=415000 proposer=cba2c2d5f4d9 round=0
+[me] FINAL #24 535edc231fb8 txs=0 votes=4 active=5 power=415000 proposer=a5066c43a773 round=0
+[me] FINAL #25 5aa0d8b125a5 txs=0 votes=4 active=5 power=415000 proposer=a5066c43a773 round=0
+[me] FINAL #26 7b531a9b1112 txs=0 votes=4 active=5 power=415000 proposer=4a1b474f9d23 round=0
+[me] FINAL #27 660bdc6a1cf4 txs=0 votes=4 active=5 power=415000 proposer=4a1b474f9d23 round=0
+[me #27] peer a5066c43a773 disconnected

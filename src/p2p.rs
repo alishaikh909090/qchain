@@ -173,6 +173,17 @@ impl Reader {
     }
 }
 
+/// A fresh X25519 secret for one handshake, from the OS RNG. (A `StaticSecret` used once and dropped:
+/// x25519-dalek 3 takes a rand_core 0.10 RNG for `EphemeralSecret`, while the ML-KEM and ML-DSA
+/// crates use rand_core 0.6; filling 32 bytes from the same OS source avoids two RNG stacks.)
+fn x25519_ephemeral() -> x25519_dalek::StaticSecret {
+    let mut b = [0u8; 32];
+    OsRng.fill_bytes(&mut b);
+    let s = x25519_dalek::StaticSecret::from(b);
+    b.fill(0);
+    s
+}
+
 fn session(kem_ss: &[u8], x_ss: &[u8], t2: &Hash) -> (Key, Key) {
     let mut m = b"qchain/p2p/v1/keys".to_vec();
     m.extend_from_slice(kem_ss);
@@ -216,7 +227,7 @@ pub fn connect(
 ) -> io::Result<(Reader, Writer, Vec<u8>)> {
     s.set_read_timeout(Some(Duration::from_secs(10)))?;
     let (ek, dk) = ml_kem_768::KG::try_keygen().map_err(|_| err("kem keygen"))?;
-    let x_sk = x25519_dalek::EphemeralSecret::random_from_rng(OsRng);
+    let x_sk = x25519_ephemeral();
     let x_pub = x25519_dalek::PublicKey::from(&x_sk).to_bytes();
     let mut n = [0u8; 32];
     OsRng.fill_bytes(&mut n);
@@ -273,7 +284,7 @@ pub fn accept(
         <[u8; ml_kem_768::EK_LEN]>::try_from(hs1.kem_ek.as_slice()).map_err(|_| err("ek len"))?;
     let ek = ml_kem_768::EncapsKey::try_from_bytes(ek).map_err(|_| err("ek"))?;
     let (kem_ss, ct) = ek.try_encaps().map_err(|_| err("encaps"))?;
-    let x_sk = x25519_dalek::EphemeralSecret::random_from_rng(OsRng);
+    let x_sk = x25519_ephemeral();
     let x_pub = x25519_dalek::PublicKey::from(&x_sk).to_bytes();
 
     let mut hs2 = Hs2 {
