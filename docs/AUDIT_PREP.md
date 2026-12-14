@@ -83,6 +83,22 @@ Bitcoin testnet4 anchor transaction with its proof and headers.
 | `state_machine` | random sequences of up to 64 transactions (all kinds, wrong nonces and fees, huge amounts) and block boundaries (rewards, unbonding release, downtime) over 8 accounts, 4 validators; signatures skipped | a refused transaction or block leaves the state byte-for-byte unchanged; supply = genesis + minted − burned; each validator's `delegated` = sum of its delegations ≤ its stake; no zero-amount entries | 219,593 | 0 crashes |
 | `p2p_handshake` | the encrypted handshake over real loopback TCP: hostile initiator (raw and framed messages) and hostile responder | no panic, no hang, no session completed without a valid signature | about 1.07 million (one run cut by a machine restart, then resumed from its corpus) | 0 crashes |
 
+**Longer run (v0.17.0, Dec 15, 2026):** each target about 25 minutes on both cores (`-fork=2`), seeded
+with the earlier corpora; `state_machine` now covers both protocols, including the reward index and the
+downtime window. 0 crashes, 0 timeouts, 0 out-of-memory:
+
+| Target | Executions | Code paths (cov) |
+|---|---|---|
+| `state_machine` | 185,232 | 2,481 |
+| `codec_decode` | 4,753,766 | 2,392 |
+| `p2p_handshake` | 3,423,453 | 1,825 |
+| `spv_verify` | 80,956,135 | 698 |
+| `anchor_parse` | about 97.6 million (stopped after 18 of its 25 minutes by the session's time limit) | 652 |
+
+About 187 million executions in total. Still short of what an auditor would run (days), and
+`state_machine` remains the slowest target (every step re-encodes the state to check that refused
+transactions change nothing).
+
 Check that the harness can find bugs: a supply bug planted in the transfer code (one extra coin credited
 on transfers above 500,000) was caught by `state_machine` within seconds, then removed.
 
