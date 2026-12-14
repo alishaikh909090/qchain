@@ -90,3 +90,8 @@ Every node started with `--http` serves a wallet at `/wallet` (the explorer link
   (`cd wallet-src && npm i && npm run build`). It signs exactly like the Rust code: `wallet-src/interop.mjs`
   checks a JS-signed transaction against a running node.
 - Testnet only, unaudited. The recovery phrase is the only backup.
+
+## License
+
+Licensed under either of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
+The dependencies keep their own licenses.
