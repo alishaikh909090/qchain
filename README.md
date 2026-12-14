@@ -2,6 +2,8 @@
 
 > Research prototype. **Not audited, not production-ready.** Read `docs/SECURITY.md` for assumptions and known limitations before relying on anything here.
 
+Built by Ali ([@alishaikh909090](https://github.com/alishaikh909090)). Contact: gamingtheaa9@gmail.com. Pitch deck on request.
+
 Docs: [`docs/WHITEPAPER.md`](docs/WHITEPAPER.md) (design) · [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · [`docs/SECURITY.md`](docs/SECURITY.md) · [`docs/CRYPTO_PROOF.md`](docs/CRYPTO_PROOF.md) (NIST test vectors) · [`docs/RELEASE_NOTES.md`](docs/RELEASE_NOTES.md) · [`DEPLOY.md`](DEPLOY.md)
 
 | Layer | Choice | Why |
