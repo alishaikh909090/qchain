@@ -1,5 +1,12 @@
 # Release notes
 
+## v0.17.2 — `qchain loadtest`
+
+No consensus or node change. New command `qchain loadtest --from <wallet> --txs N`: creates fresh
+wallets in memory, funds them from one wallet (e.g. a testnet faucet), streams N one-coin transfers
+through the normal mempool and BFT finality, and reports throughput. Checked on a local 4-validator
+network: 3,008 transfers, all final, 192 tx/s end to end on a 2-core machine running all four nodes.
+
 ## v0.17.1 — running the explorer behind a tunnel
 
 Not audited. No consensus change.

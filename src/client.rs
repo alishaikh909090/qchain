@@ -991,75 +991,18 @@ fn fetch_nonces(node: &str, chain_id: u32, addrs: &[Address], conns: usize) -> V
         .collect()
 }
 
-/// Throughput benchmark. All transactions are signed up front (so signing cost is not in the
-/// measurement), then submitted over `conns` connections, paced under the node's per-client rate
-/// limit; on "mempool full" a connection backs off and retries, so more transactions than the
-/// mempool holds can be streamed. Finality is measured by re-reading the senders' nonces. Nothing
-/// is faked: every transaction goes through the normal mempool, block validation and BFT finality.
-pub fn bench(
-    dir: &Path,
+/// Submit pre-signed transactions over one connection per list (each sender's nonce chain must sit
+/// in one list), paced under the node's per-client rate limit, then wait until every one is final.
+fn stream_and_wait(
     node: &str,
-    prefix: &str,
-    senders: usize,
-    per_sender: usize,
+    chain_id: u32,
+    txs: Vec<Vec<Tx>>,
+    n: usize,
+    addrs: &[Address],
+    start_nonce: &[u64],
     conns: usize,
 ) {
-    let per_sender = per_sender.clamp(1, 64);
-    let g = load_genesis(dir);
-    let t0 = Instant::now();
-    let keys: Vec<Keypair> = (1..=senders)
-        .map(|i| wallet(dir, &format!("{prefix}{i}")))
-        .collect();
-    let addrs: Vec<Address> = keys.iter().map(|k| k.address()).collect();
-    let start_nonce = fetch_nonces(node, g.chain_id, &addrs, conns);
-    // sign on every core; a sender's whole nonce chain goes to ONE connection so order is kept.
-    // Every tx carries the public key (a later one is accepted without it only after the chain has
-    // stored the key, which may not have happened yet when it is submitted).
-    let workers = std::thread::available_parallelism().map_or(2, |n| n.get());
-    let signed: Vec<(usize, Vec<Tx>)> = std::thread::scope(|sc| {
-        let hs: Vec<_> = (0..workers)
-            .map(|w| {
-                let (keys, addrs, start_nonce) = (&keys, &addrs, &start_nonce);
-                sc.spawn(move || {
-                    (w..senders)
-                        .step_by(workers)
-                        .map(|i| {
-                            let to = addrs[(i + 1) % senders];
-                            let v: Vec<Tx> = (0..per_sender)
-                                .map(|j| {
-                                    Tx::build(
-                                        &keys[i],
-                                        TxKind::Transfer {
-                                            to,
-                                            amount: 1 + j as u64,
-                                        },
-                                        1,
-                                        start_nonce[i] + j as u64,
-                                        g.chain_id,
-                                    )
-                                })
-                                .collect();
-                            (i, v)
-                        })
-                        .collect::<Vec<_>>()
-                })
-            })
-            .collect();
-        hs.into_iter()
-            .flat_map(|h| h.join().expect("signer"))
-            .collect()
-    });
-    let mut txs: Vec<Vec<Tx>> = vec![Vec::new(); conns];
-    let mut n = 0usize;
-    let mut signed = signed;
-    signed.sort_by_key(|(i, _)| *i);
-    for (i, v) in signed {
-        n += v.len();
-        txs[i % conns].extend(v);
-    }
-    println!("signed {n} transactions in {:?}", t0.elapsed());
     let t = Instant::now();
-    let chain_id = g.chain_id;
     let node_s = node.to_string();
     let handles: Vec<_> = txs
         .into_iter()
@@ -1132,10 +1075,10 @@ pub fn bench(
                 _ => unreachable!(),
             }
         }
-        let now = fetch_nonces(node, chain_id, &addrs, conns);
+        let now = fetch_nonces(node, chain_id, addrs, conns);
         done = now
             .iter()
-            .zip(&start_nonce)
+            .zip(start_nonce)
             .map(|(a, b)| (a - b) as usize)
             .sum();
         if done >= accepted {
@@ -1150,4 +1093,172 @@ pub fn bench(
         tot,
         done as f64 / tot.as_secs_f64()
     );
+}
+
+/// Throughput benchmark. All transactions are signed up front (so signing cost is not in the
+/// measurement), then submitted over `conns` connections, paced under the node's per-client rate
+/// limit; on "mempool full" a connection backs off and retries, so more transactions than the
+/// mempool holds can be streamed. Finality is measured by re-reading the senders' nonces. Nothing
+/// is faked: every transaction goes through the normal mempool, block validation and BFT finality.
+pub fn bench(
+    dir: &Path,
+    node: &str,
+    prefix: &str,
+    senders: usize,
+    per_sender: usize,
+    conns: usize,
+) {
+    let per_sender = per_sender.clamp(1, 64);
+    let g = load_genesis(dir);
+    let t0 = Instant::now();
+    let keys: Vec<Keypair> = (1..=senders)
+        .map(|i| wallet(dir, &format!("{prefix}{i}")))
+        .collect();
+    let addrs: Vec<Address> = keys.iter().map(|k| k.address()).collect();
+    let start_nonce = fetch_nonces(node, g.chain_id, &addrs, conns);
+    // sign on every core; a sender's whole nonce chain goes to ONE connection so order is kept.
+    // Every tx carries the public key (a later one is accepted without it only after the chain has
+    // stored the key, which may not have happened yet when it is submitted).
+    let workers = std::thread::available_parallelism().map_or(2, |n| n.get());
+    let signed: Vec<(usize, Vec<Tx>)> = std::thread::scope(|sc| {
+        let hs: Vec<_> = (0..workers)
+            .map(|w| {
+                let (keys, addrs, start_nonce) = (&keys, &addrs, &start_nonce);
+                sc.spawn(move || {
+                    (w..senders)
+                        .step_by(workers)
+                        .map(|i| {
+                            let to = addrs[(i + 1) % senders];
+                            let v: Vec<Tx> = (0..per_sender)
+                                .map(|j| {
+                                    Tx::build(
+                                        &keys[i],
+                                        TxKind::Transfer {
+                                            to,
+                                            amount: 1 + j as u64,
+                                        },
+                                        1,
+                                        start_nonce[i] + j as u64,
+                                        g.chain_id,
+                                    )
+                                })
+                                .collect();
+                            (i, v)
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        hs.into_iter()
+            .flat_map(|h| h.join().expect("signer"))
+            .collect()
+    });
+    let mut txs: Vec<Vec<Tx>> = vec![Vec::new(); conns];
+    let mut n = 0usize;
+    let mut signed = signed;
+    signed.sort_by_key(|(i, _)| *i);
+    for (i, v) in signed {
+        n += v.len();
+        txs[i % conns].extend(v);
+    }
+    println!("signed {n} transactions in {:?}", t0.elapsed());
+    stream_and_wait(node, g.chain_id, txs, n, &addrs, &start_nonce, conns);
+}
+
+/// Load test from a single funded wallet: make enough fresh wallets (in memory only) for `total`
+/// transfers, fund them from `from`, then stream `total` 1-coin transfers between them through the
+/// normal mempool, blocks and BFT finality, and report the throughput. Nothing is faked or skipped.
+pub fn loadtest(dir: &Path, node: &str, from: &str, total: usize, conns: usize) {
+    const PER: usize = 64; // the node keeps at most 64 pending transactions per sender
+    let g = load_genesis(dir);
+    let chain_id = g.chain_id;
+    let senders = total.div_ceil(PER).max(2);
+    let per = total.div_ceil(senders);
+    let total = senders * per;
+    let funder = wallet(dir, from);
+    let keys: Vec<Keypair> = (0..senders).map(|_| Keypair::generate()).collect();
+    let addrs: Vec<Address> = keys.iter().map(|k| k.address()).collect();
+    let each = (per as u64) * 2 + 10; // per transfers of 1 coin + fee 1, with room to spare
+    let mut c = Conn::open(node, &Keypair::generate(), chain_id).expect("connect");
+    let (fa, _) = c.account(funder.address());
+    let need = each * senders as u64 + senders as u64;
+    if fa.balance < need {
+        eprintln!(
+            "{from} has {} coins; {need} are needed for {total} transfers",
+            fa.balance
+        );
+        std::process::exit(2);
+    }
+    println!(
+        "loadtest: {total} transfers from {senders} new wallets ({per} each); funding them from {from}..."
+    );
+    let t0 = Instant::now();
+    // funding: nonce-chained transfers from one wallet, at most 60 pending at a time
+    let mut nonce = fa.nonce;
+    let mut known_pk = fa.pk.is_some();
+    for chunk in addrs.chunks(60) {
+        for to in chunk {
+            let mut tx = Tx::new(&funder, *to, each, 1, nonce, chain_id);
+            if known_pk {
+                tx = tx.without_pk();
+            }
+            std::thread::sleep(Duration::from_millis(25));
+            let r = c.ack(Msg::Tx(tx));
+            if !r.starts_with("accepted") {
+                eprintln!("funding refused: {r}");
+                std::process::exit(1);
+            }
+            nonce += 1;
+        }
+        // wait for this chunk to be final before the next (keeps under the per-sender cap)
+        let deadline = Instant::now() + Duration::from_secs(120);
+        loop {
+            std::thread::sleep(Duration::from_millis(500));
+            let (a, _) = c.account(funder.address());
+            if a.nonce >= nonce {
+                known_pk = true;
+                break;
+            }
+            if Instant::now() > deadline {
+                eprintln!("funding transactions not final after 120 s");
+                std::process::exit(1);
+            }
+        }
+    }
+    println!("funded {senders} wallets in {:?}", t0.elapsed());
+    // sign every transfer up front, on every core: sender i pays 1 coin to sender i+1
+    let t1 = Instant::now();
+    let workers = std::thread::available_parallelism().map_or(2, |n| n.get());
+    let mut signed: Vec<(usize, Vec<Tx>)> = std::thread::scope(|sc| {
+        let hs: Vec<_> = (0..workers)
+            .map(|w| {
+                let (keys, addrs) = (&keys, &addrs);
+                sc.spawn(move || {
+                    (w..senders)
+                        .step_by(workers)
+                        .map(|i| {
+                            let to = addrs[(i + 1) % senders];
+                            let v: Vec<Tx> = (0..per)
+                                // every one carries the public key: the node only accepts one without it
+                                // after the chain has stored the key, which is not yet the case here
+                                .map(|j| Tx::new(&keys[i], to, 1, 1, j as u64, chain_id))
+                                .collect();
+                            (i, v)
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        hs.into_iter()
+            .flat_map(|h| h.join().expect("signer"))
+            .collect()
+    });
+    signed.sort_by_key(|(i, _)| *i);
+    let mut txs: Vec<Vec<Tx>> = vec![Vec::new(); conns];
+    for (i, v) in signed {
+        txs[i % conns].extend(v);
+    }
+    println!("signed {total} transfers in {:?}", t1.elapsed());
+    let start = vec![0u64; senders];
+    stream_and_wait(node, chain_id, txs, total, &addrs, &start, conns);
 }

@@ -1,4 +1,4 @@
-# qchain technical whitepaper (v0.17.1)
+# qchain technical whitepaper (v0.17.2)
 
 Status: research prototype. Not audited, not production-ready, no real value should ever depend on it.
 This document describes what the code in this repository does; anything not implemented is listed in

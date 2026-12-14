@@ -179,6 +179,21 @@ enum Cmd {
         #[arg(long)]
         amount: u64,
     },
+    /// Load test: fund fresh wallets from one wallet, then stream N transfers and time finality
+    Loadtest {
+        #[arg(long, default_value = "net")]
+        dir: PathBuf,
+        #[arg(long)]
+        node: String,
+        /// wallet that pays for the test (e.g. the faucet)
+        #[arg(long)]
+        from: String,
+        /// number of transfers
+        #[arg(long, default_value_t = 100_000)]
+        txs: usize,
+        #[arg(long, default_value_t = 8)]
+        conns: usize,
+    },
     /// Delegators (protocol 2): collect the rewards your delegation has earned
     Claim {
         #[arg(long, default_value = "net")]
@@ -421,6 +436,13 @@ fn main() {
             from,
             bps,
         } => client::commission(&dir, &node, &from, bps),
+        Cmd::Loadtest {
+            dir,
+            node,
+            from,
+            txs,
+            conns,
+        } => client::loadtest(&dir, &node, &from, txs, conns),
         Cmd::Claim {
             dir,
             node,
