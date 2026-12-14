@@ -87,11 +87,14 @@ Your node finds the rest of the network from the seed by itself.
 
     qchain checkpoint --dir <dir> --node 127.0.0.1:9100     # prints payload + bitcoin-cli commands
     # publish with your own funded Bitcoin wallet (not automated, by design), wait ~6 confirmations
-    qchain verify-anchor --dir <dir> --node 127.0.0.1:9100 --txhex <raw tx from YOUR bitcoin node>
+    ./anchor-proof.sh <bitcoin txid> mainnet                  # tx, merkle proof and headers (not trusted)
+    qchain verify-anchor --dir <dir> --node 127.0.0.1:9100 --network mainnet \
+        --txhex @anchor-<txid>/tx.hex --proof @anchor-<txid>/proof.hex --headers anchor-<txid>/headers.txt
     echo "<height> <hash>" >> <dir>/checkpoints.txt           # then restart nodes; bad lines abort start-up
 
-`verify-anchor` checks the transaction content only. Getting the raw transaction from a Bitcoin node you trust
-and checking its confirmations is your responsibility.
+With `--proof` qchain checks the merkle proof, the header chain and its proof-of-work itself (6 confirmations
+and 2^80 work by default on mainnet), so the data source need not be trusted. It does not prove the headers
+are Bitcoin's best chain; for the strongest check also compare the block hash with your own Bitcoin node.
 
 ## Before calling this "public"
 

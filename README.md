@@ -26,9 +26,10 @@ Docs: [`docs/WHITEPAPER.md`](docs/WHITEPAPER.md) (design) · [`docs/ARCHITECTURE
 ## Bitcoin anchoring (v5)
 Closes the long-range attack: old validators who unstaked could secretly sign a forged history that a new node can't tell apart. Bitcoin's hash-based proof-of-work gives an independent record of the real one.
 - `qchain checkpoint` prints a 48-byte OP_RETURN payload (`QCH2 | chain id | height | block hash`) every 10 blocks, with the bitcoin-cli commands to publish it. The chain id stops an anchor from one network being replayed for another.
-- `qchain verify-anchor --txhex <raw bitcoin tx>` strictly parses the transaction and compares its anchor with a node's history (MATCH / MISMATCH; wrong chain id refused). It checks the transaction's *content*, not that it is confirmed in Bitcoin.
+- `qchain verify-anchor --txhex <raw bitcoin tx>` strictly parses the transaction and compares its anchor with a node's history (MATCH / MISMATCH; wrong chain id refused).
+- **Confirmation proof (SPV, v0.14):** add `--proof <merkle proof> --headers <file> --network mainnet|testnet|signet|regtest` and qchain itself checks that the transaction is buried in Bitcoin: txid (witness stripped) in a BIP37 merkle proof (`gettxoutproof` / mempool.space format), matching the block header, followed by linked headers with valid proof-of-work, at least `--min-confirmations` (default 6) and, on mainnet, at least 2^80 expected hashes of work (`--min-work-log2`). The proof source is not trusted. `./anchor-proof.sh <txid> <network>` fetches the inputs.
 - Put `<height> <hash>` lines in `<dir>/checkpoints.txt`: the node then refuses any block that conflicts with them (proved in `selftest`: a fully-signed forged history is accepted without a checkpoint, refused with one). A malformed or conflicting file aborts start-up.
-- **Implemented:** payload, parser, verification, checkpoint enforcement. **Needs external infrastructure, not implemented:** broadcasting to Bitcoin, confirmation proofs (SPV), automatic publication. `./testnet-anchor.sh` runs the workflow offline.
+- **Implemented:** payload, parser, content verification, SPV confirmation proofs, checkpoint enforcement. **Not done yet:** a checkpoint published on a public Bitcoin network (needs a funded wallet; next step), automatic publication. SPV proves work, not that the headers are on Bitcoin's best chain; on test networks it proves the format only. `./testnet-anchor.sh` runs the whole workflow offline, with the proof built by an independent Python encoder (`tools/regtest_proof.py`).
 
 ## Staking economics (constants in chain.rs)
 - MIN_STAKE 10,000 to be an active validator; anyone can `stake` to join
@@ -67,13 +68,14 @@ Manual:
 - p2p.rs: PQ handshake + encrypted framed transport, wire messages
 - consensus.rs: pure Tendermint-style state machine (rules, locking, rounds); consensus/tests.rs: adversarial simulation
 - anchor.rs: Bitcoin checkpoint payload, tx parser, checkpoint file loader
+- spv.rs: Bitcoin confirmation proofs (txid, BIP37 merkle proof, header chain, proof-of-work)
 - node.rs: validator adapter (signing, persistence before voting, timers, gossip), mempool, sync, disk storage
 - client.rs: wallet/ops CLI + hostile-client attack suite
 
 ## Known gaps (next steps)
 - `init --validators N` generates every genesis key on one machine (testnet only); use `init --pubkeys` so each operator keeps their own key
 - No validator-count cap; reward payout loops over a validator's delegators each block (fine for a testnet, needs a reward-index design at scale)
-- Anchors are published manually and not confirmation-checked (see above)
+- Anchors are published manually; none has been published on a public Bitcoin network yet. Confirmation is checked by SPV proof (see above), not by a full Bitcoin node
 - Consensus: lock violations (amnesia) are not slashable; large validator sets need vote aggregation (full list in docs/SECURITY.md)
 - Blocks are capped at 1,000 txs by consensus (honest leaders propose at most 300). Load tests so far are one 2-core machine; see docs/WHITEPAPER.md section 9
 - Signatures are still 3.3 KB each; see COMPRESSION.md (votes now stored once; next ML-DSA-44, Falcon, then STARK aggregation)

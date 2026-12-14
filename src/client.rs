@@ -816,16 +816,83 @@ pub fn checkpoint(dir: &Path, node: &str) {
     println!("  {h} {}", hex::encode(hash));
 }
 
-/// Exit code: 0 = every anchor in the transaction matches this node's chain; 1 = mismatch, wrong
-/// chain, no anchor or unparsable transaction; 3 = the node has not reached an anchored height yet.
-pub fn verify_anchor(dir: &Path, node: &str, txhex: &str) {
+pub struct SpvArgs {
+    pub proof: String,
+    pub headers: Option<std::path::PathBuf>,
+    pub network: String,
+    pub min_confirmations: usize,
+    pub min_work_log2: Option<f64>,
+}
+
+fn hex_arg(s: &str) -> Vec<u8> {
+    let text = match s.strip_prefix('@') {
+        Some(path) => {
+            std::fs::read_to_string(path).unwrap_or_else(|e| panic!("cannot read {path}: {e}"))
+        }
+        None => s.to_string(),
+    };
+    let clean: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    hex::decode(clean).unwrap_or_else(|_| {
+        println!("not valid hex: {}", s.chars().take(40).collect::<String>());
+        std::process::exit(1)
+    })
+}
+
+/// Exit code: 0 = every anchor in the transaction matches this node's chain (and, with --proof,
+/// the transaction is proven buried in Bitcoin); 1 = mismatch, wrong chain, no anchor,
+/// unparsable transaction or a failed Bitcoin proof; 3 = the node has not reached an anchored
+/// height yet.
+pub fn verify_anchor(dir: &Path, node: &str, txhex: &str, spv: Option<SpvArgs>) {
     use crate::anchor::*;
     let g = load_genesis(dir);
-    let raw = hex::decode(txhex.trim()).expect("txhex is not hex");
+    let raw = hex_arg(txhex);
     let fail = |m: String| -> ! {
         println!("{m}");
         std::process::exit(1)
     };
+    let confirmed = spv.is_some();
+    if let Some(a) = spv {
+        use crate::spv;
+        let net = spv::Network::parse(&a.network).unwrap_or_else(|| {
+            fail(format!(
+                "unknown --network {} (mainnet, testnet, signet, regtest)",
+                a.network
+            ))
+        });
+        let Some(hpath) = a.headers else {
+            fail("--proof needs --headers (block headers from the proof's block upward)".into())
+        };
+        let htext = std::fs::read_to_string(&hpath)
+            .unwrap_or_else(|e| fail(format!("cannot read {}: {e}", hpath.display())));
+        let headers = spv::parse_headers(&htext).unwrap_or_else(|e| fail(format!("headers: {e}")));
+        let min_work = a.min_work_log2.unwrap_or(net.default_min_work_log2());
+        match spv::verify(
+            &raw,
+            &hex_arg(&a.proof),
+            &headers,
+            net,
+            a.min_confirmations,
+            min_work,
+        ) {
+            Ok(c) => {
+                println!(
+                    "BITCOIN   txid {} is in block {}",
+                    spv::display_hex(&c.txid),
+                    spv::display_hex(&c.block_hash)
+                );
+                println!(
+                    "          {} confirmations, about 2^{:.1} hashes of proof-of-work on top ({:?})",
+                    c.confirmations, c.work_log2, net
+                );
+                if !net.has_economic_security() {
+                    println!(
+                        "          NOTE: {net:?} coins and blocks are free; this proves the format, not economic security"
+                    );
+                }
+            }
+            Err(e) => fail(format!("REFUSED: Bitcoin proof failed: {e}")),
+        }
+    }
     let anchors = match anchors_in_tx(&raw, g.chain_id) {
         Ok(a) => a,
         Err(AnchorError::NoAnchor) => {
@@ -863,9 +930,11 @@ pub fn verify_anchor(dir: &Path, node: &str, txhex: &str) {
             }
         }
     }
-    println!(
-        "(this checks the transaction's CONTENT only; confirm it is buried in Bitcoin yourself)"
-    );
+    if !confirmed {
+        println!(
+            "(this checks the transaction's CONTENT only; add --proof and --headers to check it is buried in Bitcoin)"
+        );
+    }
     if mismatch {
         std::process::exit(1)
     }

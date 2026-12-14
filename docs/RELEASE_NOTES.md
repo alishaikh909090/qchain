@@ -1,5 +1,24 @@
 # Release notes
 
+## v0.14.0 — Bitcoin confirmation proofs (SPV)
+
+Not audited. Wire-compatible with v0.13 (no change to blocks, votes or the network protocol).
+
+- New `src/spv.rs`: verifies that an anchor transaction is buried in Bitcoin without trusting whoever supplied
+  it: txid with witness stripped (64-byte transactions refused), BIP37 partial merkle tree as returned by
+  `gettxoutproof` / mempool.space (all of Bitcoin Core's consistency checks, CVE-2012-2459 duplicate subtrees
+  refused, padding bits must be zero), merkle root match, linked headers, proof-of-work per header against the
+  network's limit, minimum confirmations (default 6) and minimum total work (default 2^80 on mainnet).
+- `verify-anchor` gains `--proof`, `--headers`, `--network`, `--min-confirmations`, `--min-work-log2`; hex
+  arguments accept `@file`.
+- `anchor-proof.sh <txid> <network>` fetches the transaction, proof and headers from mempool.space.
+- Tests: real Bitcoin mainnet vectors (genesis block, its coinbase txid, block 1), every tree size 1-40 at every
+  position, every single-byte change to a proof, broken and weak header chains, wrong network, segwit txid,
+  fuzzing. `testnet-anchor.sh` now verifies a proof built by an independent Python encoder
+  (`tools/regtest_proof.py`) against a live 4-validator network.
+- Still not done: a checkpoint published on a public Bitcoin network (needs a funded wallet), automatic
+  publication.
+
 ## v13 (Cargo version 0.13.0) — consensus rewrite, hardening, tests, docs
 
 Not audited. Not production-ready. **Wire-incompatible with v12** (new vote, proposal and handshake formats;

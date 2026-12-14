@@ -13,6 +13,7 @@ mod kat;
 mod keystore;
 mod node;
 mod p2p;
+mod spv;
 
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
@@ -252,6 +253,24 @@ enum Cmd {
         /// raw transaction hex (bitcoin-cli getrawtransaction <txid>)
         #[arg(long)]
         txhex: String,
+        /// SPV proof that the transaction is in a Bitcoin block: hex from
+        /// `bitcoin-cli gettxoutproof '["<txid>"]'` or mempool.space /api/tx/<txid>/merkleblock-proof
+        /// (or @file holding that hex)
+        #[arg(long)]
+        proof: Option<String>,
+        /// file of 80-byte block headers in hex, oldest first, starting with the block in the proof
+        /// (anchor-proof.sh builds it); needed with --proof
+        #[arg(long)]
+        headers: Option<PathBuf>,
+        /// bitcoin network the proof is from: mainnet, testnet (3 or 4), signet, regtest
+        #[arg(long, default_value = "mainnet")]
+        network: String,
+        /// confirmations required (the proof's block counts as 1)
+        #[arg(long, default_value_t = 6)]
+        min_confirmations: usize,
+        /// minimum total proof-of-work as log2(hashes); default 80 on mainnet, 0 elsewhere
+        #[arg(long)]
+        min_work_log2: Option<f64>,
     },
     /// Break down where block bytes go
     Sizes,
@@ -337,7 +356,27 @@ fn main() {
         } => client::bench(&dir, &node, &prefix, senders, per_sender, conns),
         Cmd::Flood { dir, node } => client::flood(&dir, &node),
         Cmd::Checkpoint { dir, node } => client::checkpoint(&dir, &node),
-        Cmd::VerifyAnchor { dir, node, txhex } => client::verify_anchor(&dir, &node, &txhex),
+        Cmd::VerifyAnchor {
+            dir,
+            node,
+            txhex,
+            proof,
+            headers,
+            network,
+            min_confirmations,
+            min_work_log2,
+        } => client::verify_anchor(
+            &dir,
+            &node,
+            &txhex,
+            proof.map(|p| client::SpvArgs {
+                proof: p,
+                headers,
+                network,
+                min_confirmations,
+                min_work_log2,
+            }),
+        ),
         Cmd::Delegate {
             dir,
             node,

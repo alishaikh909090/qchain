@@ -71,9 +71,13 @@ Economics
 - Slashing percentages are testnet placeholders and have not been analysed game-theoretically.
 
 Anchoring
-- No automated publication; no confirmation proof. `verify-anchor` only checks that a transaction you
-  supply contains an anchor for this chain and whether it matches the node's block. Trusting the transaction is
-  the operator's job.
+- No automated publication, and no checkpoint has been published on a public Bitcoin network yet.
+- Confirmation is checked by SPV proof (`verify-anchor --proof --headers`). It proves the work in the headers,
+  not that they are Bitcoin's best chain: an attacker can fake N confirmations by mining N headers at the
+  difficulty they claim. Mitigation: a minimum total work (default 2^80 on mainnet, about two blocks at
+  late-2026 difficulty; raise `--min-work-log2` and `--min-confirmations` for more margin) and, ideally,
+  comparing the block hash with a Bitcoin node you run. On testnet/signet/regtest the proof has no economic
+  security. Without `--proof`, `verify-anchor` checks content only.
 - Checkpoints constrain a node only for heights it has configured; a brand-new node with no checkpoint file can
   still be fed a long-range fork.
 

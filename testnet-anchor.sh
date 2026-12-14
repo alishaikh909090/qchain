@@ -27,6 +27,24 @@ hr "3. as a Bitcoin transaction (format bitcoin-cli produces); verify against th
 RAW=$(mkraw $PAYLOAD); echo "raw tx: ${RAW:0:60}..."
 $B verify-anchor --dir $D --node 127.0.0.1:9101 --txhex $RAW; rc=$?
 [ $rc = 0 ] || { echo "FAIL: genuine anchor not accepted (exit $rc)"; FAILED=1; }
+hr "3b. Bitcoin confirmation proof (SPV), checked against a block mined by an independent Python encoder"
+python3 tools/regtest_proof.py $RAW $D/proof.hex $D/headers.txt 6
+$B verify-anchor --dir $D --node 127.0.0.1:9101 --txhex $RAW --proof @$D/proof.hex --headers $D/headers.txt --network regtest; rc=$?
+[ $rc = 0 ] || { echo "FAIL: genuine SPV proof not accepted (exit $rc)"; FAILED=1; }
+echo "   ...asking for more confirmations than the proof has:"
+$B verify-anchor --dir $D --node 127.0.0.1:9101 --txhex $RAW --proof @$D/proof.hex --headers $D/headers.txt --network regtest --min-confirmations 7; rc=$?
+[ $rc = 1 ] || { echo "FAIL: too few confirmations not refused (exit $rc)"; FAILED=1; }
+echo "   ...the same regtest-difficulty headers presented as mainnet:"
+$B verify-anchor --dir $D --node 127.0.0.1:9101 --txhex $RAW --proof @$D/proof.hex --headers $D/headers.txt --network mainnet; rc=$?
+[ $rc = 1 ] || { echo "FAIL: regtest headers accepted as mainnet (exit $rc)"; FAILED=1; }
+echo "   ...a header removed from the middle of the chain:"
+sed 3d $D/headers.txt > $D/headers_gap.txt
+$B verify-anchor --dir $D --node 127.0.0.1:9101 --txhex $RAW --proof @$D/proof.hex --headers $D/headers_gap.txt --network regtest; rc=$?
+[ $rc = 1 ] || { echo "FAIL: broken header chain not refused (exit $rc)"; FAILED=1; }
+echo "   ...a proof for a different transaction (the tampered one below):"
+BADRAW=$(mkraw "${PAYLOAD:0:94}$( [ "${PAYLOAD:94:2}" = ff ] && echo 00 || echo ff)")
+$B verify-anchor --dir $D --node 127.0.0.1:9101 --txhex $BADRAW --proof @$D/proof.hex --headers $D/headers.txt --network regtest; rc=$?
+[ $rc = 1 ] || { echo "FAIL: proof accepted for another transaction (exit $rc)"; FAILED=1; }
 hr "4. a tampered anchor (one wrong byte in the hash) is caught"
 # payload = "QCH2"(4) | chain id(4) | height(8) | block hash(32): change the last hash byte
 BAD="${PAYLOAD:0:94}$( [ "${PAYLOAD:94:2}" = ff ] && echo 00 || echo ff)"

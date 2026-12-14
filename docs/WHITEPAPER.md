@@ -188,8 +188,21 @@ implemented).
 See `ARCHITECTURE.md` §6. Payload v2 = `"QCH2" || chain_id(u32 BE) || height(u64 BE) || block hash` (48 bytes) in
 an OP_RETURN output. Implemented and tested offline: payload creation, strict raw-transaction parsing,
 chain-id replay protection, a fail-closed `checkpoints.txt` loader, and refusal by a node of any block that
-conflicts with a loaded checkpoint. **Not implemented** (needs external infrastructure): broadcasting the
-Bitcoin transaction, proving it is confirmed (SPV), and automatic publication.
+conflicts with a loaded checkpoint.
+
+Since v0.14 qchain also verifies that an anchor transaction is *confirmed* (SPV, `src/spv.rs`): the
+transaction's txid (witness stripped; 64-byte transactions refused) must be in a BIP37 partial merkle tree
+(the format of Bitcoin Core's `gettxoutproof`; duplicate-subtree ambiguity CVE-2012-2459 refused), the tree must
+hash to the merkle root of the first header, and the headers must link and each meet its own proof-of-work
+target, which may not be easier than the network's limit. The operator sets the confirmations required
+(default 6) and a minimum total work (default 2^80 expected hashes on mainnet). Tested against real Bitcoin
+mainnet data (genesis block and block 1) and against blocks built by an independent Python encoder.
+
+Limits: SPV proves that work was spent, not that the headers are on Bitcoin's best chain; faking N
+confirmations costs N blocks of mining at the stated difficulty, which the work floor makes expensive on
+mainnet. On testnet (difficulty-1 blocks allowed) and signet (security is a block signature, not checked
+here) a proof shows the format only. **Not done yet:** a checkpoint published on a public Bitcoin network
+(needs a funded wallet), and automatic publication.
 
 ## 8. Networking
 
