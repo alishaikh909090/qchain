@@ -12,6 +12,8 @@ for the old rules). All validators of a protocol-2 network must run v0.17.
 - Downtime: jailed after more than 50 missed of the last 100 blocks (was 10 in a row), counted against
   the validators that were asked to sign.
 - API: `/api/account/<addr>` shows each delegation's unclaimed rewards and the chain's protocol.
+- Docs: `docs/PROTOCOL_SPEC.md` (the protocol in one document) and `docs/test-vectors.json`
+  (conformance vectors, checked by the Rust tests and independently by `wallet-src/vectors_check.mjs`).
 
 ## v0.16.3 — handshake limits, API hardening, encrypted keys by default
 

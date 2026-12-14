@@ -195,6 +195,13 @@ fn session(kem_ss: &[u8], x_ss: &[u8], t2: &Hash) -> (Key, Key) {
     (*Key::from_slice(&i2r), *Key::from_slice(&r2i))
 }
 
+/// Session-key derivation, exposed for the conformance vectors (`src/vectors.rs`).
+#[doc(hidden)]
+pub fn session_keys(kem_ss: &[u8], x_ss: &[u8], t2: &Hash) -> ([u8; 32], [u8; 32]) {
+    let (a, b) = session(kem_ss, x_ss, t2);
+    (a.into(), b.into())
+}
+
 fn transcript2(hs1: &[u8], hs2: &Hs2) -> Hash {
     let mut unsigned = hs2.clone();
     unsigned.sig.clear();

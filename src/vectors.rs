@@ -1,0 +1,153 @@
+//! Conformance test vectors (`docs/test-vectors.json`), for anyone writing another client and for
+//! auditors checking `docs/PROTOCOL_SPEC.md` against the code.
+//!
+//! Every value is computed from fixed inputs, except the ML-DSA signatures: ML-DSA signing is
+//! randomized (hedged), so the file stores one signature of each kind, and the check verifies it and
+//! recomputes everything that depends on it (transaction id, transaction root).
+//!
+//! `cargo test --lib vectors` checks the file; `cargo test --lib write_test_vectors -- --ignored`
+//! regenerates it (only when the protocol deliberately changes).
+
+use crate::chain::*;
+use crate::consensus::VoteKind;
+use crate::crypto::*;
+use serde_json::{Value, json};
+
+fn h(b: &[u8]) -> String {
+    hex::encode(b)
+}
+
+fn key(i: u8) -> Keypair {
+    Keypair::from_seed(&[i; 32])
+}
+
+/// The sample transaction body (a transfer from key 1 to key 2).
+fn tx_body() -> TxBody {
+    TxBody {
+        scheme: SCHEME_MLDSA65,
+        from: key(1).address(),
+        kind: TxKind::Transfer {
+            to: key(2).address(),
+            amount: 12_345,
+        },
+        fee: 1,
+        nonce: 7,
+        chain_id: 4242,
+    }
+}
+
+fn genesis() -> Genesis {
+    Genesis {
+        chain_id: 4242,
+        validators: vec![(key(3).pk.clone(), 100_000), (key(4).pk.clone(), 50_000)],
+        alloc: vec![(key(1).address(), 1_000_000), (key(2).address(), 5)],
+    }
+}
+
+/// Everything that follows from fixed inputs and from the stored signatures `tx_sig` and `vote_sig`.
+fn compute(tx_sig: &[u8], vote_sig: &[u8]) -> Value {
+    let body = tx_body();
+    let tx = Tx {
+        body: body.clone(),
+        sig: tx_sig.to_vec(),
+        pk: Some(key(1).pk.clone()),
+    };
+    let vb = vote_bytes(4242, VoteKind::Precommit, 9, 2, Some([0xab; 32]));
+    let vote = Vote {
+        validator: key(3).address(),
+        round: 2,
+        sig: vote_sig.to_vec(),
+    };
+    let g = genesis();
+    let c1 = Chain::from_genesis_protocol(&g, 1);
+    let c2 = Chain::from_genesis_protocol(&g, 2);
+    let (i2r, r2i) = crate::p2p::session_keys(&[1; 32], &[2; 32], &[3; 32]);
+    json!({
+        "about": "qchain conformance vectors; see docs/PROTOCOL_SPEC.md. Keys come from 32-byte seeds: key i = ML-DSA-65 KeyGen(seed = 32 bytes of value i).",
+        "keys": (1u8..=4).map(|i| json!({
+            "seed_byte": i,
+            "public_key": h(&key(i).pk),
+            "address": h(&key(i).address()),
+        })).collect::<Vec<_>>(),
+        "tx": {
+            "body": {"scheme": 1, "from": h(&body.from), "kind": "Transfer", "to": h(&key(2).address()),
+                     "amount": 12_345, "fee": 1, "nonce": 7, "chain_id": 4242},
+            "body_encoding": h(&crate::codec::to_vec(&body).unwrap()),
+            "signature_context": "qchain/tx/v1",
+            "signature": h(tx_sig),
+            "signature_valid": tx.sig_ok_with(None),
+            "tx_encoding": h(&crate::codec::to_vec(&tx).unwrap()),
+            "id": h(&tx.id()),
+            "tx_root_of_this_tx": h(&tx_root(std::slice::from_ref(&tx))),
+        },
+        "tx_root_empty": h(&tx_root(&[])),
+        "vote": {
+            "fields": {"chain_id": 4242, "kind": "Precommit", "height": 9, "round": 2, "hash": h(&[0xab; 32])},
+            "vote_bytes": h(&vb),
+            "signature_context": "qchain/vote/v1",
+            "signer": h(&key(3).address()),
+            "signature": h(vote_sig),
+            "signature_valid": verify(&key(3).pk, &vb, vote_sig, CTX_VOTE),
+            "votes_root_of_this_vote": h(&votes_root(std::slice::from_ref(&vote))),
+        },
+        "vote_bytes_nil_prevote": h(&vote_bytes(4242, VoteKind::Prevote, 9, 0, None)),
+        "votes_root_empty": h(&votes_root(&[])),
+        "proposal_bytes": h(&proposal_bytes(4242, 9, 3, Some(1), [0xcd; 32])),
+        "proposal_bytes_no_pol": h(&proposal_bytes(4242, 9, 0, None, [0xcd; 32])),
+        "genesis": {
+            "chain_id": 4242,
+            "validators": [{"key_seed_byte": 3, "stake": 100_000}, {"key_seed_byte": 4, "stake": 50_000}],
+            "alloc": [{"key_seed_byte": 1, "amount": 1_000_000}, {"key_seed_byte": 2, "amount": 5}],
+            "protocol_1": {
+                "genesis_bin_sha3": h(&sha3(&genesis_to_bytes(&g, 1))),
+                "state_root": h(&state_root(&c1.state)),
+                "genesis_block_hash": h(&c1.tip().header.hash()),
+                "leader_height_1_round_0": h(&c1.proposer_for(1, 0)),
+                "leader_height_1_round_1": h(&c1.proposer_for(1, 1)),
+            },
+            "protocol_2": {
+                "genesis_bin_sha3": h(&sha3(&genesis_to_bytes(&g, 2))),
+                "state_root": h(&state_root(&c2.state)),
+                "genesis_block_hash": h(&c2.tip().header.hash()),
+            },
+        },
+        "transport_keys": {
+            "inputs": {"kem_secret": h(&[1; 32]), "x25519_secret": h(&[2; 32]), "transcript_t2": h(&[3; 32])},
+            "initiator_to_responder": h(&i2r),
+            "responder_to_initiator": h(&r2i),
+        },
+        "anchor_payload": {
+            "chain_id": 20261214, "height": 30,
+            "block_hash": "dd2df45ddff56b9e699fc7551afdf5afb5524d54b85c99a6284eab0693b082d1",
+            "payload": h(&crate::anchor::payload(20261214, 30, &hex::decode("dd2df45ddff56b9e699fc7551afdf5afb5524d54b85c99a6284eab0693b082d1").unwrap().try_into().unwrap())),
+        },
+    })
+}
+
+fn path() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/test-vectors.json")
+}
+
+#[test]
+fn test_vectors_match_the_code() {
+    let file: Value = serde_json::from_str(&std::fs::read_to_string(path()).unwrap()).unwrap();
+    let sig = |p: &str| hex::decode(file.pointer(p).unwrap().as_str().unwrap()).unwrap();
+    let now = compute(&sig("/tx/signature"), &sig("/vote/signature"));
+    assert_eq!(now["tx"]["signature_valid"], true);
+    assert_eq!(now["vote"]["signature_valid"], true);
+    assert_eq!(
+        now, file,
+        "docs/test-vectors.json differs from what the code computes"
+    );
+}
+
+#[test]
+#[ignore]
+fn write_test_vectors() {
+    let body = crate::codec::to_vec(&tx_body()).unwrap();
+    let tx_sig = key(1).sign(&body, CTX_TX);
+    let vb = vote_bytes(4242, VoteKind::Precommit, 9, 2, Some([0xab; 32]));
+    let vote_sig = key(3).sign(&vb, CTX_VOTE);
+    let v = compute(&tx_sig, &vote_sig);
+    std::fs::write(path(), serde_json::to_string_pretty(&v).unwrap() + "\n").unwrap();
+}

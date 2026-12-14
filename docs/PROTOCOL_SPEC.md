@@ -394,6 +394,12 @@ cross-site POSTs refused.
 
 ## 15. Test vectors
 
+- **`docs/test-vectors.json`**: keys and addresses from fixed seeds, a transaction (body encoding,
+  signature, encoding, id, root), a precommit and a nil prevote (`vote_bytes`, signature, root),
+  `proposal_bytes`, `genesis.bin` for both protocols with their state roots, genesis block hashes and
+  first leaders, transport session keys, and a Bitcoin anchor payload. The Rust code reproduces it
+  (`cargo test --lib vectors`), and `wallet-src/vectors_check.mjs` recomputes every value a second
+  time from the rules in this document with independent JavaScript libraries (33 checks, all match).
 - Encoding: golden byte strings recorded from bincode for every encoding shape and for qchain types
   (`src/codec/tests.rs`).
 - A real chain: `tests/fixtures/chain-v0.15.1` (protocol 1; genesis, 31 stored blocks and the tip). It

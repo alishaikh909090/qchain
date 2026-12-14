@@ -68,7 +68,7 @@ Manual:
 
 ## Protocol specification
 
-`docs/PROTOCOL_SPEC.md`: encoding, transactions, state transition, block validity, consensus, handshake, storage, anchoring and constants, for auditors and for anyone writing another client.
+`docs/PROTOCOL_SPEC.md`: encoding, transactions, state transition, block validity, consensus, handshake, storage, anchoring and constants, for auditors and for anyone writing another client. `docs/test-vectors.json` holds conformance vectors; the Rust code reproduces them and `wallet-src/vectors_check.mjs` recomputes them from the spec with independent JavaScript libraries (`cd wallet-src && node vectors_check.mjs`).
 
 ## Fuzzing
 

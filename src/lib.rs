@@ -16,3 +16,5 @@ pub mod keystore;
 pub mod node;
 pub mod p2p;
 pub mod spv;
+#[cfg(test)]
+mod vectors;
