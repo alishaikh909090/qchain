@@ -66,6 +66,10 @@ Manual:
     qchain unstake    --dir net --node 127.0.0.1:9100 --from dave --amount 50000
     qchain equivocate --dir net --node 127.0.0.1:9100 --key val3   # demo: get slashed
 
+## Protocol specification
+
+`docs/PROTOCOL_SPEC.md`: encoding, transactions, state transition, block validity, consensus, handshake, storage, anchoring and constants, for auditors and for anyone writing another client.
+
 ## Fuzzing
 
 Five libFuzzer targets in `fuzz/` attack everything the node reads from outside: block/transaction/message
