@@ -203,8 +203,15 @@ mainnet data (genesis block and block 1) and against blocks built by an independ
 Limits: SPV proves that work was spent, not that the headers are on Bitcoin's best chain; faking N
 confirmations costs N blocks of mining at the stated difficulty, which the work floor makes expensive on
 mainnet. On testnet (difficulty-1 blocks allowed) and signet (security is a block signature, not checked
-here) a proof shows the format only. **Not done yet:** a checkpoint published on a public Bitcoin network
-(needs a funded wallet), and automatic publication.
+here) a proof shows the format only.
+
+**Published on a public network.** On 2026-12-14 the checkpoint for height 30 of a 4-validator qchain network
+(chain id 20261214, block `dd2df45ddff56b9e699fc7551afdf5afb5524d54b85c99a6284eab0693b082d1`) was published on
+Bitcoin testnet4 in transaction `fff94e32222ce79e5a11000527d91dc59c736aed320c4b8d1eb4775d82c0348c`
+(block 166456; https://blockstream.info/testnet4/tx/fff94e32222ce79e5a11000527d91dc59c736aed320c4b8d1eb4775d82c0348c). An observer node that replayed the network from its genesis verified it with
+`verify-anchor --proof --headers`: 12 confirmations, MATCH. `anchor-replay.sh` repeats the check. Testnet coins
+are free, so this shows the workflow end to end, not economic security. **Not done yet:** mainnet, automatic
+publication.
 
 ## 8. Networking
 

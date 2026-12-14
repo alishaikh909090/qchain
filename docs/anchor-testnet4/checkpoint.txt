@@ -1,0 +1,2 @@
+checkpoint  height=30  block=dd2df45ddff56b9e699fc7551afdf5afb5524d54b85c99a6284eab0693b082d1  (chain tip 32)
+OP_RETURN payload (48 bytes): 514348320135295e000000000000001edd2df45ddff56b9e699fc7551afdf5afb5524d54b85c99a6284eab0693b082d1

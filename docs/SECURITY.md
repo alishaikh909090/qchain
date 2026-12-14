@@ -71,7 +71,8 @@ Economics
 - Slashing percentages are testnet placeholders and have not been analysed game-theoretically.
 
 Anchoring
-- No automated publication, and no checkpoint has been published on a public Bitcoin network yet.
+- No automated publication. One checkpoint has been published on Bitcoin testnet4 (tx `fff94e32…348c`, see
+  README); none on mainnet yet.
 - Confirmation is checked by SPV proof (`verify-anchor --proof --headers`). It proves the work in the headers,
   not that they are Bitcoin's best chain: an attacker can fake N confirmations by mining N headers at the
   difficulty they claim. Mitigation: a minimum total work (default 2^80 on mainnet, about two blocks at

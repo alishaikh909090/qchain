@@ -13,6 +13,9 @@ v0.15 and v0.16 nodes can run in one network as long as it has at most 100 eligi
 - At most 100 active validators: the eligible ones with the most stake (ties to the lower address).
   Only they vote, count toward finality and are checked for downtime.
 - Amnesia (lock-violation) slashing: deliberately not built; see docs/AUDIT_PREP.md O4 for why.
+- First public Bitcoin anchor: qchain block 30 (anchor-demo network) in Bitcoin testnet4 tx
+  fff94e32…348c, block 166456. Verified by SPV proof against an observer node: 12 confirmations, MATCH.
+  `./anchor-replay.sh` repeats the check from the files in `docs/anchor-testnet4/`.
 
 ## v0.15.1 — networking hardening
 
