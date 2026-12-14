@@ -67,6 +67,10 @@ const MAX_INBOUND: usize = 128;
 /// single host cannot take every inbound slot or make the node do many handshakes in parallel.
 const MAX_INBOUND_PER_IP: usize = 8;
 const MAX_OUTBOUND: usize = 16;
+/// A learned (non-seed) address that fails this many dial attempts in a row gives its outbound slot
+/// back. Without this, addresses handed to us by any peer held all MAX_OUTBOUND slots forever, so one
+/// early peer could leave a node unable to dial anyone else.
+const MAX_DIAL_FAILURES: u32 = 10;
 const MAX_KNOWN_PEERS: usize = 1000;
 const SEND_QUEUE: usize = 4096;
 const BAN_TIME: Duration = Duration::from_secs(60);
@@ -135,6 +139,8 @@ struct Net {
     ev: Sender<Ev>,
     connected: Mutex<HashSet<String>>,
     dialing: Mutex<HashSet<String>>,
+    /// addresses the operator configured (--seeds, peers.txt at start): dialed forever
+    seeds: HashSet<String>,
     self_addrs: Mutex<HashSet<String>>,
     banned: Mutex<HashMap<Address, Instant>>,
     inbound: AtomicUsize,
@@ -162,23 +168,31 @@ impl Net {
         }
         let net = self.clone();
         thread::spawn(move || {
+            let mut failures = 0;
             loop {
                 if net.self_addrs.lock().unwrap().contains(&addr) {
                     break;
                 }
-                if !net.connected.lock().unwrap().contains(&addr)
-                    && let Ok(s) =
+                if net.connected.lock().unwrap().contains(&addr) {
+                    failures = 0;
+                } else {
+                    let ok =
                         TcpStream::connect_timeout(&addr.parse().unwrap(), Duration::from_secs(5))
-                {
-                    run_conn(s, Some(addr.clone()), net.clone());
+                            .is_ok_and(|s| run_conn(s, Some(addr.clone()), net.clone()));
+                    failures = if ok { 0 } else { failures + 1 };
+                    if failures >= MAX_DIAL_FAILURES && !net.seeds.contains(&addr) {
+                        break; // give the slot back; the address may be learned and tried again later
+                    }
                 }
                 thread::sleep(Duration::from_millis(2000));
             }
+            net.dialing.lock().unwrap().remove(&addr);
         });
     }
 }
 
-fn run_conn(s: TcpStream, dial_addr: Option<String>, net: Arc<Net>) {
+/// Run one connection until it ends. Returns whether the handshake succeeded with another node.
+fn run_conn(s: TcpStream, dial_addr: Option<String>, net: Arc<Net>) -> bool {
     let dial = dial_addr.is_some();
     let hs = if dial {
         p2p::connect(s, &net.key, net.chain_id)
@@ -199,7 +213,7 @@ fn run_conn(s: TcpStream, dial_addr: Option<String>, net: Arc<Net>) {
                         .unwrap_or_default()
                 );
             }
-            return;
+            return false;
         }
     };
     let addr = address_of(&pk);
@@ -207,15 +221,15 @@ fn run_conn(s: TcpStream, dial_addr: Option<String>, net: Arc<Net>) {
         if let Some(a) = dial_addr {
             net.self_addrs.lock().unwrap().insert(a); // dialed ourselves; never again
         }
-        return;
+        return false;
     }
     if net.is_banned(&addr) {
-        return;
+        return false;
     }
     let pid = NEXT_PID.fetch_add(1, Ordering::Relaxed);
     let (tx, rx) = sync_channel::<Msg>(SEND_QUEUE);
     if net.ev.send(Ev::Up { pid, tx, pk, dial }).is_err() {
-        return;
+        return false;
     }
     thread::spawn(move || {
         for m in rx {
@@ -231,6 +245,7 @@ fn run_conn(s: TcpStream, dial_addr: Option<String>, net: Arc<Net>) {
         }
     }
     let _ = net.ev.send(Ev::Down { pid });
+    true
 }
 
 struct Peer {
@@ -293,6 +308,16 @@ struct Node {
     was_active: bool,
     faucet: Option<Keypair>,
     faucet_given: HashMap<String, u64>,
+}
+
+/// Blocks to send for a peer's `GetBlocks { from }`: `from` (at least 1) up to SYNC_BATCH blocks
+/// plus one extra, whose last_commit is the certificate of the last block wanted. `from` is chosen
+/// by the peer: any u64 must be safe here (u64::MAX once overflowed `start + SYNC_BATCH` and the
+/// overflow check killed the node).
+fn sync_range(from: u64, have: usize) -> Option<(usize, usize)> {
+    let start = usize::try_from(from.max(1)).ok()?;
+    let end = start.saturating_add(SYNC_BATCH + 1).min(have);
+    (start < end).then_some((start, end))
 }
 
 /// Atomically replace tip.bin (newest block, with its votes).
@@ -1236,10 +1261,7 @@ impl Node {
                 }
             }
             Msg::GetBlocks { from } => {
-                let start = from.max(1) as usize;
-                // one extra block: its last_commit is the certificate of the last block we want to send
-                let end = (start + SYNC_BATCH + 1).min(self.chain.blocks.len());
-                if start < end {
+                if let Some((start, end)) = sync_range(from, self.chain.blocks.len()) {
                     self.send(pid, Msg::Blocks(self.chain.blocks[start..end].to_vec()));
                 }
             }
@@ -1709,6 +1731,16 @@ pub fn run(dir: &Path, o: NodeOpts) {
         o.http.as_deref().unwrap_or("off")
     );
 
+    let mut known = BTreeSet::new();
+    for a in fs::read_to_string(data.join("peers.txt"))
+        .unwrap_or_default()
+        .lines()
+        .chain(o.seeds.iter().map(|s| s.as_str()))
+    {
+        if valid_peer_addr(a.trim()) {
+            known.insert(a.trim().to_string());
+        }
+    }
     let (evtx, evrx) = channel::<Ev>();
     let net = Arc::new(Net {
         key: key.clone(),
@@ -1716,6 +1748,7 @@ pub fn run(dir: &Path, o: NodeOpts) {
         ev: evtx.clone(),
         connected: Mutex::new(HashSet::new()),
         dialing: Mutex::new(HashSet::new()),
+        seeds: known.iter().cloned().collect(),
         self_addrs: Mutex::new(advertise.iter().cloned().collect()),
         banned: Mutex::new(HashMap::new()),
         inbound: AtomicUsize::new(0),
@@ -1775,16 +1808,6 @@ pub fn run(dir: &Path, o: NodeOpts) {
     }
 
     // seeds + remembered peers
-    let mut known = BTreeSet::new();
-    for a in fs::read_to_string(data.join("peers.txt"))
-        .unwrap_or_default()
-        .lines()
-        .chain(o.seeds.iter().map(|s| s.as_str()))
-    {
-        if valid_peer_addr(a.trim()) {
-            known.insert(a.trim().to_string());
-        }
-    }
     for a in &known {
         net.ensure_dialer(a.clone());
     }
@@ -1853,6 +1876,32 @@ pub fn run(dir: &Path, o: NodeOpts) {
 mod relay_fee_tests {
     use super::*;
     use crate::crypto::Keypair;
+
+    /// Regression: GetBlocks { from: u64::MAX } from any peer crashed the node (overflow check).
+    #[test]
+    fn sync_range_is_safe_for_any_peer_value() {
+        for from in [
+            0,
+            1,
+            2,
+            199,
+            200,
+            201,
+            1_000,
+            u64::MAX / 2,
+            u64::MAX - 201,
+            u64::MAX,
+        ] {
+            for have in [0usize, 1, 2, 50, 202, 1_000] {
+                if let Some((s, e)) = sync_range(from, have) {
+                    assert!(1 <= s && s < e && e <= have && e - s <= SYNC_BATCH + 1);
+                }
+            }
+        }
+        assert_eq!(sync_range(1, 1_000), Some((1, SYNC_BATCH + 2)));
+        assert_eq!(sync_range(0, 1_000), Some((1, SYNC_BATCH + 2)));
+        assert_eq!(sync_range(u64::MAX, 1_000), None);
+    }
 
     #[test]
     fn relay_fee_policy() {

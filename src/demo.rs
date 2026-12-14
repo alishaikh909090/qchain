@@ -1047,6 +1047,50 @@ mod tests {
         }
     }
 
+    /// Delegations below MIN_DELEGATION are refused (each one adds a payout to every block the
+    /// validator proposes); exactly MIN_DELEGATION is accepted.
+    #[test]
+    fn delegation_minimum() {
+        let (c, vals) = chain_with(&[100_000, 100_000, 100_000]);
+        let mut s = c.state.clone();
+        let user = Keypair::generate();
+        s.accounts.insert(
+            user.address(),
+            Account {
+                balance: 10_000,
+                nonce: 0,
+                pk: None,
+            },
+        );
+        let v0 = vals[0].address();
+        let small = Tx::build(
+            &user,
+            TxKind::Delegate {
+                validator: v0,
+                amount: MIN_DELEGATION - 1,
+            },
+            1,
+            0,
+            CID,
+        );
+        assert!(matches!(
+            apply_tx(&mut s, &small, CID, &v0, 1),
+            Err(Reject::DelegationTooSmall)
+        ));
+        let ok = Tx::build(
+            &user,
+            TxKind::Delegate {
+                validator: v0,
+                amount: MIN_DELEGATION,
+            },
+            1,
+            0,
+            CID,
+        );
+        apply_tx(&mut s, &ok, CID, &v0, 1).unwrap();
+        assert_eq!(s.delegations[&(v0, user.address())], MIN_DELEGATION);
+    }
+
     #[test]
     fn active_cap_ties_go_to_the_lower_address() {
         let vi = |stake| ValInfo {

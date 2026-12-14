@@ -34,6 +34,7 @@ Closes the long-range attack: old validators who unstaked could secretly sign a 
 
 ## Staking economics (constants in chain.rs)
 - MIN_STAKE 10,000 to be an active validator; anyone can `stake` to join; at most 100 are active (MAX_ACTIVE_VALIDATORS: the ones with the most stake)
+- Minimum delegation 1,000 (MIN_DELEGATION)
 - Minimum relay fee 1 per transaction (mempool policy; evidence and unjail are free)
 - Double-signing (two different prevotes or precommits for one height and round): provable on-chain, so 100% of stake (including unbonding coins) is slashed and the validator is tombstoned forever. Reporter gets 10%, the rest is burned. Nodes detect and report automatically.
 - Downtime: 10 consecutive missed blocks means jailed + 1% slashed; after 15 blocks the node auto-submits `Unjail`

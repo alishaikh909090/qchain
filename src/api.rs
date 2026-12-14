@@ -274,7 +274,19 @@ pub fn serve(addr: &str, ev: Sender<Ev>) {
                     tiny_http::Header::from_bytes("Access-Control-Allow-Origin", "*").unwrap(),
                 )
                 // pages and data change with every block and every upgrade: always revalidate
-                .with_header(tiny_http::Header::from_bytes("Cache-Control", "no-cache").unwrap());
+                .with_header(tiny_http::Header::from_bytes("Cache-Control", "no-cache").unwrap())
+                // the wallet page holds keys: no framing by other sites (clickjacking), no MIME sniffing
+                .with_header(tiny_http::Header::from_bytes("X-Frame-Options", "DENY").unwrap())
+                .with_header(
+                    tiny_http::Header::from_bytes(
+                        "Content-Security-Policy",
+                        "frame-ancestors 'none'",
+                    )
+                    .unwrap(),
+                )
+                .with_header(
+                    tiny_http::Header::from_bytes("X-Content-Type-Options", "nosniff").unwrap(),
+                );
             let _ = rq.respond(resp);
         }
     });

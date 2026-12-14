@@ -1,5 +1,18 @@
 # Release notes
 
+## v0.16.2 — internal security review fixes
+
+Not audited. **Upgrade every node:** v0.16.1 and earlier can be crashed by any peer (R1 below).
+`MIN_DELEGATION` is a new consensus rule: all validators must run v0.16.2 before anyone delegates less
+than 1,000 (existing chains, which have no smaller delegations, replay unchanged).
+
+- Critical: `GetBlocks` with a huge start height from any peer crashed the node (integer overflow).
+  Fixed, with a regression test and a proof of concept checked before and after.
+- New delegations must be at least 1,000 coins.
+- Outbound dial slots taken by addresses learned from peers are freed after 10 failed dials.
+- HTTP responses forbid framing (clickjacking) and MIME sniffing.
+- Full review, including open findings: docs/REVIEW_v0.16.2.md.
+
 ## v0.16.1 — fuzzing
 
 Not audited. No change to consensus, encoding or the network protocol.

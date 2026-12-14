@@ -33,6 +33,20 @@ browser wallet (`wallet-src/`), and dependencies (`cargo audit`).
 Also new since the last tagged review: Bitcoin confirmation proofs (`src/spv.rs`, v0.14), with tests against
 real Bitcoin data and an independent Python encoder.
 
+## Fixed in v0.16.2 (internal review, see REVIEW_v0.16.2.md)
+
+| # | Area | Finding | Fix | Test |
+|---|------|---------|-----|------|
+| F13 | P2P | **Critical: one `GetBlocks { from: u64::MAX }` from any peer crashed the node** (integer overflow with overflow checks on) | `sync_range()`: checked conversion, saturating arithmetic | `sync_range_is_safe_for_any_peer_value`; proof of concept before/after |
+| F14 | Economics | 1-coin delegations made every block's payout loop longer at almost no cost | `MIN_DELEGATION = 1,000` (consensus rule, new delegations only) | `delegation_minimum` |
+| F15 | P2P | Addresses gossiped by a peer could hold all 16 outbound slots forever | a learned address frees its slot after 10 failed dials in a row; seeds kept | live scripts |
+| F16 | HTTP | Wallet page could be framed (clickjacking) | `X-Frame-Options`, CSP `frame-ancestors 'none'`, `nosniff` | checked with curl |
+
+Open from the same review (details in REVIEW_v0.16.2.md): R5 proposer can omit precommits beyond 2/3
+and jailing counts 10 consecutive misses (Medium; needs a consensus change), R6 one unavoidable miss for
+a newly active validator, R7 leader selection seeded by the previous block hash, R8 nodes dial private
+addresses gossiped by peers.
+
 ## Fuzzing (v0.16.1)
 
 Coverage-guided fuzzing with libFuzzer (`cargo fuzz`, AddressSanitizer, overflow checks on) of every place

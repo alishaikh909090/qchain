@@ -18,6 +18,9 @@ pub const MIN_STAKE: u64 = 10_000;
 /// lower address). Bounds the work per block (votes to verify, downtime checks) and the size of
 /// finality certificates however many accounts stake.
 pub const MAX_ACTIVE_VALIDATORS: usize = 100;
+/// Smallest new delegation. Every block pays the proposer's delegators one by one, so 1-coin
+/// delegations were a cheap way to make every block slower and the state bigger (v0.16.2).
+pub const MIN_DELEGATION: u64 = 1_000;
 pub const UNBOND_BLOCKS: u64 = 20;
 pub const JAIL_AFTER_MISSED: u32 = 10;
 pub const JAIL_BLOCKS: u64 = 15;
@@ -527,6 +530,8 @@ pub enum Reject {
     TooManyTxs,
     /// Header time is earlier than the parent's.
     BadTime,
+    /// Delegation below MIN_DELEGATION.
+    DelegationTooSmall,
 }
 
 /// Slash everything an equivocating validator has bonded (own + delegated + still unbonding),
@@ -705,6 +710,9 @@ fn apply_tx_impl(
                 .ok_or(Reject::NotValidator)?;
             if v.tombstoned {
                 return Err(Reject::Tombstoned);
+            }
+            if *amount < MIN_DELEGATION {
+                return Err(Reject::DelegationTooSmall);
             }
             v.stake = v.stake.checked_add(*amount).ok_or(Reject::Overflow)?;
             v.delegated += amount;

@@ -145,6 +145,7 @@ Constants are in `src/chain.rs`.
 | `MIN_STAKE` | 10,000 |
 | `MIN_SELF_STAKE` | 5,000 |
 | `MAX_ACTIVE_VALIDATORS` | 100 |
+| `MIN_DELEGATION` | 1,000 (new delegations) |
 | `MIN_RELAY_FEE` (node.rs, mempool policy) | 1 (evidence, unjail exempt) |
 | `BLOCK_REWARD` | **1,000** per block, minted, paid to the block's proposer's pool (see below) |
 | `UNBOND_BLOCKS` | 20 |
