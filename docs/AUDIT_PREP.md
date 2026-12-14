@@ -1,4 +1,4 @@
-# Pre-audit review (v0.15.0 – v0.16.3)
+# Pre-audit review (v0.15.0 – v0.17.0)
 
 An internal review done before engaging an external auditor. It is **not an audit**: it was done by the
 same team that wrote the code, in one pass, and it will have missed things. Its purpose is to remove the
@@ -32,6 +32,19 @@ browser wallet (`wallet-src/`), and dependencies (`cargo audit`).
 
 Also new since the last tagged review: Bitcoin confirmation proofs (`src/spv.rs`, v0.14), with tests against
 real Bitcoin data and an independent Python encoder.
+
+## Fixed in v0.17.0 (protocol 2: new rules for new chains, old chains keep theirs)
+
+| # | Area | Finding | Fix | Test |
+|---|------|---------|-----|------|
+| F20 | Scale | (O5) Every block paid each of the proposer's delegators one by one | Reward index: a block raises the validator's index; delegations are paid when they change or claim (`ClaimRewards`). Owed rewards sit in a reward pool counted in the supply | `protocol2_reward_index_matches_protocol1_payouts` (300 coins per block either way, up to rounding); `state_machine` fuzz target checks that owed ≤ pool and the supply identity under both protocols |
+| F21 | Consensus | (R5) A run of 10 hostile proposers could jail and slash an honest validator by leaving its signature out | Jail after more than 50 missed of the last 100 blocks | `protocol2_downtime_window` (10 left out in a row: not jailed; offline: jailed) |
+| F22 | Consensus | (R6) A validator that just joined was charged a miss for a block it could not sign | Downtime is counted against the set that signed the previous block | `protocol2_downtime_window`; live scripts |
+
+The rule set is fixed in `genesis.bin` (protocol 1: the old format, so every existing chain and the
+Bitcoin-anchored testnet4 checkpoint replay unchanged; protocol 2: the old fields plus the protocol
+number). Protocol-1 state roots do not include the new fields. `qchain init` creates protocol-2 networks;
+`--protocol 1` keeps the old rules.
 
 ## Fixed in v0.16.3
 
@@ -85,7 +98,7 @@ multi-round consensus; consensus is covered by the unit tests and the live Byzan
 | O2 | Medium | Economics | A minimum relay fee exists now (F11), but there is no fee market: the fee is flat, blocks do not order by fee, and the fee is not consensus-enforced. Reporter reward (10%) and all slashing percentages are testnet placeholders, not analysed. |
 | O3 | Low | Networking | (Mostly fixed, F17.) Handshakes are now rate-limited per IP and capped at 32 in progress, but an attacker with many IP addresses can still make a node do ML-KEM and ML-DSA work for each; a stateless cookie or client puzzle would close it. |
 | O4 | Medium | Consensus | Lock violations ("amnesia") are not slashable; only double prevotes, double precommits and double proposals are. Deliberately deferred: an amnesia attack is a validator that precommitted a block in one round and later prevotes another without a proof-of-lock that frees it. Unlike double-signing, this cannot be shown by two signed messages, because the offence is the *absence* of a justification; proving it needs an interactive accountability protocol run after a fork (collect every validator's votes for the height, blame those who cannot justify). CometBFT, the most used Tendermint engine, also does not slash amnesia. Safety does not depend on it: with less than 1/3 of stake faulty, amnesia cannot cause a fork; it only matters for assigning blame after a >1/3 attack. |
-| O5 | Low | Scale | The active set is capped at 100 (F12), but block reward payout still loops over a validator's delegators every block, and votes are not aggregated (each ML-DSA-65 signature is 3.3 KB, so a full certificate is up to ~330 KB). |
+| O5 | Low | Scale | Active set capped at 100 (F12) and, under protocol 2, rewards no longer loop over delegators (F20). Votes are still not aggregated (each ML-DSA-65 signature is 3.3 KB, so a full certificate is up to ~330 KB). |
 | O6 | Low | HTTP API | (Mostly fixed, F18.) Requests are still answered on the node's consensus thread; run the public API on a non-validator node behind a reverse proxy. |
 | O7 | — | Keys | Fixed (F19): key files are encrypted by default. |
 | O8 | — | Cryptography | `fips203`, `fips204` and `@noble/post-quantum` match NIST's ACVP vectors (see CRYPTO_PROOF.md) but are not audited libraries, and their timing side channels have not been assessed. |

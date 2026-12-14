@@ -119,7 +119,15 @@ pub const FAUCET_AMOUNT: u64 = 20_000;
 pub const FAUCET_COOLDOWN_BLOCKS: u64 = 100;
 
 pub fn load_genesis(dir: &Path) -> Genesis {
-    de(&fs::read(dir.join("genesis.bin")).expect("read genesis.bin")).expect("parse genesis")
+    load_genesis_protocol(dir).0
+}
+/// genesis.bin and the protocol (rule set) it fixes for the chain.
+pub fn load_genesis_protocol(dir: &Path) -> (Genesis, u32) {
+    let b = fs::read(dir.join("genesis.bin")).expect("read genesis.bin");
+    if b.len() > (16 << 20) {
+        panic!("genesis.bin is larger than 16 MB");
+    }
+    crate::chain::genesis_from_bytes(&b).expect("parse genesis")
 }
 
 pub fn load_seed(dir: &Path, name: &str) -> [u8; 32] {
@@ -474,9 +482,9 @@ impl Node {
             let mut who = vec![t.sender()];
             match &t.body.kind {
                 TxKind::Transfer { to, .. } => who.push(*to),
-                TxKind::Delegate { validator, .. } | TxKind::Undelegate { validator, .. } => {
-                    who.push(*validator)
-                }
+                TxKind::Delegate { validator, .. }
+                | TxKind::Undelegate { validator, .. }
+                | TxKind::ClaimRewards { validator } => who.push(*validator),
                 TxKind::Evidence(e) => who.push(e.offender),
                 TxKind::ProposalEvidence(e) => who.push(e.offender),
                 _ => {}
@@ -1597,7 +1605,8 @@ impl Node {
                     "validator_status": v.map(|v| v.status()),
                     "has_pubkey": acct.pk.is_some(),
                     "pending": self.pending(&a),
-                    "delegations": s.delegations.iter().filter(|((_, d), _)| *d == a).map(|((v, _), amt)| serde_json::json!({"validator": hex::encode(v), "amount": amt})).collect::<Vec<_>>(),
+                    "delegations": s.delegations.iter().filter(|((_, d), _)| *d == a).map(|((v, _), amt)| serde_json::json!({"validator": hex::encode(v), "amount": amt, "unclaimed_rewards": s.pending_reward(v, &a)})).collect::<Vec<_>>(),
+                    "protocol": s.protocol,
                     "unbonding": s.unbonding.iter().filter(|u| u.owner == a).map(|u| serde_json::json!({"amount": u.amount, "release": u.release})).collect::<Vec<_>>(),
                     "height": self.chain.height(),
                 }))
@@ -1667,7 +1676,7 @@ pub struct NodeOpts {
 
 pub fn run(dir: &Path, o: NodeOpts) {
     let genesis_bytes = fs::read(dir.join("genesis.bin")).expect("read genesis.bin");
-    let g = load_genesis(dir);
+    let (g, protocol) = load_genesis_protocol(dir);
     if seed_is_plain(dir, &o.key) {
         eprintln!(
             "WARNING: keys/{}.seed is not encrypted at rest; run `qchain encrypt-key --name {}` (see DEPLOY.md)",
@@ -1683,7 +1692,7 @@ pub fn run(dir: &Path, o: NodeOpts) {
     fs::create_dir_all(&data).unwrap();
 
     // replay stored blocks (full re-validation, nothing trusted from disk)
-    let mut chain = Chain::from_genesis(&g);
+    let mut chain = Chain::from_genesis_protocol(&g, protocol);
     // trusted Bitcoin-anchored checkpoints: "<height> <hex block hash>" per line
     match crate::anchor::parse_checkpoints(
         &fs::read_to_string(dir.join("checkpoints.txt")).unwrap_or_default(),

@@ -250,8 +250,19 @@ fn qchain_types_roundtrip_and_match_golden() {
     let g = det_genesis();
     assert_eq!(sha3_hex(&to_vec(&g).unwrap()), GOLDEN_GENESIS_SHA3);
     roundtrip(&g);
+    // the state as bincode wrote it up to v0.16 (State has since gained protocol-2 fields; it is
+    // not stored or sent, so only these parts, which feed protocol-1 state roots, are pinned)
     let st = Chain::from_genesis(&g).state;
-    assert_eq!(sha3_hex(&to_vec(&st).unwrap()), GOLDEN_STATE_SHA3);
+    let v1 = (
+        &st.accounts,
+        &st.validators,
+        &st.unbonding,
+        &st.delegations,
+        st.minted,
+        st.burned,
+    );
+    assert_eq!(sha3_hex(&to_vec(&v1).unwrap()), GOLDEN_STATE_SHA3);
+    roundtrip(&st);
 }
 
 /// A real chain written by qchain v0.15.1 (bincode build): the public Bitcoin-anchor demo network

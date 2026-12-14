@@ -1,4 +1,4 @@
-# qchain: post-quantum proof-of-stake L1 prototype (v0.16.3)
+# qchain: post-quantum proof-of-stake L1 prototype (v0.17.0)
 
 > Research prototype. **Not audited, not production-ready.** Read `docs/SECURITY.md` for assumptions and known limitations before relying on anything here.
 
@@ -37,7 +37,8 @@ Closes the long-range attack: old validators who unstaked could secretly sign a 
 - Minimum delegation 1,000 (MIN_DELEGATION)
 - Minimum relay fee 1 per transaction (mempool policy; evidence and unjail are free)
 - Double-signing (two different prevotes or precommits for one height and round): provable on-chain, so 100% of stake (including unbonding coins) is slashed and the validator is tombstoned forever. Reporter gets 10%, the rest is burned. Nodes detect and report automatically.
-- Downtime: 10 consecutive missed blocks means jailed + 1% slashed; after 15 blocks the node auto-submits `Unjail`
+- Downtime: jailed + 1% slashed after missing more than 50 of the last 100 blocks (protocol 2; chains from before v0.17 keep the old rule of 10 in a row); after 15 blocks the node auto-submits `Unjail`
+- Delegator rewards (protocol 2): earned every block through a reward index, collected with `qchain claim` (and automatically when a delegation changes)
 - Unstake: coins locked 20 blocks and still slashable (so you can't misbehave and run)
 - Block reward: **1,000** per block (`BLOCK_REWARD` in chain.rs), shared between the proposer's own stake and its delegators (minus commission), plus fees. (Earlier READMEs said 100; the code has always minted 1,000 and v0.13 corrects the documentation, see docs/WHITEPAPER.md §5.)
 - Supply invariant (checked in selftest): genesis + minted - burned = on-chain total

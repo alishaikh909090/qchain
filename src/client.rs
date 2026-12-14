@@ -116,6 +116,7 @@ pub fn init(
     chain_id: u32,
     pubkeys: &[PathBuf],
     encrypt: bool,
+    protocol: u32,
 ) {
     fs::create_dir_all(dir.join("keys")).unwrap();
     let pass = encrypt.then(new_passphrase);
@@ -178,9 +179,13 @@ pub fn init(
         validators: vals,
         alloc,
     };
-    fs::write(dir.join("genesis.bin"), crate::codec::to_vec(&g).unwrap()).unwrap();
+    fs::write(
+        dir.join("genesis.bin"),
+        crate::chain::genesis_to_bytes(&g, protocol),
+    )
+    .unwrap();
     println!(
-        "genesis: chain_id={chain_id} validators={validators} x 100000 stake  -> {}",
+        "genesis: chain_id={chain_id} protocol={protocol} validators={validators} x 100000 stake  -> {}",
         dir.display()
     );
 }
@@ -270,7 +275,7 @@ pub fn fetch_genesis(dir: &Path, http: &str) {
         String::from_utf8_lossy(&buf[..split.min(60)])
     );
     let body = &buf[split..];
-    let g: crate::chain::Genesis = de(body).expect("reply is not a valid genesis");
+    let (g, _) = crate::chain::genesis_from_bytes(body).expect("reply is not a valid genesis");
     fs::create_dir_all(dir).unwrap();
     fs::write(dir.join("genesis.bin"), body).unwrap();
     println!(
@@ -410,6 +415,18 @@ pub fn delegate(dir: &Path, node: &str, from: &str, validator: &str, amount: u64
         },
         1,
         &format!("delegate {amount} {from} -> validator {validator}"),
+    );
+}
+
+pub fn claim(dir: &Path, node: &str, from: &str, validator: &str) {
+    let v = resolve(dir, validator);
+    submit(
+        dir,
+        node,
+        from,
+        TxKind::ClaimRewards { validator: v },
+        1,
+        &format!("claim rewards of {from}'s delegation to {validator}"),
     );
 }
 

@@ -1047,6 +1047,162 @@ mod tests {
         }
     }
 
+    fn chain_v(stakes: &[u64], protocol: u32, rich: &Keypair) -> (Chain, Vec<Keypair>) {
+        let vals: Vec<Keypair> = stakes.iter().map(|_| Keypair::generate()).collect();
+        let g = Genesis {
+            chain_id: CID,
+            validators: vals
+                .iter()
+                .zip(stakes)
+                .map(|(v, s)| (v.pk.clone(), *s))
+                .collect(),
+            alloc: vec![(rich.address(), 1_000_000)],
+        };
+        (Chain::from_genesis_protocol(&g, protocol), vals)
+    }
+
+    /// Protocol 2 pays delegators through a reward index (no per-block loop over delegators). Each
+    /// block v0 proposes owes alice her share of the delegators' pool, minus commission: with
+    /// 50,000 of v0's 150,000 delegated, 1,000 * 1/3 = 333, minus 10% = 300. Under both protocols
+    /// alice receives 300 per such block (protocol 2: when she claims, up to rounding), and the
+    /// supply identity holds throughout.
+    #[test]
+    fn protocol2_reward_index_matches_protocol1_payouts() {
+        let alice = Keypair::generate();
+        for protocol in [1, 2] {
+            let (mut c, vals) = chain_v(&[100_000; 4], protocol, &alice);
+            let g_supply = c.state.supply();
+            let v0 = vals[0].address();
+            let all: Vec<usize> = (0..4).collect();
+            let d = Tx::build(
+                &alice,
+                TxKind::Delegate {
+                    validator: v0,
+                    amount: 50_000,
+                },
+                1,
+                0,
+                CID,
+            );
+            let (b, dropped) = next(&c, &vals, &[d], &all);
+            assert!(dropped.is_empty(), "{dropped:?}");
+            c.commit(b).unwrap();
+            let before = c.state.acct(&alice.address()).balance;
+            let mut by_v0 = 0u64;
+            for _ in 0..40 {
+                let (b, _) = next(&c, &vals, &[], &all);
+                by_v0 += (b.header.proposer == v0) as u64;
+                c.commit(b).unwrap();
+                assert_eq!(
+                    c.state.supply() as u128 + c.state.burned as u128,
+                    g_supply as u128 + c.state.minted as u128
+                );
+            }
+            let got = if protocol == 2 {
+                assert_eq!(
+                    c.state.acct(&alice.address()).balance,
+                    before,
+                    "nothing paid until claimed"
+                );
+                let claim = Tx::build(&alice, TxKind::ClaimRewards { validator: v0 }, 1, 1, CID);
+                let (b, dropped) = next(&c, &vals, &[claim], &all);
+                assert!(dropped.is_empty(), "{dropped:?}");
+                by_v0 += (b.header.proposer == v0) as u64; // its reward is indexed before the claim runs
+                c.commit(b).unwrap();
+                assert_eq!(c.state.pending_reward(&v0, &alice.address()), 0);
+                c.state.acct(&alice.address()).balance + 1 - before // + the claim's fee
+            } else {
+                c.state.acct(&alice.address()).balance - before
+            };
+            assert!(by_v0 > 0);
+            let want = 300 * by_v0;
+            assert!(
+                got <= want && got + 2 >= want,
+                "protocol {protocol}: alice got {got}, expected {want} for {by_v0} blocks"
+            );
+        }
+    }
+
+    /// Under protocol 1 ten missed blocks in a row jail a validator; under protocol 2 the same ten
+    /// do not (a few proposers leaving its signature out cannot jail it), but missing more than half
+    /// of the last 100 does.
+    #[test]
+    fn protocol2_downtime_window() {
+        let rich = Keypair::generate();
+        for protocol in [1, 2] {
+            let (mut c, vals) = chain_v(&[100_000; 4], protocol, &rich);
+            let lazy = vals[3].address();
+            let without: Vec<usize> = vec![0, 1, 2];
+            let mut jailed_at = None;
+            for i in 0..80u32 {
+                let (b, _) = next(&c, &vals, &[], &without);
+                c.commit(b).unwrap();
+                if jailed_at.is_none() && c.state.validators[&lazy].jailed {
+                    jailed_at = Some(i);
+                }
+            }
+            match protocol {
+                1 => assert!(
+                    jailed_at.is_some_and(|i| i <= JAIL_AFTER_MISSED + 2),
+                    "{jailed_at:?}"
+                ),
+                _ => assert!(
+                    jailed_at.is_some_and(|i| i > JAIL_AFTER_MISSED + 30),
+                    "protocol 2 jailed at {jailed_at:?}"
+                ),
+            }
+        }
+        // protocol 2: an honest validator whose signature is left out of 10 blocks in a row is not jailed
+        let (mut c, vals) = chain_v(&[100_000; 4], 2, &rich);
+        let all: Vec<usize> = (0..4).collect();
+        for i in 0..60 {
+            let voters: Vec<usize> = if (20..32).contains(&i) {
+                vec![0, 1, 2]
+            } else {
+                all.clone()
+            };
+            let (b, _) = next(&c, &vals, &[], &voters);
+            c.commit(b).unwrap();
+        }
+        assert!(!c.state.validators[&vals[3].address()].jailed);
+    }
+
+    #[test]
+    fn claim_rewards_needs_protocol2_and_genesis_records_protocol() {
+        let alice = Keypair::generate();
+        let (c, vals) = chain_v(&[100_000; 3], 1, &alice);
+        let mut s = c.state.clone();
+        let v0 = vals[0].address();
+        let claim = Tx::build(&alice, TxKind::ClaimRewards { validator: v0 }, 1, 0, CID);
+        assert!(matches!(
+            apply_tx(&mut s, &claim, CID, &v0, 1),
+            Err(Reject::NotSupported)
+        ));
+        let g = Genesis {
+            chain_id: 5,
+            validators: vec![(vec![1, 2], 7)],
+            alloc: vec![([3; 32], 9)],
+        };
+        for p in [1, 2] {
+            let (back, proto) = genesis_from_bytes(&genesis_to_bytes(&g, p)).unwrap();
+            assert_eq!((back.chain_id, proto), (5, p));
+        }
+        assert_eq!(
+            genesis_to_bytes(&g, 1),
+            crate::codec::to_vec(&g).unwrap(),
+            "protocol 1 = old format"
+        );
+        assert!(
+            genesis_from_bytes(&genesis_to_bytes(&g, 9)).is_none(),
+            "unknown protocol refused"
+        );
+        // protocol 1 state roots ignore the protocol-2 fields entirely
+        let mut s1 = Chain::from_genesis(&g).state;
+        let r = state_root(&s1);
+        s1.v2.reward_pool = 0;
+        assert_eq!(state_root(&s1), r);
+    }
+
     /// Delegations below MIN_DELEGATION are refused (each one adds a payout to every block the
     /// validator proposes); exactly MIN_DELEGATION is accepted.
     #[test]

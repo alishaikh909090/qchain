@@ -53,6 +53,7 @@ function writeKind(w, k) {
     case 'delegate': return w.u32(4).raw(addr32(k.validator)).u64(amt(k.amount));
     case 'undelegate': return w.u32(5).raw(addr32(k.validator)).u64(amt(k.amount));
     case 'commission': return w.u32(6).u64(k.bps);
+    case 'claim': return w.u32(9).raw(addr32(k.validator));
     default: throw new Error('unknown transaction type');
   }
 }

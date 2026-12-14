@@ -108,6 +108,9 @@ pub fn tx_json(t: &Tx) -> serde_json::Value {
         TxKind::ProposalEvidence(e) => {
             serde_json::json!({"type": "proposal_evidence", "offender": hex::encode(e.offender), "height": e.height, "round": e.round})
         }
+        TxKind::ClaimRewards { validator } => {
+            serde_json::json!({"type": "claim_rewards", "to": hex::encode(validator)})
+        }
     };
     serde_json::json!({
         "id": hex::encode(t.id()),

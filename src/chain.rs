@@ -25,6 +25,16 @@ pub const UNBOND_BLOCKS: u64 = 20;
 pub const JAIL_AFTER_MISSED: u32 = 10;
 pub const JAIL_BLOCKS: u64 = 15;
 pub const DOWNTIME_SLASH_BPS: u64 = 100; // 1%
+/// Protocol 2 (v0.17): a validator is jailed when it missed more than DOWNTIME_MAX_MISSED of the
+/// last DOWNTIME_WINDOW blocks it was expected to sign (protocol 1: JAIL_AFTER_MISSED in a row).
+/// A proposer can leave signatures out of `last_commit`, so a run of 10 hostile proposers could
+/// jail an honest validator under protocol 1; under protocol 2 it takes most of 100 blocks.
+pub const DOWNTIME_WINDOW: u32 = 100;
+pub const DOWNTIME_MAX_MISSED: u32 = 50;
+/// Fixed-point scale of the protocol-2 reward index (coins per bonded coin, times 2^64).
+pub const REWARD_SCALE_BITS: u32 = 64;
+/// Newest protocol; `init` creates networks with it. Protocol 1 = the rules up to v0.16.
+pub const LATEST_PROTOCOL: u32 = 2;
 pub const REPORTER_REWARD_PCT: u64 = 10;
 /// Upper bound for the initial supply: keeps all u64 sums (and 3x/2x quorum products) far from overflow.
 pub const MAX_GENESIS_SUPPLY: u64 = 1 << 60;
@@ -47,6 +57,32 @@ pub struct Genesis {
     /// (validator ML-DSA public key, initial bonded stake)
     pub validators: Vec<(Vec<u8>, u64)>,
     pub alloc: Vec<(Address, u64)>,
+}
+
+/// genesis.bin: protocol 1 is the encoded `Genesis` (as written by every version up to v0.16);
+/// protocol 2 and later append the protocol number (u32). The decoder is strict, so each byte
+/// string has exactly one reading.
+pub fn genesis_to_bytes(g: &Genesis, protocol: u32) -> Vec<u8> {
+    if protocol <= 1 {
+        crate::codec::to_vec(g).unwrap()
+    } else {
+        crate::codec::to_vec(&(&g.chain_id, &g.validators, &g.alloc, protocol)).unwrap()
+    }
+}
+pub fn genesis_from_bytes(b: &[u8]) -> Option<(Genesis, u32)> {
+    if let Ok((chain_id, validators, alloc, protocol)) =
+        crate::codec::from_slice::<(u32, Vec<(Vec<u8>, u64)>, Vec<(Address, u64)>, u32)>(b)
+    {
+        return (2..=LATEST_PROTOCOL).contains(&protocol).then_some((
+            Genesis {
+                chain_id,
+                validators,
+                alloc,
+            },
+            protocol,
+        ));
+    }
+    crate::codec::from_slice::<Genesis>(b).ok().map(|g| (g, 1))
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -83,6 +119,10 @@ pub enum TxKind {
     Evidence(Box<Evidence>),
     /// Proof that a round leader signed two different proposals for the same height and round.
     ProposalEvidence(Box<ProposalEvidence>),
+    /// Protocol 2: pay out the rewards a delegation to `validator` has earned so far.
+    ClaimRewards {
+        validator: Address,
+    },
 }
 
 /// Proof of leader equivocation: two DIFFERENT signed proposals (block hash and/or proof-of-lock
@@ -379,9 +419,87 @@ pub struct State {
     pub delegations: BTreeMap<(Address, Address), u64>,
     pub minted: u64,
     pub burned: u64,
+    /// Rule set: 1 = the original rules (chains made up to v0.16), 2 = v0.17 rules. Fixed at genesis.
+    pub protocol: u32,
+    /// Protocol-2 state; empty under protocol 1.
+    pub v2: StateV2,
+}
+
+/// Protocol-2 additions to the state.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct StateV2 {
+    /// validator -> rewards earned so far per delegated coin, times 2^REWARD_SCALE_BITS
+    pub reward_index: BTreeMap<Address, u128>,
+    /// (validator, delegator) -> the validator's reward_index when this delegation last settled
+    pub deleg_index: BTreeMap<(Address, Address), u128>,
+    /// minted rewards owed to delegators but not yet paid out (part of the supply)
+    pub reward_pool: u64,
+    /// validator -> its record over the last DOWNTIME_WINDOW blocks it was expected to sign
+    pub signing: BTreeMap<Address, SignWindow>,
+}
+
+/// One bit per block (1 = missed), newest in bit 0.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+pub struct SignWindow {
+    pub missed_bits: u128,
+    pub blocks: u32,
+}
+
+impl SignWindow {
+    pub fn record(&mut self, missed: bool) {
+        let mask = (1u128 << DOWNTIME_WINDOW) - 1;
+        self.missed_bits = ((self.missed_bits << 1) | missed as u128) & mask;
+        self.blocks = (self.blocks + 1).min(DOWNTIME_WINDOW);
+    }
+    pub fn missed(&self) -> u32 {
+        self.missed_bits.count_ones()
+    }
 }
 
 impl State {
+    pub fn v2(&self) -> bool {
+        self.protocol >= 2
+    }
+    /// Protocol 2: rewards a delegation has earned and not yet been paid.
+    pub fn pending_reward(&self, validator: &Address, delegator: &Address) -> u64 {
+        let key = (*validator, *delegator);
+        let (Some(&amt), Some(&start)) =
+            (self.delegations.get(&key), self.v2.deleg_index.get(&key))
+        else {
+            return 0;
+        };
+        let now = self.v2.reward_index.get(validator).copied().unwrap_or(0);
+        let owed = (amt as u128 * now.saturating_sub(start)) >> REWARD_SCALE_BITS;
+        owed.min(self.v2.reward_pool as u128) as u64
+    }
+    /// Protocol 2: pay a delegation what it has earned and restart its count. Must run before the
+    /// delegation's amount changes (delegate more, undelegate, slash).
+    fn settle(&mut self, validator: &Address, delegator: &Address) -> Result<(), Reject> {
+        if !self.v2() {
+            return Ok(());
+        }
+        let owed = self.pending_reward(validator, delegator);
+        self.v2.reward_pool -= owed;
+        self.credit(*delegator, owed)?;
+        let now = self.v2.reward_index.get(validator).copied().unwrap_or(0);
+        if self.delegations.contains_key(&(*validator, *delegator)) {
+            self.v2.deleg_index.insert((*validator, *delegator), now);
+        } else {
+            self.v2.deleg_index.remove(&(*validator, *delegator));
+        }
+        Ok(())
+    }
+    fn settle_all(&mut self, validator: &Address) -> Result<(), Reject> {
+        let ds: Vec<Address> = self
+            .delegations
+            .range((*validator, [0u8; 32])..=(*validator, [255u8; 32]))
+            .map(|((_, d), _)| *d)
+            .collect();
+        for d in ds {
+            self.settle(validator, &d)?;
+        }
+        Ok(())
+    }
     pub fn acct(&self, a: &Address) -> Account {
         self.accounts.get(a).cloned().unwrap_or_default()
     }
@@ -400,6 +518,7 @@ impl State {
         self.accounts.values().map(|a| a.balance).sum::<u64>()
             + self.validators.values().map(|v| v.stake).sum::<u64>()
             + self.unbonding.iter().map(|u| u.amount).sum::<u64>()
+            + self.v2.reward_pool
     }
     fn credit(&mut self, a: Address, amt: u64) -> Result<(), Reject> {
         let acct = self.accounts.entry(a).or_default();
@@ -451,6 +570,10 @@ pub fn state_root(s: &State) -> Hash {
         ))
         .unwrap(),
     );
+    if s.v2() {
+        // protocol 1 roots are unchanged, so chains made by earlier versions still verify
+        h.update(crate::codec::to_vec(&(s.protocol, &s.v2)).unwrap());
+    }
     h.finalize().into()
 }
 
@@ -532,11 +655,16 @@ pub enum Reject {
     BadTime,
     /// Delegation below MIN_DELEGATION.
     DelegationTooSmall,
+    /// Transaction kind not available under this chain's protocol.
+    NotSupported,
 }
 
 /// Slash everything an equivocating validator has bonded (own + delegated + still unbonding),
 /// tombstone it, pay the reporter REPORTER_REWARD_PCT and burn the rest.
 fn slash_tombstone(t: &mut State, offender: &Address, reporter: &Address) -> Result<(), Reject> {
+    // protocol 2: rewards earned before the offence are paid; the bonded coins are what is slashed
+    t.settle_all(offender)?;
+    t.v2.deleg_index.retain(|(val, _), _| val != offender);
     let v = t.validators.get_mut(offender).unwrap();
     let mut total = std::mem::take(&mut v.stake); // includes everything delegated to it
     v.delegated = 0;
@@ -704,6 +832,7 @@ fn apply_tx_impl(
             if *validator == from {
                 return Err(Reject::SelfDelegation);
             }
+            t.settle(validator, &from)?; // protocol 2: pay what the old amount earned first
             let v = t
                 .validators
                 .get_mut(validator)
@@ -717,15 +846,17 @@ fn apply_tx_impl(
             v.stake = v.stake.checked_add(*amount).ok_or(Reject::Overflow)?;
             v.delegated += amount;
             *t.delegations.entry((*validator, from)).or_default() += amount;
+            t.settle(validator, &from)?; // protocol 2: start counting the new amount from now
         }
         TxKind::Undelegate { validator, amount } => {
             if *amount == 0 {
                 return Err(Reject::ZeroAmount);
             }
-            let d = t
-                .delegations
-                .get_mut(&(*validator, from))
-                .ok_or(Reject::NoDelegation)?;
+            if !t.delegations.contains_key(&(*validator, from)) {
+                return Err(Reject::NoDelegation);
+            }
+            t.settle(validator, &from)?;
+            let d = t.delegations.get_mut(&(*validator, from)).unwrap();
             if *d < *amount {
                 return Err(Reject::InsufficientStake);
             }
@@ -745,6 +876,16 @@ fn apply_tx_impl(
                 amount: *amount,
                 release: height + UNBOND_BLOCKS,
             });
+            t.settle(validator, &from)?; // protocol 2: forget a delegation that is gone
+        }
+        TxKind::ClaimRewards { validator } => {
+            if !t.v2() {
+                return Err(Reject::NotSupported);
+            }
+            if !t.delegations.contains_key(&(*validator, from)) {
+                return Err(Reject::NoDelegation);
+            }
+            t.settle(validator, &from)?;
         }
         TxKind::SetCommission { bps } => {
             if *bps > MAX_COMMISSION_BPS {
@@ -835,12 +976,33 @@ fn apply_tx_impl(
     Ok(())
 }
 
+/// Protocol 2 downtime penalty: DOWNTIME_SLASH_BPS of own stake and of every delegation, then
+/// jail. Returns the coins burned. Delegations must be settled first.
+fn downtime_slash(s: &mut State, a: &Address, height: u64) -> u64 {
+    let v = s.validators.get_mut(a).unwrap();
+    let mut cut = ((v.stake - v.delegated) as u128 * DOWNTIME_SLASH_BPS as u128 / 10_000) as u64;
+    let mut dcut = 0;
+    for (_, d) in s.delegations.range_mut((*a, [0u8; 32])..=(*a, [255u8; 32])) {
+        let c = (*d as u128 * DOWNTIME_SLASH_BPS as u128 / 10_000) as u64;
+        *d -= c;
+        dcut += c;
+    }
+    v.delegated -= dcut;
+    cut += dcut;
+    v.stake -= cut;
+    v.jailed = true;
+    v.jail_release = height + JAIL_BLOCKS;
+    v.missed = 0;
+    cut
+}
+
 /// Block-level state transition that runs before the txs.
 #[doc(hidden)] // pub only for the fuzz targets in fuzz/
 pub fn begin_block(
     s: &mut State,
     height: u64,
     last_commit: &[Vote],
+    voters: &[(Address, u64)],
     proposer: &Address,
 ) -> Result<(), Reject> {
     // 1. release matured unbonding
@@ -866,7 +1028,29 @@ pub fn begin_block(
         }
     }
     // 2. downtime: who failed to sign the previous block?
-    if height > 1 {
+    if height > 1 && s.v2() {
+        // protocol 2: count against the validators that were asked to sign it (`voters`, the set
+        // before the previous block), over a window, so a few proposers leaving signatures out
+        // cannot jail anyone
+        let signed: BTreeSet<Address> = last_commit.iter().map(|v| v.validator).collect();
+        let mut burn = 0;
+        for (a, _) in voters {
+            let Some(v) = s.validators.get(a) else {
+                continue;
+            };
+            if v.jailed || v.tombstoned {
+                continue;
+            }
+            let w = s.v2.signing.entry(*a).or_default();
+            w.record(!signed.contains(a));
+            if w.missed() > DOWNTIME_MAX_MISSED {
+                s.v2.signing.remove(a);
+                s.settle_all(a)?;
+                burn += downtime_slash(s, a, height);
+            }
+        }
+        s.burned = s.burned.checked_add(burn).ok_or(Reject::Overflow)?;
+    } else if height > 1 {
         let signed: BTreeSet<Address> = last_commit.iter().map(|v| v.validator).collect();
         let active: BTreeSet<Address> = s.active_set().into_iter().map(|(a, _)| a).collect();
         let mut burn = 0;
@@ -905,7 +1089,18 @@ pub fn begin_block(
         .map(|v| (v.stake, v.delegated, v.commission_bps))
         .unwrap_or((0, 0, 0));
     let mut paid = 0u64;
-    if deleg > 0 && vstake > 0 {
+    if s.v2() && deleg > 0 && vstake > 0 {
+        // protocol 2: O(1) per block: raise the validator's reward index; each delegation is paid
+        // when it changes or claims (`settle`)
+        let pool = (BLOCK_REWARD as u128 * deleg as u128 / vstake as u128) as u64;
+        let net = pool - (pool as u128 * comm as u128 / 10_000) as u64;
+        let idx = s.v2.reward_index.entry(*proposer).or_default();
+        *idx = idx
+            .checked_add(((net as u128) << REWARD_SCALE_BITS) / deleg as u128)
+            .ok_or(Reject::Overflow)?;
+        s.v2.reward_pool = s.v2.reward_pool.checked_add(net).ok_or(Reject::Overflow)?;
+        paid = net;
+    } else if deleg > 0 && vstake > 0 {
         let pool = (BLOCK_REWARD as u128 * deleg as u128 / vstake as u128) as u64;
         let net = pool - (pool as u128 * comm as u128 / 10_000) as u64;
         let dl: Vec<(Address, u64)> = s
@@ -936,7 +1131,12 @@ pub struct Chain {
 }
 
 impl Chain {
+    /// Chain under protocol 1 (the rules of every chain made up to v0.16).
     pub fn from_genesis(g: &Genesis) -> Chain {
+        Chain::from_genesis_protocol(g, 1)
+    }
+
+    pub fn from_genesis_protocol(g: &Genesis, protocol: u32) -> Chain {
         // arithmetic headroom: every sum of balances/stakes later fits in u64 with room to spare
         let supply: u128 = g.alloc.iter().map(|(_, a)| *a as u128).sum::<u128>()
             + g.validators.iter().map(|(_, a)| *a as u128).sum::<u128>();
@@ -949,7 +1149,10 @@ impl Chain {
             g.alloc.iter().all(|(a, _)| seen.insert(*a)),
             "genesis allocates the same address twice"
         );
-        let mut state = State::default();
+        let mut state = State {
+            protocol,
+            ..State::default()
+        };
         for (a, amt) in &g.alloc {
             state.accounts.insert(
                 *a,
@@ -1046,7 +1249,8 @@ impl Chain {
             .into_iter()
             .filter(|v| self.prev_active.iter().any(|(a, _)| *a == v.validator))
             .collect();
-        begin_block(&mut s, height, &last_commit, &proposer).expect("begin_block");
+        begin_block(&mut s, height, &last_commit, &self.prev_active, &proposer)
+            .expect("begin_block");
         let mut txs = vec![];
         let mut dropped = vec![];
         for tx in mempool {
@@ -1156,7 +1360,13 @@ impl Chain {
             }
         }
         let mut s = self.state.clone();
-        begin_block(&mut s, h.height, &b.last_commit, &h.proposer)?;
+        begin_block(
+            &mut s,
+            h.height,
+            &b.last_commit,
+            &self.prev_active,
+            &h.proposer,
+        )?;
         for tx in &b.txs {
             apply_tx(&mut s, tx, self.chain_id, &h.proposer, h.height)?;
         }

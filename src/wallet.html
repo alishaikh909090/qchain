@@ -166,7 +166,8 @@ select{flex:1;min-width:0;background:var(--bg);color:var(--text);border:1px soli
       <p>Back a validator with your coins and earn a share of its rewards, without running a server. If it misbehaves you share the penalty.</p>
       <label>Validator<select id="d-val"></select></label>
       <label>Amount<input id="d-amt" inputmode="numeric" placeholder="coins"></label>
-      <div class="btns"><button id="b-deleg">Delegate</button><button class="sec" id="b-undeleg">Undelegate</button></div>
+      <div class="btns"><button id="b-deleg">Delegate</button><button class="sec" id="b-undeleg">Undelegate</button>
+<button class="sec" id="b-claim">Claim rewards</button></div>
     </div>
     <div class="msg" id="m-act"></div>
     <div class="sub">Network fee 1 coin per transaction</div>
@@ -223,6 +224,7 @@ $('b-stake').onclick=()=>{try{const a=whole($('k-amt').value);send({type:'stake'
 $('b-unstake').onclick=()=>{try{const a=whole($('k-amt').value);send({type:'unstake',amount:a},'unstake '+fmt(a));}catch(e){$('m-act').className='msg bad';$('m-act').textContent=e.message}};
 $('b-deleg').onclick=()=>{try{const a=whole($('d-amt').value),v=$('d-val').value;send({type:'delegate',validator:v,amount:a},'delegate '+fmt(a)+' → '+sh(v));}catch(e){$('m-act').className='msg bad';$('m-act').textContent=e.message}};
 $('b-undeleg').onclick=()=>{try{const a=whole($('d-amt').value),v=$('d-val').value;send({type:'undelegate',validator:v,amount:a},'undelegate '+fmt(a)+' ← '+sh(v));}catch(e){$('m-act').className='msg bad';$('m-act').textContent=e.message}};
+$('b-claim').onclick=()=>{try{const v=$('d-val').value;send({type:'claim',validator:v},'claim rewards from '+sh(v));}catch(e){$('m-act').className='msg bad';$('m-act').textContent=e.message}};
 
 async function refresh(){try{acct=await api('/api/account/'+keys.address);$('bal').textContent=fmt(acct.balance);$('st').textContent=fmt(acct.stake);$('dg').textContent=fmt(acct.delegations.reduce((s,d)=>s+d.amount,0));$('ub').textContent=fmt(acct.unbonding.reduce((s,d)=>s+d.amount,0));renderHist();}catch(e){$('m-top').textContent='cannot reach node: '+e.message}}
 async function loadVals(){try{const v=await api('/api/validators');$('d-val').innerHTML=v.validators.filter(x=>x.status==='active').map(x=>`<option value="${x.address}">${sh(x.address)} · ${fmt(x.stake)} staked · ${x.commission_bps/100}% commission${x.pending_commission?' (rising to '+x.pending_commission.bps/100+'% at block '+x.pending_commission.from_height+')':''}</option>`).join('');}catch{}}

@@ -38,6 +38,9 @@ enum Cmd {
         /// write key files UNENCRYPTED (throwaway local test networks only)
         #[arg(long)]
         plaintext: bool,
+        /// rule set for the new chain: 2 (current) or 1 (the rules of chains made up to v0.16)
+        #[arg(long, default_value_t = qchain::chain::LATEST_PROTOCOL)]
+        protocol: u32,
     },
     /// Run a validator node
     Node {
@@ -176,6 +179,17 @@ enum Cmd {
         #[arg(long)]
         amount: u64,
     },
+    /// Delegators (protocol 2): collect the rewards your delegation has earned
+    Claim {
+        #[arg(long, default_value = "net")]
+        dir: PathBuf,
+        #[arg(long)]
+        node: String,
+        #[arg(long)]
+        from: String,
+        #[arg(long)]
+        validator: String,
+    },
     /// Validators: set your commission in basis points (1000 = 10%, max 5000)
     Commission {
         #[arg(long, default_value = "net")]
@@ -283,7 +297,16 @@ fn main() {
             pubkeys,
             encrypt: _,
             plaintext,
-        } => client::init(&dir, validators, &wallets, chain_id, &pubkeys, !plaintext),
+            protocol,
+        } => {
+            if !(1..=qchain::chain::LATEST_PROTOCOL).contains(&protocol) {
+                eprintln!("--protocol must be 1 or {}", qchain::chain::LATEST_PROTOCOL);
+                std::process::exit(2)
+            }
+            client::init(
+                &dir, validators, &wallets, chain_id, &pubkeys, !plaintext, protocol,
+            )
+        }
         Cmd::Node {
             dir,
             key,
@@ -398,6 +421,12 @@ fn main() {
             from,
             bps,
         } => client::commission(&dir, &node, &from, bps),
+        Cmd::Claim {
+            dir,
+            node,
+            from,
+            validator,
+        } => client::claim(&dir, &node, &from, &validator),
         Cmd::Sizes => demo::sizes(),
         Cmd::Selftest => demo::selftest(),
     }

@@ -1,4 +1,4 @@
-# qchain technical whitepaper (v0.16.3)
+# qchain technical whitepaper (v0.17.0)
 
 Status: research prototype. Not audited, not production-ready, no real value should ever depend on it.
 This document describes what the code in this repository does; anything not implemented is listed in
@@ -159,6 +159,14 @@ Reward split: the proposer's block reward is shared pro rata between the validat
 delegators; the validator takes its commission on the delegators' part; integer-division dust goes to the
 validator. `supply = genesis + minted - burned` is asserted in the self-test.
 
+**Protocol 2 (v0.17, chains created from now on).** The rule set is fixed in `genesis.bin` (protocol 1 =
+every chain made up to v0.16, which keeps replaying under its old rules; protocol 2 = new networks).
+Under protocol 2 a block no longer pays each delegator: it raises the proposer's *reward index*
+(delegators' share, minus commission, per delegated coin, in 64-bit fixed point) and adds the coins to a
+reward pool that is part of the supply. A delegation records the index when it last settled; it is paid
+`amount x (index now - index then)` when it changes (delegate, undelegate, slash) or when its owner sends
+`ClaimRewards`. Block cost no longer grows with the number of delegators.
+
 The block reward in the previous README said "100"; the code has always used 1,000. v0.13 keeps the code value
 (changing it would change every economic test) and corrects the documentation. The reward is a placeholder
 for a testnet; there is no inflation schedule or fee market design.
@@ -166,8 +174,13 @@ for a testnet; there is no inflation schedule or fee market design.
 ## 6. Slashing evidence
 
 ### 6.1 Downtime
-Tracked from `last_commit`: a validator absent from the certificate for 10 consecutive blocks is jailed and
-slashed 1%; it can `Unjail` after 15 blocks (the node does this automatically).
+Tracked from `last_commit`: under protocol 1 a validator absent from the certificate for 10 consecutive
+blocks is jailed and slashed 1%. Under protocol 2 it is jailed and slashed 1% once it has missed more than
+50 of the last 100 blocks it was asked to sign (the set that signed the previous block, so a validator
+that just joined is not charged for a block it could not sign). A proposer chooses which signatures beyond
+2/3 go into `last_commit`, so the window means a few hostile proposers can no longer jail an honest
+validator by leaving its signature out. Either way it can `Unjail` after 15 blocks (the node does this
+automatically).
 
 ### 6.2 Double signing
 `Evidence {offender, kind, height, round, hash_a, sig_a, hash_b, sig_b}`: two different values for the same

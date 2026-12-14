@@ -29,9 +29,11 @@ hr "2. a validator can't take its delegators' coins, and commission is capped"
 o1=$($B unstake --dir $D --node $(N 0) --from val0 --amount 150000); echo "$o1"
 o2=$($B commission --dir $D --node $(N 0) --from val0 --bps 9000); echo "$o2"
 echo "$o1" | grep -q "rejected" && echo "$o2" | grep -q "rejected: BadCommission" && ok "both refused" || bad "validator took delegators' coins or set 90%"
-hr "3. rewards flow to delegators automatically (alice earned this while doing nothing)"
+hr "3. delegators earn rewards without running a node (protocol 2: collected with a claim)"
 bal() { $B balance --dir $D --node $(N 0) --who $1 | sed -n 's/.*balance=\([0-9]*\).*/\1/p'; }
-a1=$(bal alice); sleep 30; a2=$(bal alice); echo "alice $a1 -> $a2"
+a1=$(bal alice); sleep 30
+$B claim --dir $D --node $(N 0) --from alice --validator val0 | tail -1
+a2=$(bal alice); echo "alice $a1 -> $a2"
 [ "$a2" -gt "$a1" ] && ok "alice earned $((a2 - a1)) without running a node" || bad "no delegator rewards"
 hr "4. val3 double-signs; bob, who backed it, loses his delegation too"
 $B balance --dir $D --node $(N 0) --who bob

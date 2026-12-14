@@ -81,11 +81,24 @@ fn check(s: &State, genesis_supply: u64) {
     for u in &s.unbonding {
         assert!(u.amount > 0, "zero-amount unbonding entry");
     }
+    for k in s.v2.deleg_index.keys() {
+        assert!(s.delegations.contains_key(k), "reward record for a delegation that is gone");
+    }
+    if s.v2() {
+        for k in s.delegations.keys() {
+            assert!(s.v2.deleg_index.contains_key(k), "delegation without a reward record");
+        }
+        // everything owed can be paid from the pool
+        let owed: u128 = s.delegations.keys().map(|(v, d)| s.pending_reward(v, d) as u128).sum();
+        assert!(owed <= s.v2.reward_pool as u128, "rewards owed exceed the pool");
+    }
 }
 
 fuzz_target!(|data: &[u8]| {
     let f = fixture();
+    let Some((&proto, data)) = data.split_first() else { return };
     let mut s = f.state.clone();
+    s.protocol = 1 + (proto & 1) as u32; // both rule sets
     let mut height = 1u64;
     let mut r = R(data);
     let addr: Vec<_> = f.keys.iter().map(|k| k.address()).collect();
@@ -106,7 +119,8 @@ fuzz_target!(|data: &[u8]| {
             let proposer = if active.is_empty() { addr[0] } else { active[p as usize % active.len()].0 };
             height += 1 + (p as u64 % 7);
             let mut t = s.clone();
-            if begin_block(&mut t, height, &last_commit, &proposer).is_ok() {
+            let voters = s.active_set();
+            if begin_block(&mut t, height, &last_commit, &voters, &proposer).is_ok() {
                 s = t;
             } else {
                 assert_eq!(to_vec(&s).unwrap(), before);
@@ -123,6 +137,7 @@ fuzz_target!(|data: &[u8]| {
                 3 => TxKind::Unjail,
                 4 => TxKind::Delegate { validator: other, amount: r.amount().unwrap_or(1) },
                 5 => TxKind::Undelegate { validator: other, amount: r.amount().unwrap_or(1) },
+                6 if k & 0x20 != 0 => TxKind::ClaimRewards { validator: other },
                 6 => TxKind::SetCommission { bps: r.amount().unwrap_or(0) },
                 _ => TxKind::Evidence(Box::new(Evidence {
                     offender: other,

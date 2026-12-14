@@ -55,10 +55,10 @@ vals
 grep -h "DOUBLE-SIGN\|SLASHED" $D/log-*.txt | sort -u | head -4
 $B balance --dir $D --node $(N 0) --who val0
 
-hr "5. val2 goes offline  ->  jailed after ${JAIL:-10} missed blocks (1% slashed)"
+hr "5. val2 goes offline  ->  jailed once it has missed more than 50 of its last 100 blocks (1% slashed)"
 stop 2
 $B send --dir $D --node $(N 1) --from alice --to carol --amount 42
-waitfor "JAILED" 90 && ok "offline val2 jailed" || bad "val2 not jailed"
+waitfor "JAILED" 150 && ok "offline val2 jailed" || bad "val2 not jailed"
 vals
 
 hr "6. val2 comes back  ->  syncs, auto-unjails when jail period ends"

@@ -1,5 +1,18 @@
 # Release notes
 
+## v0.17.0 — protocol 2: reward index, downtime window
+
+Not audited. **Consensus change for new chains only.** `genesis.bin` now records a protocol (rule set):
+chains created before v0.17 are protocol 1 and keep replaying under their old rules (the v0.15.1 fixture
+and the Bitcoin testnet4 anchor still verify); `qchain init` creates protocol-2 chains (`--protocol 1`
+for the old rules). All validators of a protocol-2 network must run v0.17.
+
+- Delegator rewards through a reward index: blocks no longer pay every delegator; `qchain claim`
+  (transaction `ClaimRewards`) collects, and any change to a delegation settles it first.
+- Downtime: jailed after more than 50 missed of the last 100 blocks (was 10 in a row), counted against
+  the validators that were asked to sign.
+- API: `/api/account/<addr>` shows each delegation's unclaimed rewards and the chain's protocol.
+
 ## v0.16.3 — handshake limits, API hardening, encrypted keys by default
 
 Not audited. No consensus change: v0.16.2 and v0.16.3 nodes can share a network.
