@@ -32,9 +32,12 @@ enum Cmd {
         /// genesis validators' PUBLIC key files (from `keygen`, comma separated); each operator keeps their own private key
         #[arg(long, value_delimiter = ',')]
         pubkeys: Vec<PathBuf>,
-        /// encrypt every generated key file (passphrase from QCHAIN_PASSPHRASE[_FILE])
-        #[arg(long)]
+        /// (default, kept for old scripts) encrypt every generated key file; passphrase from QCHAIN_PASSPHRASE[_FILE]
+        #[arg(long, conflicts_with = "plaintext")]
         encrypt: bool,
+        /// write key files UNENCRYPTED (throwaway local test networks only)
+        #[arg(long)]
+        plaintext: bool,
     },
     /// Run a validator node
     Node {
@@ -64,9 +67,12 @@ enum Cmd {
         dir: PathBuf,
         #[arg(long)]
         name: String,
-        /// encrypt the key file (passphrase from QCHAIN_PASSPHRASE or QCHAIN_PASSPHRASE_FILE)
-        #[arg(long)]
+        /// (default, kept for old scripts) encrypt the key file; passphrase from QCHAIN_PASSPHRASE[_FILE]
+        #[arg(long, conflicts_with = "plaintext")]
         encrypt: bool,
+        /// write the key file UNENCRYPTED (throwaway local test networks only)
+        #[arg(long)]
+        plaintext: bool,
     },
     /// Encrypt an existing plain key file in place (passphrase from QCHAIN_PASSPHRASE[_FILE])
     EncryptKey {
@@ -275,8 +281,9 @@ fn main() {
             wallets,
             chain_id,
             pubkeys,
-            encrypt,
-        } => client::init(&dir, validators, &wallets, chain_id, &pubkeys, encrypt),
+            encrypt: _,
+            plaintext,
+        } => client::init(&dir, validators, &wallets, chain_id, &pubkeys, !plaintext),
         Cmd::Node {
             dir,
             key,
@@ -296,7 +303,12 @@ fn main() {
                 faucet,
             },
         ),
-        Cmd::Keygen { dir, name, encrypt } => client::keygen(&dir, &name, encrypt),
+        Cmd::Keygen {
+            dir,
+            name,
+            encrypt: _,
+            plaintext,
+        } => client::keygen(&dir, &name, !plaintext),
         Cmd::EncryptKey { dir, name } => client::encrypt_key(&dir, &name),
         Cmd::FetchGenesis { dir, http } => client::fetch_genesis(&dir, &http),
         Cmd::Send {

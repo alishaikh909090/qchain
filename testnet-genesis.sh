@@ -3,9 +3,9 @@
 set -e
 B=./target/release/qchain; R=${R:-gen}; rm -rf $R; mkdir -p $R
 echo "=== 1. three operators each create a key on their own 'machine' ==="
-for n in a b c; do $B keygen --dir $R/$n --name val | grep -E "public key"; done
+for n in a b c; do $B keygen --plaintext --dir $R/$n --name val | grep -E "public key"; done
 echo; echo "=== 2. founder builds genesis from the three PUBLIC keys only ==="
-$B init --dir $R/net --pubkeys $R/a/keys/val.pub,$R/b/keys/val.pub,$R/c/keys/val.pub --wallets faucet
+$B init --plaintext --dir $R/net --pubkeys $R/a/keys/val.pub,$R/b/keys/val.pub,$R/c/keys/val.pub --wallets faucet
 echo "founder's keys dir holds: $(ls $R/net/keys | tr '\n' ' ') (no validator private keys)"
 if ls $R/net/keys | grep -q "^val"; then echo "FAIL: founder holds a validator key"; exit 1; fi
 echo; echo "=== 3. operators receive genesis.bin and start their own nodes ==="

@@ -8,7 +8,7 @@ cargo build --release -q || exit 1
 B=./target/release/qchain; D=net
 rm -rf $D; pkill -f "qchain node" 2>/dev/null; sleep 0.5
 hr() { echo; echo "=== $* ==="; }
-$B init --dir $D --validators 4 --wallets alice >/dev/null
+$B init --plaintext --dir $D --validators 4 --wallets alice >/dev/null
 $B node --dir $D --key val0 --listen 127.0.0.1:9100 > $D/log0.txt 2>&1 &
 for i in 1 2 3; do $B node --dir $D --key val$i --listen 127.0.0.1:910$i --seeds 127.0.0.1:9100 > $D/log$i.txt 2>&1 & done
 hr "1. run until height 25"

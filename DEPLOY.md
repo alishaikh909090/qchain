@@ -7,10 +7,12 @@ You need: 1-3 small Linux VPS (1 vCPU / 1 GB is plenty, about $5/month each), a 
     # on the server
     curl https://sh.rustup.rs -sSf | sh && source ~/.cargo/env
     git clone https://github.com/alishaikh909090/qchain && cd qchain && cargo build --release
-    ./target/release/qchain --version      # every node of a network must print the same version (now 0.16.2)
+    ./target/release/qchain --version      # every node of a network must print the same version (now 0.16.3)
     sudo cp target/release/qchain /usr/local/bin/
 
     # create the network ONCE (on your own machine is safer; keep keys/ private)
+    # key files are encrypted with the passphrase in this file (chmod 600, keep a copy offline)
+    export QCHAIN_PASSPHRASE_FILE=~/qchain.pass
     qchain init --dir /var/lib/qchain --validators 4 --wallets faucet
     # keys/val0..val3.seed are the genesis validators. Give val1..val3 to trusted
     # operators (each runs their own server), keep val0 + faucet on the seed.
@@ -77,8 +79,10 @@ Your node finds the rest of the network from the seed by itself.
 - **Never restore a validator from an old backup of its data directory.** `node-<key>/consensus.bin` records
   what the validator has already voted for; an older copy makes it forget and vote again. To move a validator
   to a new machine: stop the old node, copy the *whole* directory, start the new node, never both.
-- Keep key files encrypted (`keygen --encrypt`, `init --encrypt`, `encrypt-key`; Argon2id + ChaCha20-Poly1305,
-  passphrase from `QCHAIN_PASSPHRASE_FILE`). Without the passphrase the key is lost: write it down offline.
+- Key files are encrypted by default since v0.16.3 (`keygen` and `init` refuse to run without
+  `QCHAIN_PASSPHRASE_FILE` or `QCHAIN_PASSPHRASE`; Argon2id + ChaCha20-Poly1305). `--plaintext` writes
+  unencrypted keys and is only for throwaway local test networks; `encrypt-key` converts an old plain file.
+  Without the passphrase the key is lost: write it down offline.
 - Back up `keys/<name>.seed` (offline, encrypted). Do not back up/restore `consensus.bin` independently of the key.
 - v0.13 changed the wire format and handshake: all nodes of a network must run the same version.
 - Check health with `qchain status`; with >1/3 of stake offline the chain halts by design and resumes when the

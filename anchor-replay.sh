@@ -14,7 +14,7 @@ trap 'kill $NODE 2>/dev/null || true; rm -rf "$D"' EXIT
 cp tests/fixtures/chain-v0.15.1/genesis.bin "$D/"
 mkdir -p "$D/node-observer"
 cp tests/fixtures/chain-v0.15.1/{blocks.bin,tip.bin} "$D/node-observer/"
-$Q keygen --dir "$D" --name observer > /dev/null
+$Q keygen --plaintext --dir "$D" --name observer > /dev/null
 PORT=${PORT:-9390}
 $Q node --dir "$D" --key observer --listen 127.0.0.1:$PORT > "$D/log.txt" 2>&1 &
 NODE=$!

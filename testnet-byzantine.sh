@@ -10,10 +10,10 @@ B=./target/release/qchain; R=${R:-/tmp/claude-0/byz}; rm -rf $R; mkdir -p $R
 FAIL=0
 ok(){ echo "  PASS: $1"; }
 bad(){ echo "  FAIL: $1"; FAIL=1; }
-for n in a b c d; do $B keygen --dir $R/$n --name val >/dev/null; done
-$B init --dir $R/net --pubkeys $R/a/keys/val.pub,$R/b/keys/val.pub,$R/c/keys/val.pub,$R/d/keys/val.pub --wallets x >/dev/null
+for n in a b c d; do $B keygen --plaintext --dir $R/$n --name val >/dev/null; done
+$B init --plaintext --dir $R/net --pubkeys $R/a/keys/val.pub,$R/b/keys/val.pub,$R/c/keys/val.pub,$R/d/keys/val.pub --wallets x >/dev/null
 for n in a b c d; do cp $R/net/genesis.bin $R/$n/; done
-$B keygen --dir $R/e --name val >/dev/null; cp $R/net/genesis.bin $R/e/
+$B keygen --plaintext --dir $R/e --name val >/dev/null; cp $R/net/genesis.bin $R/e/
 declare -A PORT=([a]=9400 [b]=9401 [c]=9402 [d]=9403 [e]=9404)
 start(){ $B node --dir $R/$1 --key val --listen 127.0.0.1:${PORT[$1]} ${2:+--seeds $2} >> $R/$1.log 2>&1 & echo $! > $R/$1.pid; }
 stop(){ kill -9 $(cat $R/$1.pid) 2>/dev/null; wait $(cat $R/$1.pid) 2>/dev/null; }

@@ -88,7 +88,10 @@ pub fn write_secret(path: &Path, data: &[u8]) {
 /// or too short.
 fn new_passphrase() -> String {
     let Some(p) = crate::keystore::passphrase_from_env() else {
-        eprintln!("--encrypt needs QCHAIN_PASSPHRASE or QCHAIN_PASSPHRASE_FILE");
+        eprintln!(
+            "key files are encrypted by default: set QCHAIN_PASSPHRASE_FILE (a file holding the passphrase) \
+             or QCHAIN_PASSPHRASE, or pass --plaintext for a throwaway local test network"
+        );
         std::process::exit(2)
     };
     if let Err(e) = crate::keystore::check_new_passphrase(&p) {

@@ -1,5 +1,16 @@
 # Release notes
 
+## v0.16.3 — handshake limits, API hardening, encrypted keys by default
+
+Not audited. No consensus change: v0.16.2 and v0.16.3 nodes can share a network.
+
+- Inbound handshakes are rate-limited per IP and capped at 32 in progress.
+- HTTP API: account history and recent transactions come from indexes instead of scanning the chain;
+  4 server threads; 20 requests per second per IP; cross-site POSTs refused (faucet abuse from other web
+  pages); CORS only for reads.
+- `init` and `keygen` encrypt key files by default and need `QCHAIN_PASSPHRASE_FILE` (or
+  `QCHAIN_PASSPHRASE`). **Scripts that create keys without a passphrase must now pass `--plaintext`.**
+
 ## v0.16.2 — internal security review fixes
 
 Not audited. **Upgrade every node:** v0.16.1 and earlier can be crashed by any peer (R1 below).

@@ -14,7 +14,7 @@ fail() { echo "FAIL: $*"; pkill -f "qchain node"; exit 1; }
 height() { $B status --dir $D --node $(N $1) 2>/dev/null | sed -n 's/.*height=\([0-9]*\).*/\1/p'; }
 
 echo "== 1. 4 validators"
-$B init --dir $D --validators 4 --wallets alice | tail -1
+$B init --plaintext --dir $D --validators 4 --wallets alice | tail -1
 for i in 0 1 2 3; do
   peers=""; for ((j=0;j<i;j++)); do peers+="$(N $j),"; done
   $B node --dir $D --key val$i --listen $(N $i) --peers "${peers%,}" > $D/log$i.txt 2>&1 &

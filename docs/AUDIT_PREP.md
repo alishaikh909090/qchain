@@ -1,4 +1,4 @@
-# Pre-audit review (v0.15.0 – v0.16.2)
+# Pre-audit review (v0.15.0 – v0.16.3)
 
 An internal review done before engaging an external auditor. It is **not an audit**: it was done by the
 same team that wrote the code, in one pass, and it will have missed things. Its purpose is to remove the
@@ -32,6 +32,14 @@ browser wallet (`wallet-src/`), and dependencies (`cargo audit`).
 
 Also new since the last tagged review: Bitcoin confirmation proofs (`src/spv.rs`, v0.14), with tests against
 real Bitcoin data and an independent Python encoder.
+
+## Fixed in v0.16.3
+
+| # | Area | Finding | Fix | Test |
+|---|------|---------|-----|------|
+| F17 | P2P | (O3) One host could make a node sign handshakes as fast as it could connect | Per-IP token bucket (burst 6, then one every 2 s) checked before any work, and at most 32 inbound handshakes in progress; loopback exempt | `handshake_rate_limit_per_ip`; live scripts |
+| F18 | HTTP | (O6) Account history scanned the whole chain on the node's consensus thread for every request; one-thread server; any web page could make visitors' browsers call the faucet (spending it from each visitor's IP) | Address index and a recent-transactions list kept as blocks commit; 4 server threads; 20 requests/s per IP (burst 60, loopback exempt); POSTs with an `Origin` of another host refused; CORS header on GET only | `api_rate_limit_per_ip`; checked with curl (cross-site faucet POST refused, same-host accepted) |
+| F19 | Keys | (O7) `init` and `keygen` wrote unencrypted seeds unless `--encrypt` was given | Encrypted by default; without a passphrase they refuse to run; `--plaintext` only for throwaway test networks (all test scripts use it) | checked by hand |
 
 ## Fixed in v0.16.2 (internal review, see REVIEW_v0.16.2.md)
 
@@ -75,11 +83,11 @@ multi-round consensus; consensus is covered by the unit tests and the live Byzan
 |---|---|---|---|
 | O1 | Low | Encoding | (bincode removed, F10.) The encoding is now our own code but is still bincode's format, defined by serde field order rather than by a written specification. A short spec (with the golden vectors) should be written before mainnet so another client can be built from it. |
 | O2 | Medium | Economics | A minimum relay fee exists now (F11), but there is no fee market: the fee is flat, blocks do not order by fee, and the fee is not consensus-enforced. Reporter reward (10%) and all slashing percentages are testnet placeholders, not analysed. |
-| O3 | Low | Networking | The handshake responder performs an ML-KEM encapsulation and an ML-DSA signature before the initiator has authenticated, so cheap connection attempts cost the node real CPU. Now bounded per IP (F8) and overall; many IPs can still make a node sign; a stateless cookie would close it. |
+| O3 | Low | Networking | (Mostly fixed, F17.) Handshakes are now rate-limited per IP and capped at 32 in progress, but an attacker with many IP addresses can still make a node do ML-KEM and ML-DSA work for each; a stateless cookie or client puzzle would close it. |
 | O4 | Medium | Consensus | Lock violations ("amnesia") are not slashable; only double prevotes, double precommits and double proposals are. Deliberately deferred: an amnesia attack is a validator that precommitted a block in one round and later prevotes another without a proof-of-lock that frees it. Unlike double-signing, this cannot be shown by two signed messages, because the offence is the *absence* of a justification; proving it needs an interactive accountability protocol run after a fork (collect every validator's votes for the height, blame those who cannot justify). CometBFT, the most used Tendermint engine, also does not slash amnesia. Safety does not depend on it: with less than 1/3 of stake faulty, amnesia cannot cause a fork; it only matters for assigning blame after a >1/3 attack. |
 | O5 | Low | Scale | The active set is capped at 100 (F12), but block reward payout still loops over a validator's delegators every block, and votes are not aggregated (each ML-DSA-65 signature is 3.3 KB, so a full certificate is up to ~330 KB). |
-| O6 | Low | HTTP API | Single-threaded server, `Access-Control-Allow-Origin: *`, search endpoints scan the whole chain. Run the API on a non-validator node behind a reverse proxy. |
-| O7 | Low | Keys | Validator and wallet seeds are written unencrypted unless `--encrypt` / `encrypt-key` is used (a warning is printed at start-up). |
+| O6 | Low | HTTP API | (Mostly fixed, F18.) Requests are still answered on the node's consensus thread; run the public API on a non-validator node behind a reverse proxy. |
+| O7 | — | Keys | Fixed (F19): key files are encrypted by default. |
 | O8 | — | Cryptography | `fips203`, `fips204` and `@noble/post-quantum` match NIST's ACVP vectors (see CRYPTO_PROOF.md) but are not audited libraries, and their timing side channels have not been assessed. |
 | O9 | Low | Privacy | The responder's long-term identity key is sent before the initiator authenticates. |
 | O10 | — | Long-range | A new node without a checkpoint file can still be fed a long-range fork (weak subjectivity). Bitcoin anchoring narrows this only for nodes that load checkpoints. SPV proofs show work, not that headers are Bitcoin's best chain. |

@@ -29,7 +29,7 @@ waitfor() { # waitfor <pattern> <seconds>
   for ((s=0;s<$2;s++)); do vals | grep -q "$1" && return 0; sleep 1; done; echo "  (timed out waiting for: $1)"; return 1; }
 
 hr "1. genesis: 4 validators x 100k stake"
-$B init --dir $D --validators 4 --wallets alice,bob,carol,dave
+$B init --plaintext --dir $D --validators 4 --wallets alice,bob,carol,dave
 for i in 0 1 2 3; do start $i; done
 sleep 4
 statusall 0 1 2 3

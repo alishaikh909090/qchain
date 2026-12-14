@@ -16,9 +16,12 @@
 use crate::chain::{Block, Tx, TxKind};
 use crate::crypto::*;
 use crate::node::Ev;
+use std::collections::HashMap;
+use std::net::IpAddr;
 use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const EXPLORER: &str = include_str!("explorer.html");
 const WALLET: &str = include_str!("wallet.html");
@@ -222,72 +225,160 @@ fn route(
     }
 }
 
-pub fn serve(addr: &str, ev: Sender<Ev>) {
-    let server = tiny_http::Server::http(addr).expect("http bind");
-    thread::spawn(move || {
-        for mut rq in server.incoming_requests() {
-            let url = rq.url().to_string();
-            let reply = if url == "/" || url.starts_with("/?") {
-                ApiReply {
-                    status: 200,
-                    ctype: "text/html; charset=utf-8",
-                    body: EXPLORER.as_bytes().to_vec(),
-                }
-            } else if url == "/wallet" || url.starts_with("/wallet?") {
-                ApiReply {
-                    status: 200,
-                    ctype: "text/html; charset=utf-8",
-                    body: WALLET.as_bytes().to_vec(),
-                }
-            } else if url == "/wallet.js" {
-                ApiReply {
-                    status: 200,
-                    ctype: "text/javascript; charset=utf-8",
-                    body: WALLET_JS.as_bytes().to_vec(),
-                }
-            } else {
-                let mut body = String::new();
-                let _ = std::io::Read::read_to_string(
-                    &mut std::io::Read::take(rq.as_reader(), 16384),
-                    &mut body,
-                );
-                let ip = rq
-                    .remote_addr()
-                    .map(|a| a.ip().to_string())
-                    .unwrap_or_default();
-                match route(rq.method(), &url, body, ip) {
-                    Err(e) => e,
-                    Ok(req) => {
-                        let (tx, rx) = channel();
-                        if ev.send(Ev::Api { req, reply: tx }).is_err() {
-                            break;
-                        }
-                        rx.recv_timeout(Duration::from_secs(5))
-                            .unwrap_or_else(|_| err(503, "node busy"))
-                    }
-                }
-            };
-            let resp = tiny_http::Response::from_data(reply.body)
-                .with_status_code(reply.status)
-                .with_header(tiny_http::Header::from_bytes("Content-Type", reply.ctype).unwrap())
-                .with_header(
-                    tiny_http::Header::from_bytes("Access-Control-Allow-Origin", "*").unwrap(),
-                )
-                // pages and data change with every block and every upgrade: always revalidate
-                .with_header(tiny_http::Header::from_bytes("Cache-Control", "no-cache").unwrap())
-                // the wallet page holds keys: no framing by other sites (clickjacking), no MIME sniffing
-                .with_header(tiny_http::Header::from_bytes("X-Frame-Options", "DENY").unwrap())
-                .with_header(
-                    tiny_http::Header::from_bytes(
-                        "Content-Security-Policy",
-                        "frame-ancestors 'none'",
-                    )
-                    .unwrap(),
-                )
-                .with_header(
-                    tiny_http::Header::from_bytes("X-Content-Type-Options", "nosniff").unwrap(),
-                );
-            let _ = rq.respond(resp);
+/// Requests per second allowed per client IP (loopback exempt), with a burst of API_BURST. The node
+/// answers API calls on its consensus thread, so one client must not be able to keep it busy.
+const API_RATE: f64 = 20.0;
+const API_BURST: f64 = 60.0;
+const API_THREADS: usize = 4;
+
+struct RateLimit(Mutex<HashMap<IpAddr, (f64, Instant)>>);
+impl RateLimit {
+    fn allow(&self, ip: Option<IpAddr>) -> bool {
+        let Some(ip) = ip else { return false };
+        if ip.is_loopback() {
+            return true;
         }
-    });
+        let now = Instant::now();
+        let mut m = self.0.lock().unwrap();
+        if m.len() > 50_000 {
+            m.retain(|_, (_, t)| now.duration_since(*t).as_secs_f64() < API_BURST / API_RATE);
+        }
+        let (tokens, last) = m.entry(ip).or_insert((API_BURST, now));
+        *tokens = (*tokens + now.duration_since(*last).as_secs_f64() * API_RATE).min(API_BURST);
+        *last = now;
+        if *tokens >= 1.0 {
+            *tokens -= 1.0;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+pub fn serve(addr: &str, ev: Sender<Ev>) {
+    let server = Arc::new(tiny_http::Server::http(addr).expect("http bind"));
+    let limit = Arc::new(RateLimit(Mutex::new(HashMap::new())));
+    for _ in 0..API_THREADS {
+        let (server, limit, ev) = (server.clone(), limit.clone(), ev.clone());
+        thread::spawn(move || {
+            while let Ok(rq) = server.recv() {
+                if handle(rq, &limit, &ev).is_err() {
+                    break; // node gone
+                }
+            }
+        });
+    }
+}
+
+/// True unless the request carries an Origin header for a different host. Browsers send Origin on
+/// cross-site POSTs; tools such as curl and the qchain CLI send none.
+fn same_origin(rq: &tiny_http::Request) -> bool {
+    let header = |name: &'static str| {
+        rq.headers()
+            .iter()
+            .find(|h| h.field.equiv(name))
+            .map(|h| h.value.as_str().to_string())
+    };
+    match header("Origin") {
+        None => true,
+        Some(o) => {
+            let host = o.split("://").nth(1).unwrap_or("").trim_end_matches('/');
+            header("Host").is_some_and(|h| h.eq_ignore_ascii_case(host))
+        }
+    }
+}
+
+fn handle(mut rq: tiny_http::Request, limit: &RateLimit, ev: &Sender<Ev>) -> Result<(), ()> {
+    let peer = rq.remote_addr().map(|a| a.ip());
+    let url = rq.url().to_string();
+    let is_get = *rq.method() == tiny_http::Method::Get;
+    let reply = if !limit.allow(peer) {
+        err(429, "too many requests; slow down")
+    } else if !is_get && !same_origin(&rq) {
+        // a web page on another site must not make visitors' browsers call the faucet (it would
+        // spend the faucet from each visitor's IP address, getting round the per-IP cooldown)
+        err(403, "cross-site requests are not accepted")
+    } else if url == "/" || url.starts_with("/?") {
+        ApiReply {
+            status: 200,
+            ctype: "text/html; charset=utf-8",
+            body: EXPLORER.as_bytes().to_vec(),
+        }
+    } else if url == "/wallet" || url.starts_with("/wallet?") {
+        ApiReply {
+            status: 200,
+            ctype: "text/html; charset=utf-8",
+            body: WALLET.as_bytes().to_vec(),
+        }
+    } else if url == "/wallet.js" {
+        ApiReply {
+            status: 200,
+            ctype: "text/javascript; charset=utf-8",
+            body: WALLET_JS.as_bytes().to_vec(),
+        }
+    } else {
+        let mut body = String::new();
+        let _ = std::io::Read::read_to_string(
+            &mut std::io::Read::take(rq.as_reader(), 16384),
+            &mut body,
+        );
+        let ip = peer.map(|a| a.to_string()).unwrap_or_default();
+        match route(rq.method(), &url, body, ip) {
+            Err(e) => e,
+            Ok(req) => {
+                let (tx, rx) = channel();
+                if ev.send(Ev::Api { req, reply: tx }).is_err() {
+                    return Err(());
+                }
+                rx.recv_timeout(Duration::from_secs(5))
+                    .unwrap_or_else(|_| err(503, "node busy"))
+            }
+        }
+    };
+    let mut resp = tiny_http::Response::from_data(reply.body)
+        .with_status_code(reply.status)
+        .with_header(tiny_http::Header::from_bytes("Content-Type", reply.ctype).unwrap())
+        // pages and data change with every block and every upgrade: always revalidate
+        .with_header(tiny_http::Header::from_bytes("Cache-Control", "no-cache").unwrap())
+        // the wallet page holds keys: no framing by other sites (clickjacking), no MIME sniffing
+        .with_header(tiny_http::Header::from_bytes("X-Frame-Options", "DENY").unwrap())
+        .with_header(
+            tiny_http::Header::from_bytes("Content-Security-Policy", "frame-ancestors 'none'")
+                .unwrap(),
+        )
+        .with_header(tiny_http::Header::from_bytes("X-Content-Type-Options", "nosniff").unwrap());
+    if is_get {
+        // public read API: any site may read it. Writes (transactions, faucet) are same-origin only,
+        // so a web page a visitor happens to open cannot spend the faucet in their name.
+        resp = resp.with_header(
+            tiny_http::Header::from_bytes("Access-Control-Allow-Origin", "*").unwrap(),
+        );
+    }
+    let _ = rq.respond(resp);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn api_rate_limit_per_ip() {
+        let l = RateLimit(Mutex::new(HashMap::new()));
+        let a: IpAddr = "198.51.100.1".parse().unwrap();
+        let allowed = (0..200).filter(|_| l.allow(Some(a))).count();
+        assert!(
+            (API_BURST as usize..API_BURST as usize + 5).contains(&allowed),
+            "burst then refused: {allowed}"
+        );
+        assert!(
+            l.allow(Some("198.51.100.2".parse().unwrap())),
+            "others unaffected"
+        );
+        assert!(
+            (0..1000).all(|_| l.allow(Some("127.0.0.1".parse().unwrap()))),
+            "loopback exempt"
+        );
+        assert!(!l.allow(None), "no peer address: refused");
+    }
 }

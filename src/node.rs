@@ -66,6 +66,44 @@ const MAX_INBOUND: usize = 128;
 /// Inbound connections (including ones still in the handshake) one IP address may hold, so a
 /// single host cannot take every inbound slot or make the node do many handshakes in parallel.
 const MAX_INBOUND_PER_IP: usize = 8;
+/// Longest list the HTTP API returns (account history, recent transactions).
+const API_LIST_MAX: usize = 100;
+/// Inbound handshakes allowed per IP: a burst of HS_BURST, then one per HS_REFILL. The responder
+/// does an ML-KEM encapsulation and an ML-DSA signature (~0.3 ms) for every valid first message, so
+/// without a rate one host could keep a node busy signing. Loopback is exempt.
+const HS_BURST: f64 = 6.0;
+const HS_REFILL: Duration = Duration::from_secs(2);
+/// At most this many inbound handshakes in progress at once, from all addresses together.
+const MAX_CONCURRENT_HANDSHAKES: usize = 32;
+
+/// Token bucket per IP for inbound handshakes.
+#[derive(Default)]
+struct HsLimiter {
+    buckets: HashMap<std::net::IpAddr, (f64, Instant)>,
+}
+impl HsLimiter {
+    fn allow(&mut self, ip: std::net::IpAddr, now: Instant) -> bool {
+        if ip.is_loopback() {
+            return true;
+        }
+        if self.buckets.len() > 50_000 {
+            // forget hosts whose bucket has refilled anyway
+            let full = HS_REFILL.mul_f64(HS_BURST);
+            self.buckets
+                .retain(|_, (_, t)| now.duration_since(*t) < full);
+        }
+        let (tokens, last) = self.buckets.entry(ip).or_insert((HS_BURST, now));
+        let refill = now.duration_since(*last).as_secs_f64() / HS_REFILL.as_secs_f64();
+        *tokens = (*tokens + refill).min(HS_BURST);
+        *last = now;
+        if *tokens >= 1.0 {
+            *tokens -= 1.0;
+            true
+        } else {
+            false
+        }
+    }
+}
 const MAX_OUTBOUND: usize = 16;
 /// A learned (non-seed) address that fails this many dial attempts in a row gives its outbound slot
 /// back. Without this, addresses handed to us by any peer held all MAX_OUTBOUND slots forever, so one
@@ -145,6 +183,8 @@ struct Net {
     banned: Mutex<HashMap<Address, Instant>>,
     inbound: AtomicUsize,
     inbound_by_ip: Mutex<HashMap<std::net::IpAddr, usize>>,
+    hs_limiter: Mutex<HsLimiter>,
+    handshakes: AtomicUsize,
 }
 
 impl Net {
@@ -197,7 +237,13 @@ fn run_conn(s: TcpStream, dial_addr: Option<String>, net: Arc<Net>) -> bool {
     let hs = if dial {
         p2p::connect(s, &net.key, net.chain_id)
     } else {
-        p2p::accept(s, &net.key, net.chain_id)
+        if net.handshakes.fetch_add(1, Ordering::Relaxed) >= MAX_CONCURRENT_HANDSHAKES {
+            net.handshakes.fetch_sub(1, Ordering::Relaxed);
+            return false; // busy: drop the connection before doing any work for it
+        }
+        let r = p2p::accept(s, &net.key, net.chain_id);
+        net.handshakes.fetch_sub(1, Ordering::Relaxed);
+        r
     };
     let (mut r, mut w, pk) = match hs {
         Ok(x) => x,
@@ -278,6 +324,11 @@ struct Node {
     mempool_ids: HashSet<Hash>,
     /// explorer indexes: tx id -> (height, position), block hash -> height, total transactions
     tx_index: HashMap<Hash, (u64, u32)>,
+    /// address -> its transactions (height, position), oldest first: the explorer's account page
+    /// used to scan the whole chain on the node's only thread for every request
+    acct_index: HashMap<Address, Vec<(u64, u32)>>,
+    /// the newest API_LIST_MAX transactions, oldest first
+    recent_txs: std::collections::VecDeque<(u64, u32)>,
     block_index: HashMap<Hash, u64>,
     total_txs: u64,
     /// pending transactions per sender (kept in step with `mempool`; avoids an O(mempool) scan per tx)
@@ -418,7 +469,26 @@ impl Node {
     fn index_block(&mut self, b: &Block) {
         self.block_index.insert(b.header.hash(), b.header.height);
         for (i, t) in b.txs.iter().enumerate() {
-            self.tx_index.insert(t.id(), (b.header.height, i as u32));
+            let at = (b.header.height, i as u32);
+            self.tx_index.insert(t.id(), at);
+            let mut who = vec![t.sender()];
+            match &t.body.kind {
+                TxKind::Transfer { to, .. } => who.push(*to),
+                TxKind::Delegate { validator, .. } | TxKind::Undelegate { validator, .. } => {
+                    who.push(*validator)
+                }
+                TxKind::Evidence(e) => who.push(e.offender),
+                TxKind::ProposalEvidence(e) => who.push(e.offender),
+                _ => {}
+            }
+            who.dedup();
+            for a in who {
+                self.acct_index.entry(a).or_default().push(at);
+            }
+            self.recent_txs.push_back(at);
+            if self.recent_txs.len() > API_LIST_MAX {
+                self.recent_txs.pop_front();
+            }
         }
         self.total_txs += b.txs.len() as u64;
     }
@@ -1483,41 +1553,36 @@ impl Node {
                 )
             }
             ApiReq::AccountTxs(a) => {
-                let involves = |t: &Tx| {
-                    t.sender() == a
-                        || match &t.body.kind {
-                            TxKind::Transfer { to, .. } => *to == a,
-                            TxKind::Delegate { validator, .. }
-                            | TxKind::Undelegate { validator, .. } => *validator == a,
-                            TxKind::Evidence(e) => e.offender == a,
-                            TxKind::ProposalEvidence(e) => e.offender == a,
-                            _ => false,
-                        }
-                };
-                let mut out = vec![];
-                'outer: for b in self.chain.blocks.iter().rev() {
-                    for t in b.txs.iter().rev() {
-                        if involves(t) {
-                            out.push(tx_row(b, t));
-                            if out.len() >= 100 {
-                                break 'outer;
-                            }
-                        }
-                    }
-                }
+                let out: Vec<_> = self
+                    .acct_index
+                    .get(&a)
+                    .map(|v| {
+                        v.iter()
+                            .rev()
+                            .take(API_LIST_MAX)
+                            .copied()
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter_map(|(h, i)| {
+                        let b = self.chain.blocks.get(h as usize)?;
+                        Some(tx_row(b, b.txs.get(i as usize)?))
+                    })
+                    .collect();
                 ok_json(serde_json::json!(out))
             }
             ApiReq::RecentTxs { limit } => {
-                let limit = limit.clamp(1, 100);
-                let mut out = vec![];
-                'outer2: for b in self.chain.blocks.iter().rev() {
-                    for t in b.txs.iter().rev() {
-                        out.push(tx_row(b, t));
-                        if out.len() >= limit {
-                            break 'outer2;
-                        }
-                    }
-                }
+                let out: Vec<_> = self
+                    .recent_txs
+                    .iter()
+                    .rev()
+                    .take(limit.clamp(1, API_LIST_MAX))
+                    .filter_map(|&(h, i)| {
+                        let b = self.chain.blocks.get(h as usize)?;
+                        Some(tx_row(b, b.txs.get(i as usize)?))
+                    })
+                    .collect();
                 ok_json(serde_json::json!(out))
             }
             ApiReq::Account(a) => {
@@ -1755,6 +1820,8 @@ pub fn run(dir: &Path, o: NodeOpts) {
         banned: Mutex::new(HashMap::new()),
         inbound: AtomicUsize::new(0),
         inbound_by_ip: Mutex::new(HashMap::new()),
+        hs_limiter: Mutex::new(HsLimiter::default()),
+        handshakes: AtomicUsize::new(0),
     });
 
     let listener = TcpListener::bind(&o.listen).expect("bind");
@@ -1769,6 +1836,10 @@ pub fn run(dir: &Path, o: NodeOpts) {
                     continue; // full: drop the socket
                 }
                 let ip = s.peer_addr().map(|a| a.ip()).ok();
+                if !ip.is_some_and(|ip| net.hs_limiter.lock().unwrap().allow(ip, Instant::now())) {
+                    net.inbound.fetch_sub(1, Ordering::Relaxed);
+                    continue; // too many handshakes from this address lately
+                }
                 let admitted = ip.is_some_and(|ip| {
                     if ip.is_loopback() {
                         return true; // local tools and local test networks; not reachable remotely
@@ -1837,6 +1908,8 @@ pub fn run(dir: &Path, o: NodeOpts) {
         mempool: vec![],
         mempool_ids: HashSet::new(),
         tx_index: HashMap::new(),
+        acct_index: HashMap::new(),
+        recent_txs: std::collections::VecDeque::new(),
         block_index: HashMap::new(),
         total_txs: 0,
         pending_by: HashMap::new(),
@@ -1878,6 +1951,29 @@ pub fn run(dir: &Path, o: NodeOpts) {
 mod relay_fee_tests {
     use super::*;
     use crate::crypto::Keypair;
+
+    #[test]
+    fn handshake_rate_limit_per_ip() {
+        let mut l = HsLimiter::default();
+        let t0 = Instant::now();
+        let a: std::net::IpAddr = "203.0.113.7".parse().unwrap();
+        let b: std::net::IpAddr = "203.0.113.8".parse().unwrap();
+        let burst = HS_BURST as usize;
+        for _ in 0..burst {
+            assert!(l.allow(a, t0));
+        }
+        assert!(!l.allow(a, t0), "burst exhausted");
+        assert!(l.allow(b, t0), "another address is not affected");
+        assert!(
+            l.allow(a, t0 + HS_REFILL),
+            "one more after one refill period"
+        );
+        assert!(!l.allow(a, t0 + HS_REFILL));
+        let lo: std::net::IpAddr = "127.0.0.1".parse().unwrap();
+        for _ in 0..1000 {
+            assert!(l.allow(lo, t0), "loopback exempt");
+        }
+    }
 
     /// Regression: GetBlocks { from: u64::MAX } from any peer crashed the node (overflow check).
     #[test]

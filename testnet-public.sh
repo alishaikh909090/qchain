@@ -16,7 +16,7 @@ hr() { echo; echo "=== $* ==="; }
 api() { curl -s "127.0.0.1:$1$2" ; }
 
 hr "1. founders create the network (4 validators); val0 is the public seed + faucet + explorer"
-$B init --dir $D --validators 4 --wallets faucet | tail -2
+$B init --plaintext --dir $D --validators 4 --wallets faucet | tail -2
 $B node --dir $D --key val0 --listen 127.0.0.1:9100 --http 127.0.0.1:8080 --faucet faucet > $D/log-val0.txt 2>&1 &
 sleep 1
 for i in 1 2 3; do $B node --dir $D --key val$i --listen 127.0.0.1:910$i --seeds 127.0.0.1:9100 > $D/log-val$i.txt 2>&1 & done
@@ -24,7 +24,7 @@ sleep 6
 api 8080 /api/status | python3 -c "import sys,json;s=json.load(sys.stdin);print('seed status: height',s['height'],'validators',s['validators'],'peers',s['peers'],'(every node was given ONLY the seed address)')"
 
 hr "2. an outsider, in an empty directory, creates their own key"
-KG=$($B keygen --dir $O --name me); echo "$KG"
+KG=$($B keygen --plaintext --dir $O --name me); echo "$KG"
 ADDR=$(echo "$KG" | sed -n 's/^address: //p')
 echo "outsider address: ${ADDR:0:16}..."
 

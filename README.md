@@ -1,4 +1,4 @@
-# qchain: post-quantum proof-of-stake L1 prototype (v0.16.2)
+# qchain: post-quantum proof-of-stake L1 prototype (v0.16.3)
 
 > Research prototype. **Not audited, not production-ready.** Read `docs/SECURITY.md` for assumptions and known limitations before relying on anything here.
 
@@ -51,7 +51,7 @@ Closes the long-range attack: old validators who unstaked could secretly sign a 
     QCHAIN_FUZZ_SEEDS=5000 cargo test --release sim_fuzz   # longer consensus fuzz
 
 Manual:
-    qchain init --dir net --validators 4 --wallets alice,bob,carol
+    qchain init --dir net --validators 4 --wallets alice,bob,carol --plaintext   # local demo only; keys are encrypted unless --plaintext
     qchain node --dir net --key val0 --listen 127.0.0.1:9100
     qchain node --dir net --key val1 --listen 127.0.0.1:9101 --peers 127.0.0.1:9100
     ...

@@ -1,8 +1,8 @@
 #!/bin/bash
 FAILED=0
 B=./target/release/qchain; R=/tmp/claude-0/rec; rm -rf $R; mkdir -p $R
-for n in a b c; do $B keygen --dir $R/$n --name val >/dev/null; done
-$B init --dir $R/net --pubkeys $R/a/keys/val.pub,$R/b/keys/val.pub,$R/c/keys/val.pub --wallets x >/dev/null
+for n in a b c; do $B keygen --plaintext --dir $R/$n --name val >/dev/null; done
+$B init --plaintext --dir $R/net --pubkeys $R/a/keys/val.pub,$R/b/keys/val.pub,$R/c/keys/val.pub --wallets x >/dev/null
 for n in a b c; do cp $R/net/genesis.bin $R/$n/; done
 start(){ $B node --dir $R/$1 --key val --listen 127.0.0.1:$2 ${3:+--seeds $3} >> $R/$1.log 2>&1 & echo $! > $R/$1.pid; }
 h(){ $B status --dir $R/a --node 127.0.0.1:$1 2>&1 | grep -o "height=[0-9]*"; }
