@@ -1,0 +1,224 @@
+# Release notes
+
+## v13 (Cargo version 0.13.0) — consensus rewrite, hardening, tests, docs
+
+Not audited. Not production-ready. **Wire-incompatible with v12** (new vote, proposal and handshake formats;
+all nodes of a network must upgrade together; v12 data directories can be replayed only if started from
+genesis, v12 `lock.bin` is ignored).
+
+### Consensus (the main change)
+- Replaced the single-vote-per-height protocol by Tendermint-style propose / prevote / precommit with locking,
+  unlocking by proof of lock, growing timeouts, round skipping and decide-in-any-round, as a pure state machine
+  (`src/consensus.rs`) with a thin node adapter.
+- **Fixed the v12 liveness hole**: an equivocating leader could split honest votes (e.g. 2-2 of 4 validators)
+  and stall a height forever, because honest validators could never change their vote. Test:
+  `sim_equivocating_leader_split_vote_recovers`.
+- New signed formats: votes bind chain id, kind, height, round and value; proposals are signed by the round's
+  leader and bind round and proof-of-lock round; precommit certificates carry their round and must be a single
+  round from > 2/3 of the previous active stake.
+- **Safe restarts**: `consensus.bin` (locks, valid value, every signed vote, proposed rounds, locked block
+  bodies) is `fsync`ed and renamed before any vote is sent. Replaces `lock.bin`.
+- Double-sign evidence is now vote-based (two different prevotes or two different precommits for one
+  height/round) instead of two block headers; nodes detect and submit it automatically.
+
+### Cryptography review (algorithms unchanged)
+- Seed files are created with mode 0600 from the start (previously `init` used default permissions and
+  `keygen` chmod-ed after writing) and are never overwritten.
+- Handshake: frames are capped at 16 KB before authentication (previously up to 16 MB could be allocated by
+  an unauthenticated peer); initiator and responder signatures now use separate FIPS 204 contexts.
+- Added `CTX_PROPOSAL` and vote bytes that include the chain id.
+
+### Staking / economics review
+- **README said the block reward was 100; the code mints 1,000.** Documentation corrected to 1,000. No economic
+  parameter was changed.
+- Overflow hardening: quorum products, slashing percentages and reporter rewards now computed in `u128`;
+  `minted`/`burned` use checked arithmetic; genesis supply is capped at 2^60 and duplicate genesis allocations
+  are refused; release builds enable `overflow-checks`.
+
+### Bitcoin anchoring
+- Payload v2 `QCH2 | chain_id | height | hash` (48 bytes) — anchors can no longer be replayed across chains
+  (v1 `QCHN` payloads are no longer accepted).
+- Strict transaction parser (truncation, trailing bytes, segwit witnesses, absurd counts); typed errors.
+- `checkpoints.txt` loader fails closed (bad line, height 0, conflicting hashes abort start-up; previously bad
+  lines were silently skipped and the last duplicate won).
+- Not implemented (needs external infrastructure): publishing, confirmation proof, automation. See `docs/SECURITY.md`.
+
+### Tests
+- `cargo test`: 59 tests (consensus rules and simulation, anchoring, crypto, handshake and malformed
+  messages, replay, evidence, certificates, the full offline selftest).
+- New live script `testnet-byzantine.sh` (4 independent validator processes + a late joiner).
+
+### Docs
+- New `docs/WHITEPAPER.md`, `docs/ARCHITECTURE.md`, `docs/SECURITY.md`, this file. README and DEPLOY corrected
+  (block reward; DEPLOY referenced a wrong archive name, `qchain-v7.tar.gz`); DEPLOY gained validator
+  operating rules and the anchoring procedure.
+
+### Files changed vs v12
+`Cargo.toml`, `Cargo.lock`, `README.md`, `DEPLOY.md`, `src/main.rs`, `src/crypto.rs`, `src/chain.rs`,
+`src/consensus.rs` (new), `src/consensus/tests.rs` (new), `src/node.rs`, `src/p2p.rs`, `src/api.rs`,
+`src/client.rs`, `src/demo.rs`, `src/anchor.rs`, `testnet-byzantine.sh` (new), `docs/*` (new).
+
+### Known limitations
+See `docs/SECURITY.md`. Most important: leader equivocation and lock violations are not slashable; vote gossip
+does not scale to large validator sets; no SPV/publishing for Bitcoin anchoring; seeds are unencrypted on disk.
+
+## v13 addendum: load test findings
+
+Measured on one 2-core machine running 4 validators (not a realistic deployment):
+
+- 10,000 genesis wallets: genesis 408 KB, nodes restart from disk at height 217 and continue (about 25 s to replay).
+- 3000 transfers via the CLI (16 parallel processes): all finalized, about 12.6 tx/s (limited by one CLI process per transaction).
+- New `qchain bench` (pre-signed, nonce-chained transfers over several connections): 2000 transactions finalized, 0 rejects.
+- Finding: the leader used to put the whole mempool into one block. A 1456-transaction block took longer to verify than the propose timeout and cost 3 rounds (liveness held, but slowly). Fix: proposer-side policy `MAX_PROPOSE_TXS = 300` in `node.rs`. This is local policy, NOT a consensus rule; validators still accept larger blocks, so a malicious leader can still send one. A consensus-level block size cap is a known gap.
+- After the fix: 2000 transactions, all rounds 0, 41 tx/s end-to-end. That figure is bounded by the client's submit pacing (the node limits each client to 50 requests/s), not a measured chain maximum.
+- Per-client rate limiting was confirmed: a polling client that exceeded 50 requests/s was disconnected.
+
+## v13 addendum 2: why 100,000 transactions were slow on 2 cores, and what was fixed
+
+Measured with `cargo test --release scale_probe -- --ignored --nocapture` (ML-DSA-65 verify = 0.15 ms):
+
+| Accounts | `apply_tx` before | after | `state_root` (every block, every node) |
+|---|---|---|---|
+| 1,000 | 0.7 ms | 0.16 ms | 9 ms |
+| 10,000 | about 9 ms | 0.16 ms | 72 ms |
+| 50,000 | about 56 ms | 0.16 ms | 364 ms |
+
+1. **Fixed: `apply_tx` cloned the whole state for every transaction**, so cost grew with the number of accounts and 98% of the time at 10,000 accounts was copying, not signatures. Transfers now mutate in place with an exact undo on error (`transfer_fast_path_matches_general` compares it to the old logic, including overflow and self-transfer cases). Other transaction kinds still use the clone path.
+2. **Fixed: after every block each node re-verified the signature of every pending transaction** (10,000 pending = about 1.6 s per node per block; with 4 nodes on 2 cores, blocks took about 5 s instead of 1 s). Mempool re-checks now skip the signature (it was verified at admission) via `apply_tx_sig_checked`. Never used for transactions inside a received block.
+3. **Not fixed: `state_root` serialises and hashes the entire state every block** (72 ms at 10,000 accounts, 364 ms at 50,000). Fixing it needs an incremental or Merkle state commitment, which is a consensus-format change.
+4. Not fixed: mempool cap is 10,000 (`MEMPOOL_MAX`), so 100,000 transactions must be streamed; per-sender mempool counting is O(mempool); each transaction is about 5 KB on the wire when it carries its public key.
+5. Limits unrelated to code: one block per about 1 s plus the 300-transaction proposer cap means roughly 300 tx/s at best; each client may send 50 requests/s.
+
+Observed after fixes 1 and 2 (same machine): 8,000 transactions, 8,000 finalized, all round 0, about 98 tx/s end to end (was 41). A 100,000-transaction streaming run was started; 31,200 transactions in 180 blocks finalized with no rejected blocks and no panics before all processes (nodes and bench) disappeared at once. No error appears in any log, so this looks like the sandbox stopping background processes, but that was not proven and the 100,000 run was NOT completed. Do not cite a 100,000-transaction result.
+
+## v13 addendum 3: 100,000 transactions completed
+
+Three more per-block costs were measured (`per_block_mempool_costs` probe, 10,000 pending) and removed:
+
+| Cost per node per block | Before | Fix |
+|---|---|---|
+| Re-hashing every pending tx id (twice) | about 390 ms | ids cached in the mempool (`Vec<(Hash, Tx)>`) |
+| Cloning the whole mempool to propose | about 31 ms | sort indices, clone only the 300 chosen |
+| Re-executing the block at commit (signatures + `state_root`) | about 120 ms | `Chain::commit_validated` reuses the state `validate_proposal` computed against the same tip; height, parent, tx root, last-commit root and the finality certificate are still checked. Test: `commit_validated_matches_full_commit` |
+
+The bench now signs on all cores and waits for finality with one status request per 2 s instead of re-reading every nonce.
+
+**Result** (fresh network, 4 validators, 10,000 genesis wallets, one 2-core machine):
+
+- 100,000 transfers signed (58 s), all 100,000 accepted (563 s, mempool full 5,500 times so the client backed off), all 100,000 finalized in 642 s from first submission: about 156 tx/s end to end.
+- 418 blocks, max 300 transactions each, every block decided in round 0; 0 rejected blocks or proposals and 0 panics on all 4 nodes.
+- All 4 nodes on the same tip hash (height 423), which commits to the same state root.
+- All 10,000 wallets read over HTTP from one node: every balance exactly 999,990 and nonce 10 (each sent 1..10 and received 1..10, paying 10 fees). 40 random wallets re-checked on another node: all correct.
+- Supply = 10,001,000,000 genesis wallets + 400,000 stake + 418,000 minted (418 blocks x 1,000) = 10,001,818,000, matching the node's report; 0 burned.
+
+Still not measured: separate servers over the internet, more validators, long-run state growth. `state_root` (whole-state hash, 72 ms at 10,000 accounts) and the 300-transaction proposer cap with a 1 s block time remain the limits.
+
+## v13.1: bug fixes after the 100,000-transaction run
+
+Consensus-format change: the state root and two block rules changed, so v13.1 nodes cannot follow a chain
+created by v13.0. Start testnets from a fresh genesis.
+
+- **Leader equivocation is now slashable.** New `ProposalEvidence` transaction: two different signed
+  proposals for one height and round. Nodes submit it automatically when they see the second proposal.
+  Same penalty as double voting (100% of bonded, delegated and unbonding stake; 10% to the reporter).
+  Unit test `leader_equivocation_is_slashable` (accepts the real case, refuses identical proposals, wrong
+  signing context, another key's signature, stale and repeated evidence); live test `testnet-leader.sh`.
+  New CLI: `qchain equivocate --proposal`.
+- **Consensus block cap**: more than 1,000 transactions is invalid (`Reject::TooManyTxs`).
+- **Header time may not go backwards** (`Reject::BadTime`). Test `block_size_cap_and_monotonic_time`.
+- **State root 35x cheaper**: 2.1 ms instead of 72 ms at 10,000 accounts, 9 ms instead of 364 ms at 50,000.
+  Accounts commit to their key through the address (see whitepaper section 3). Test
+  `state_root_commits_to_every_field` checks that each committed field changes the root and that every stored
+  key hashes to its address.
+- Mempool per-sender counts are now O(1) instead of a scan of the whole mempool per transaction.
+- Clippy clean. One suggested fix was rejected on purpose: clippy proposed `truncate(true)` when opening
+  `blocks.bin`, which would have erased the stored chain on every restart; it is now `truncate(false)` with a
+  comment.
+
+Verification of v13.1 (all run and observed in this session):
+- `cargo fmt --check` clean; `cargo clippy --release` 0 warnings; `cargo test` 64 passed, 0 failed (2 ignored
+  timing probes); `QCHAIN_FUZZ_SEEDS=3000` simulation 11 passed; `qchain selftest` ALL CHECKS PASSED.
+- Live scripts, all exit 0: testnet.sh, testnet-delegate.sh, testnet-genesis.sh, testnet-anchor.sh,
+  testnet-recovery.sh, testnet-public.sh, testnet-leader.sh (new), testnet-byzantine.sh.
+- 100,000 transfers on a fresh 10,000-wallet network: 100,000/100,000 finalized in 543 s (about 184 tx/s,
+  was 156 in v13.0), 415 blocks all in round 0, 0 rejected blocks, 0 panics, all 4 nodes on the same tip,
+  all 10,000 balances exact, supply = 10,001,815,000 as expected.
+
+## v13.2: encrypted keys and a deployment kit
+
+- **Key files encrypted at rest** (`src/keystore.rs`): `qchain-key-v1:salt:nonce:ciphertext`, key derived
+  with Argon2id (64 MiB, 3 passes) and the seed sealed with ChaCha20-Poly1305 (format tag as associated
+  data). New dependency: `argon2` (RustCrypto), needed for a standard password KDF. Passphrase from
+  `QCHAIN_PASSPHRASE_FILE` or `QCHAIN_PASSPHRASE`, minimum 12 characters. New: `keygen --encrypt`,
+  `init --encrypt`, `qchain encrypt-key` (atomic in-place conversion, verified before replacing). Plain key
+  files still load; the node warns. A wrong or missing passphrase stops the node with exit code 2. Test
+  `keystore::tests::roundtrip_and_failures` (wrong passphrase, tampering, re-labelling, truncation, fresh salt
+  and nonce, legacy files).
+- **Deployment kit** (`deploy/`): `qchain-node.service` (unprivileged user, read-only system, no
+  capabilities, key passphrase passed as a systemd credential; `systemd-analyze verify` clean,
+  `systemd-analyze security` 3.0 "OK") and `setup-node.sh` (installs, encrypts the key, verifies the published
+  genesis hash, writes the config, starts the service; idempotent, never replaces a key).
+  `deploy/test-setup.sh` rehearses it with four servers plus a joiner on one machine, starting each node with
+  the unit's exact command line and credential. systemd itself was not run (the test machine has no systemd),
+  and nothing has been deployed to a real server.
+- **Leader rotation fix (consensus rule).** `testnet-byzantine.sh` failed once in v13.2 testing: after a
+  restart, rounds 1-5 of height 20 all picked the same offline validator as leader (each round was an
+  independent random pick), costing about 30 s of growing timeouts. Round 0 is still a stake-weighted random
+  pick; later rounds now rotate through the active set, so f offline validators waste at most f rounds in a
+  row. Test `leader_rotation_is_round_robin_and_round0_weighted`. This changes who may propose, so v13.2
+  nodes cannot follow a v13.1 chain.
+
+## Cryptography proof (docs/CRYPTO_PROOF.md)
+
+- `src/kat.rs`: known-answer tests against NIST ACVP vectors (`tests/vectors/nist-acvp-subset.json`, from
+  github.com/usnistgov/ACVP-Server): ML-DSA-65 keyGen 25, sigGen 30, sigVer 15; ML-KEM-768 keyGen 25,
+  encaps 25, decaps 10, key checks 20; SHA3-256 151 messages, Monte Carlo, 4 long messages (1-8 GiB);
+  X25519 RFC 7748. All match. Negative control: one changed byte in the vectors makes the tests fail.
+- `wallet-src/wallet_kat.mjs`: the browser wallet's ML-DSA-65 and SHA3-256 against the same vectors: all match.
+- `tests/wire-proof.sh` + `tests/wire_proof.py`: a recorder between two real nodes decodes the handshake
+  (ML-KEM-768 key 1,184 B and ciphertext 1,088 B, X25519 32 B, ML-DSA-65 key 1,952 B and signature 3,309 B),
+  recomputes node addresses with Python's SHA3-256, and shows that one flipped bit in traffic or in the KEM
+  ciphertext is rejected.
+- New unit tests `p2p::tests::tampered_kem_ciphertext_is_refused` and
+  `p2p::tests::session_keys_need_both_kem_and_x25519_secrets`. Outbound handshakes that fail a protocol check
+  are now logged. Clippy is clean including test code.
+
+## Protocol proof (docs/CRYPTO_PROOF.md sections 5-9)
+
+- ChaCha20-Poly1305 against 325 Google Wycheproof vectors (`kat::kat_chacha20poly1305_wycheproof`): 256 valid
+  exact, 60 forged rejected.
+- `demo::tests::finality_needs_more_than_two_thirds_of_stake`: exactly 2/3 refused; stake-weighted, not head count.
+- `tests/proof_economics.py` (live): delegator rewards, double-sign slash (90% burned / 10% reporter), 1%
+  downtime slash and the supply identity, all checked to the coin.
+- `tests/proof_anchor.py` (live, python-bitcoinlib): a signed Bitcoin transaction carrying the checkpoint in
+  OP_RETURN is verified by bitcoinlib and by `qchain verify-anchor`. Not published on Bitcoin.
+- Fixed: `verify-anchor` now exits 1 on mismatch/refusal and 3 on an unreached height (was always 0), prints
+  full hashes, and no longer hangs and crashes on an anchor beyond the node's height. The validators API now
+  lists delegations.
+- Correction: `testnet.sh`, `testnet-delegate.sh`, `testnet-genesis.sh`, `testnet-public.sh` and
+  `testnet-recovery.sh` previously did not check their results (exit 0 only meant they ran to the end). They now
+  assert every expected outcome. All 11 live and proof scripts pass with the checks in place.
+
+## Windows
+
+- `windows/setup.bat`, `start-testnet.bat`, `stop-testnet.bat`: install Rust (GNU toolchain, no Visual Studio)
+  if missing, build, run all tests, start a 4-validator testnet on 127.0.0.1 with the explorer.
+- Built and tested on a Windows 11 x64 laptop (Rust 1.100.1, x86_64-pc-windows-gnu): `cargo test --release`
+  76 passed, 0 failed; all NIST / Wycheproof / RFC 7748 known-answer tests match; `qchain selftest` ALL CHECKS
+  PASSED; the testnet ran with all 4 nodes on the same tip and a payment final in about 1 s.
+- Fix: clap's `color` feature is disabled. It pulled in `windows-sys`, whose import libraries need GNU binutils
+  (`as.exe`) that the Rust GNU toolchain does not ship, so the build failed on Windows. Help text is unchanged,
+  only without terminal colours. `setup.bat` also puts the toolchain's own `dlltool` on PATH.
+
+## Explorer redesign
+
+- New single-page explorer (`src/explorer.html`): search by block number, block hash, transaction id or
+  address; pages for blocks (paginated), transactions, validators (stake, voting power, blocks proposed,
+  missed), each block (finality signatures, parent, state root), each transaction (status, confirmations,
+  signature size) and each address (balance, staking, sent/received history); faucet page; live chain strip of
+  the latest 30 blocks. Light and dark themes; checked at 1366, 1024, 800, 390 and 360 px with no overflow.
+- New API: `GET /api/tx/<id>`, `GET /api/search/<q>`, `GET /api/blocks?limit=&before=` (pagination);
+  `/api/status` adds `total_txs` and `avg_block_ms` (the median gap over the last 100 blocks, so an outage does
+  not distort it); `/api/validators` adds `proposed_recent` and `recent_window`. The node keeps in-memory indexes
+  of transaction ids and block hashes so lookups stay fast at 100,000+ transactions.
+- HTTP responses now carry `Cache-Control: no-cache`, so browsers load the new explorer after an upgrade.

@@ -1,0 +1,9 @@
+/target
+/net/
+/logs/
+**/node_modules/
+*.seed
+*.key
+*.pass
+*passphrase*
+*.log

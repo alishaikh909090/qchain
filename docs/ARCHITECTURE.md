@@ -1,0 +1,95 @@
+# qchain architecture (v13)
+
+## 1. Source map
+
+| File | Responsibility |
+|---|---|
+| `src/crypto.rs` | ML-DSA-65 keys and signatures, SHA3-256, signing contexts, bounded decoder (`de`) for untrusted bytes |
+| `src/chain.rs` | Ledger: accounts, transactions, staking/slashing/delegation state machine, block and certificate validation (`validate_proposal`, `check_votes`), vote/proposal/evidence signing bytes |
+| `src/consensus.rs` | **Pure** Tendermint-style state machine (`Engine`). No clock, network, disk or signatures; events in, `Action`s out |
+| `src/consensus/tests.rs` | Unit tests + deterministic adversarial simulation of the engine |
+| `src/node.rs` | Node: the adapter around the engine (signing, persistence, timers, gossip), mempool, sync, peer management, storage, HTTP API bridge |
+| `src/p2p.rs` | PQ handshake, encrypted framed transport, wire messages (`Msg`) |
+| `src/anchor.rs` | Bitcoin checkpoint payload, raw-tx parser, `checkpoints.txt` loader |
+| `src/api.rs`, `explorer.html`, `wallet.html`, `wallet.js` | HTTP API, block explorer, browser wallet (`wallet-src/` is its JS source) |
+| `src/client.rs` | Wallet/ops CLI, hostile-client demos (`attack`, `equivocate`, `flood`) |
+| `src/demo.rs` | Offline scenario suite (`qchain selftest`) and the integration-style `cargo test` cases |
+
+## 2. Why the consensus engine is a separate pure module
+
+Consensus bugs are timing bugs. Keeping the rules in a module that cannot read a clock or a socket lets the
+test suite replay thousands of adversarial schedules deterministically (`QCHAIN_FUZZ_SEEDS=N cargo test
+--release sim_fuzz`), crash and restore engines at arbitrary points, and assert agreement after every run. The
+node adds only what the engine must not know about:
+
+- **Authentication.** The engine is told "validator V voted X". `node.rs` verifies the ML-DSA signature
+  (`SignedVote::verify_with`), checks V is in the active set, and for proposals that the signer is the
+  round's leader (`proposal_bytes` signature) *before* calling the engine. The engine re-checks the leader.
+- **Validity.** `Chain::validate_proposal` (deterministic: signatures, state root, tx root, certificate of
+  the previous block, proposer) is evaluated once per block hash; the engine only learns "valid / not valid".
+- **Durability.** After every engine call, `Node::persist` writes `consensus.bin` if the snapshot changed,
+  *before* the produced actions (votes) are signed and broadcast.
+- **Time.** Engine `Schedule` actions become timers in `Node::tick`; stale timers are ignored by the engine.
+
+## 3. Message flow and gossip
+
+```
+leader tick ──Propose──► node builds block (Chain::propose) ─ signs proposal ─► Msg::Proposal ─► everyone
+Msg::Proposal ─► verify leader sig, validate block ─► Engine::on_proposal ─► Vote actions
+Vote action ─► persist ─► sign (SignedVote) ─► Msg::Vote broadcast + fed back to own engine
+Msg::Vote ─► verify sig ─► Engine::on_vote ─► (New | Duplicate | Conflict | Rejected)
+Conflict ─► Evidence tx from the two signatures ─► mempool ─► included, offender slashed
+Decide ─► certificate = stored precommits of that round ─► Chain::commit ─► Msg::Commit ─► new height
+```
+
+Votes and proposals are relayed on first receipt. Every 1.5 s each validator also re-sends its own recent
+votes, its proof-of-lock prevotes and the current proposal; after 6 s without a new block it re-sends every
+vote it holds for the current and previous round. That is what makes the protocol live over a lossy network
+(votes that were dropped are eventually repeated); the bandwidth cost grows with validator count and is a
+known limitation for large sets.
+
+Late precommits for the block just committed are collected and (same round only) included in the next
+block's `last_commit` so downtime tracking sees them.
+
+## 4. Storage layout (per node, `<dir>/node-<key>/`)
+
+| File | Content |
+|---|---|
+| `blocks.bin` | finalized blocks 1..h-1 **without** votes (length-prefixed bincode) |
+| `tip.bin` | newest block **with** its certificate; atomically replaced |
+| `consensus.bin` | engine snapshot + locked/valid block bodies for the height in progress; atomically replaced, `fsync`ed |
+| `peers.txt` | known peer addresses |
+
+The certificate of block N is stored once, as block N+1's `last_commit`. On startup every block is replayed
+and re-verified from genesis; disk content is trusted for nothing. Torn tails are truncated to the verified
+chain (`testnet-recovery.sh`). `consensus.bin` for a height that is no longer the next height is ignored.
+
+## 5. Deterministic validation
+
+Every node computes `state_root` from the block's transactions with the same integer-only state machine
+(`BTreeMap` iteration order, no floats, no wall-clock in validation, header `time` is informational), and a
+block is valid only if the state root, tx root, `last_commit_root`, proposer, previous-block certificate and
+checkpoint (if configured) all match. The offline suite replays chains on independent `Chain` instances.
+
+## 6. Bitcoin anchoring
+
+```
+qchain checkpoint        prints payload  QCH2 | chain_id | height | hash  every ANCHOR_INTERVAL (10) blocks
+                         + the bitcoin-cli commands to publish it             [operator action, external]
+qchain verify-anchor     parse a raw Bitcoin tx (strict), reject wrong chain id, compare with the node's block
+checkpoints.txt          "<height> <hex hash>"; malformed/conflicting lines abort start-up (fail closed)
+Chain::checkpoints       a block at a checkpointed height with a different hash is refused during validation and sync
+```
+
+Implemented and tested without Bitcoin: everything above. Requires external infrastructure and is **not**
+implemented: broadcasting the Bitcoin transaction (needs a funded Bitcoin key), confirming that it is mined
+(needs a Bitcoin node or SPV proof), and automation of the two. Automatic publication was deliberately not
+added: it would put a Bitcoin signing key and a Bitcoin RPC credential inside a network-facing node and
+`verify-anchor` would still not know whether the transaction is real.
+
+## 7. Networking limits
+
+Inbound connections 128, outbound 16, per-peer rate limit 500 msg/s (nodes) / 50 msg/s (clients) with a
+60 s ban on exceed, send queue 4096 messages (slow peers are dropped), mempool 10,000 txs / 64 per sender,
+frames 16 KB before the handshake completes and 16 MB after, sync batches of 200 blocks, future-round state
+bounded per validator.

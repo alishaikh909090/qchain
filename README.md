@@ -1,0 +1,90 @@
+# qchain: post-quantum proof-of-stake L1 prototype (v13.2)
+
+> Research prototype. **Not audited, not production-ready.** Read `docs/SECURITY.md` for assumptions and known limitations before relying on anything here.
+
+Docs: [`docs/WHITEPAPER.md`](docs/WHITEPAPER.md) (design) · [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · [`docs/SECURITY.md`](docs/SECURITY.md) · [`docs/CRYPTO_PROOF.md`](docs/CRYPTO_PROOF.md) (NIST test vectors) · [`docs/RELEASE_NOTES.md`](docs/RELEASE_NOTES.md) · [`DEPLOY.md`](DEPLOY.md)
+
+| Layer | Choice | Why |
+|---|---|---|
+| Wallet/validator signatures | ML-DSA-65 (FIPS 204) | lattice-based; no known quantum attack |
+| Hashing / addresses | SHA3-256 | Grover only halves security, so 128-bit remains |
+| P2P key exchange | ML-KEM-768 (FIPS 203) + X25519 hybrid | attacker must break both |
+| P2P encryption | ChaCha20-Poly1305 | 256-bit key, tamper-evident |
+| Consensus | Tendermint-style BFT (propose / prevote / precommit, locking, rounds); >2/3 of staked coins = final | no reorgs; halts instead of forking while <1/3 of stake is faulty. Tested by simulation + live multi-process runs, not audited |
+| Sybil resistance | Proof-of-stake, stake-weighted voting and leader choice | attacking costs real coins |
+
+## Public testnet features (v5)
+- Peer discovery: give a node one `--seeds` address; it learns and dials the rest, and remembers peers across restarts
+- DoS limits: inbound connection cap, per-peer rate limit with identity ban, bounded send queues, per-sender mempool cap
+- `qchain keygen` (key never leaves your machine), `qchain fetch-genesis`, HTTP API + web explorer + faucet (`--http`, `--faucet`)
+- `./testnet-public.sh` rehearses a stranger joining; see DEPLOY.md for real servers
+- `./testnet-leader.sh`: a leader signs two different proposals and is slashed
+- `deploy/test-setup.sh`: rehearses the server setup kit (`deploy/setup-node.sh`, encrypted keys, systemd unit)
+
+## Bitcoin anchoring (v5)
+Closes the long-range attack: old validators who unstaked could secretly sign a forged history that a new node can't tell apart. Bitcoin's hash-based proof-of-work gives an independent record of the real one.
+- `qchain checkpoint` prints a 48-byte OP_RETURN payload (`QCH2 | chain id | height | block hash`) every 10 blocks, with the bitcoin-cli commands to publish it. The chain id stops an anchor from one network being replayed for another.
+- `qchain verify-anchor --txhex <raw bitcoin tx>` strictly parses the transaction and compares its anchor with a node's history (MATCH / MISMATCH; wrong chain id refused). It checks the transaction's *content*, not that it is confirmed in Bitcoin.
+- Put `<height> <hash>` lines in `<dir>/checkpoints.txt`: the node then refuses any block that conflicts with them (proved in `selftest`: a fully-signed forged history is accepted without a checkpoint, refused with one). A malformed or conflicting file aborts start-up.
+- **Implemented:** payload, parser, verification, checkpoint enforcement. **Needs external infrastructure, not implemented:** broadcasting to Bitcoin, confirmation proofs (SPV), automatic publication. `./testnet-anchor.sh` runs the workflow offline.
+
+## Staking economics (constants in chain.rs)
+- MIN_STAKE 10,000 to be an active validator; anyone can `stake` to join
+- Double-signing (two different prevotes or precommits for one height and round): provable on-chain, so 100% of stake (including unbonding coins) is slashed and the validator is tombstoned forever. Reporter gets 10%, the rest is burned. Nodes detect and report automatically.
+- Downtime: 10 consecutive missed blocks means jailed + 1% slashed; after 15 blocks the node auto-submits `Unjail`
+- Unstake: coins locked 20 blocks and still slashable (so you can't misbehave and run)
+- Block reward: **1,000** per block (`BLOCK_REWARD` in chain.rs), shared between the proposer's own stake and its delegators (minus commission), plus fees. (Earlier READMEs said 100; the code has always minted 1,000 and v13 corrects the documentation, see docs/WHITEPAPER.md §5.)
+- Supply invariant (checked in selftest): genesis + minted - burned = on-chain total
+
+## Run
+    cargo build --release
+    cargo fmt --check && cargo check && cargo test          # unit, simulation and scenario tests
+    ./testnet.sh                      # full live scenario on localhost
+    ./testnet-byzantine.sh            # 4 independent processes: kill, halt, restart, late joiner, double-sign
+    ./target/release/qchain selftest  # offline consensus/attack test
+    QCHAIN_FUZZ_SEEDS=5000 cargo test --release sim_fuzz   # longer consensus fuzz
+
+Manual:
+    qchain init --dir net --validators 4 --wallets alice,bob,carol
+    qchain node --dir net --key val0 --listen 127.0.0.1:9100
+    qchain node --dir net --key val1 --listen 127.0.0.1:9101 --peers 127.0.0.1:9100
+    ...
+    qchain send    --dir net --node 127.0.0.1:9100 --from alice --to bob --amount 1000
+    qchain balance --dir net --node 127.0.0.1:9101 --who bob
+    qchain status  --dir net --node 127.0.0.1:9102
+    qchain attack  --dir net --node 127.0.0.1:9100
+    qchain stake      --dir net --node 127.0.0.1:9100 --from dave --amount 150000
+    qchain node       --dir net --key dave --listen 127.0.0.1:9104 --peers 127.0.0.1:9100
+    qchain validators --dir net --node 127.0.0.1:9100
+    qchain unstake    --dir net --node 127.0.0.1:9100 --from dave --amount 50000
+    qchain equivocate --dir net --node 127.0.0.1:9100 --key val3   # demo: get slashed
+
+## Files
+- crypto.rs: ML-DSA keys, SHA3, bounded decoder for untrusted bytes
+- chain.rs: accounts, txs, blocks, validation, finality certificates
+- p2p.rs: PQ handshake + encrypted framed transport, wire messages
+- consensus.rs: pure Tendermint-style state machine (rules, locking, rounds); consensus/tests.rs: adversarial simulation
+- anchor.rs: Bitcoin checkpoint payload, tx parser, checkpoint file loader
+- node.rs: validator adapter (signing, persistence before voting, timers, gossip), mempool, sync, disk storage
+- client.rs: wallet/ops CLI + hostile-client attack suite
+
+## Known gaps (next steps)
+- `init --validators N` generates every genesis key on one machine (testnet only); use `init --pubkeys` so each operator keeps their own key
+- No validator-count cap; reward payout loops over a validator's delegators each block (fine for a testnet, needs a reward-index design at scale)
+- Anchors are published manually and not confirmation-checked (see above)
+- Consensus: lock violations (amnesia) are not slashable; large validator sets need vote aggregation (full list in docs/SECURITY.md)
+- Blocks are capped at 1,000 txs by consensus (honest leaders propose at most 300). Load tests so far are one 2-core machine; see docs/WHITEPAPER.md section 9
+- Signatures are still 3.3 KB each; see COMPRESSION.md (votes now stored once; next ML-DSA-44, Falcon, then STARK aggregation)
+
+
+## Browser wallet
+
+Every node started with `--http` serves a wallet at `/wallet` (the explorer links to it).
+
+- The key is made in the browser (ML-DSA-65), shown as 24 recovery words, and stored encrypted
+  (PBKDF2 + AES-GCM) in that browser. The server never sees it; it only receives signed transactions (`POST /api/tx`).
+- Send, stake/unstake, delegate/undelegate, faucet, balance, activity. Works on mobile.
+- The signing code is JavaScript (`wallet-src/`, `@noble/post-quantum`); `src/wallet.js` is its bundle
+  (`cd wallet-src && npm i && npm run build`). It signs exactly like the Rust code: `wallet-src/interop.mjs`
+  checks a JS-signed transaction against a running node.
+- Testnet only, unaudited. The recovery phrase is the only backup.

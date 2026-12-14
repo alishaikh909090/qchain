@@ -1,0 +1,1062 @@
+//! Wallet / ops client: talks to a node over the same post-quantum encrypted transport.
+
+use crate::chain::*;
+use crate::consensus::VoteKind;
+use crate::crypto::*;
+use crate::node::{load_genesis, load_seed};
+use crate::p2p::{self, Msg, Reader, Writer};
+use rand_core::{OsRng, RngCore};
+use std::collections::HashMap;
+use std::fs;
+use std::net::TcpStream;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+pub struct Conn {
+    r: Reader,
+    w: Writer,
+}
+
+impl Conn {
+    pub fn open(node: &str, key: &Keypair, chain_id: u32) -> std::io::Result<Conn> {
+        let s = TcpStream::connect(node)?;
+        let (r, w, _) = p2p::connect(s, key, chain_id)?;
+        r.set_timeout(Some(Duration::from_secs(10)));
+        Ok(Conn { r, w })
+    }
+    pub fn send(&mut self, m: Msg) {
+        self.w.send(&m).expect("send");
+    }
+    /// Send a request and wait for the first reply matching `want`.
+    pub fn ask(&mut self, m: Msg, want: fn(&Msg) -> bool) -> Msg {
+        self.send(m);
+        loop {
+            let r = self.r.recv().expect("no reply from node");
+            if want(&r) {
+                return r;
+            }
+        }
+    }
+    pub fn account(&mut self, a: Address) -> (Account, u64) {
+        match self.ask(Msg::GetAccount(a), |m| matches!(m, Msg::Account { .. })) {
+            Msg::Account { acct, height } => (acct, height),
+            _ => unreachable!(),
+        }
+    }
+    pub fn ack(&mut self, m: Msg) -> String {
+        match self.ask(m, |m| matches!(m, Msg::Ack(_))) {
+            Msg::Ack(s) => s,
+            _ => unreachable!(),
+        }
+    }
+}
+
+fn wallet(dir: &Path, name: &str) -> Keypair {
+    Keypair::from_seed(&load_seed(dir, name))
+}
+
+/// Resolve a wallet name (keys/<name>.seed) or a hex address.
+fn resolve(dir: &Path, who: &str) -> Address {
+    if dir.join("keys").join(format!("{who}.seed")).exists() {
+        return wallet(dir, who).address();
+    }
+    hex::decode(who)
+        .ok()
+        .and_then(|v| v.try_into().ok())
+        .expect("unknown wallet name / bad hex address")
+}
+
+/// Write a private key file: created with mode 0600 from the start (no window in which another
+/// local user could read it) and never overwriting an existing file.
+pub fn write_secret(path: &Path, data: &[u8]) {
+    use std::io::Write;
+    let mut o = fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(0o600);
+    }
+    let mut f = o
+        .open(path)
+        .unwrap_or_else(|e| panic!("cannot create {}: {e}", path.display()));
+    f.write_all(data).unwrap();
+    f.sync_all().unwrap();
+}
+
+/// Passphrase for writing encrypted key files (`--encrypt`), from the environment; exits if absent
+/// or too short.
+fn new_passphrase() -> String {
+    let Some(p) = crate::keystore::passphrase_from_env() else {
+        eprintln!("--encrypt needs QCHAIN_PASSPHRASE or QCHAIN_PASSPHRASE_FILE");
+        std::process::exit(2)
+    };
+    if let Err(e) = crate::keystore::check_new_passphrase(&p) {
+        eprintln!("{e}");
+        std::process::exit(2)
+    }
+    p
+}
+
+/// Key file contents: encrypted under `pass` if given, else legacy plain hex.
+fn seed_file(s: &[u8; 32], pass: Option<&str>) -> String {
+    match pass {
+        Some(p) => crate::keystore::encrypt(s, p),
+        None => hex::encode(s),
+    }
+}
+
+pub fn init(
+    dir: &Path,
+    validators: usize,
+    wallets: &[String],
+    chain_id: u32,
+    pubkeys: &[PathBuf],
+    encrypt: bool,
+) {
+    fs::create_dir_all(dir.join("keys")).unwrap();
+    let pass = encrypt.then(new_passphrase);
+    let seed = |name: &str| {
+        let mut s = [0u8; 32];
+        OsRng.fill_bytes(&mut s);
+        write_secret(
+            &dir.join("keys").join(format!("{name}.seed")),
+            seed_file(&s, pass.as_deref()).as_bytes(),
+        );
+        Keypair::from_seed(&s)
+    };
+    // genesis validators: either public keys supplied by their operators (private keys never meet), or generated here
+    let vals: Vec<(Vec<u8>, u64)> = if pubkeys.is_empty() {
+        (0..validators)
+            .map(|i| (seed(&format!("val{i}")).pk, 100_000))
+            .collect()
+    } else {
+        let mut v: Vec<(Vec<u8>, u64)> = vec![];
+        for f in pubkeys {
+            let pk = hex::decode(
+                fs::read_to_string(f)
+                    .unwrap_or_else(|_| panic!("cannot read {}", f.display()))
+                    .trim(),
+            )
+            .expect("pubkey file must be hex");
+            assert_eq!(
+                pk.len(),
+                fips204::ml_dsa_65::PK_LEN,
+                "{}: not an ML-DSA-65 public key",
+                f.display()
+            );
+            assert!(
+                !v.iter().any(|(k, _)| *k == pk),
+                "duplicate public key {}",
+                f.display()
+            );
+            println!(
+                "validator {}  from {}",
+                hex::encode(address_of(&pk)),
+                f.display()
+            );
+            v.push((pk, 100_000));
+        }
+        v
+    };
+    let validators = vals.len();
+    let mut alloc = vec![];
+    for w in wallets {
+        let k = seed(w);
+        alloc.push((k.address(), 1_000_000));
+        println!(
+            "wallet {:<8} {}  balance 1000000",
+            w,
+            hex::encode(k.address())
+        );
+    }
+    let g = Genesis {
+        chain_id,
+        validators: vals,
+        alloc,
+    };
+    fs::write(dir.join("genesis.bin"), bincode::serialize(&g).unwrap()).unwrap();
+    println!(
+        "genesis: chain_id={chain_id} validators={validators} x 100000 stake  -> {}",
+        dir.display()
+    );
+}
+
+/// Encrypt an existing plain key file in place (atomic: temp file, fsync, rename; mode 0600).
+pub fn encrypt_key(dir: &Path, name: &str) {
+    let p = dir.join("keys").join(format!("{name}.seed"));
+    let text = fs::read_to_string(&p).unwrap_or_else(|_| {
+        eprintln!("no key file {}", p.display());
+        std::process::exit(2)
+    });
+    if crate::keystore::is_encrypted(&text) {
+        println!("{} is already encrypted", p.display());
+        return;
+    }
+    let seed = crate::keystore::decode(&text, None).unwrap_or_else(|e| {
+        eprintln!("{e}");
+        std::process::exit(2)
+    });
+    let pass = new_passphrase();
+    let enc = crate::keystore::encrypt(&seed, &pass);
+    // prove it decrypts before replacing the only copy
+    assert_eq!(crate::keystore::decode(&enc, Some(&pass)).ok(), Some(seed));
+    let tmp = p.with_extension("seed.tmp");
+    let _ = fs::remove_file(&tmp);
+    write_secret(&tmp, enc.as_bytes());
+    fs::File::open(&tmp).and_then(|f| f.sync_all()).unwrap();
+    fs::rename(&tmp, &p).unwrap();
+    if let Ok(d) = fs::File::open(p.parent().unwrap()) {
+        let _ = d.sync_all();
+    }
+    println!(
+        "{} encrypted (address {}). Keep the passphrase: without it the key is lost.",
+        p.display(),
+        hex::encode(Keypair::from_seed(&seed).address())
+    );
+}
+
+/// Create a key locally. The seed file stays on this machine; only the address is shown.
+pub fn keygen(dir: &Path, name: &str, encrypt: bool) {
+    fs::create_dir_all(dir.join("keys")).unwrap();
+    let p = dir.join("keys").join(format!("{name}.seed"));
+    if p.exists() {
+        println!(
+            "keys/{name}.seed already exists, not overwriting. Address: {}",
+            hex::encode(wallet(dir, name).address())
+        );
+        return;
+    }
+    let pass = encrypt.then(new_passphrase);
+    let mut s = [0u8; 32];
+    OsRng.fill_bytes(&mut s);
+    write_secret(&p, seed_file(&s, pass.as_deref()).as_bytes());
+    let pubf = dir.join("keys").join(format!("{name}.pub"));
+    fs::write(&pubf, hex::encode(&Keypair::from_seed(&s).pk)).unwrap();
+    println!(
+        "public key (safe to share, e.g. to be a genesis validator): {}",
+        pubf.display()
+    );
+    println!(
+        "key saved to {}  (BACK THIS FILE UP; anyone with it controls your coins)",
+        p.display()
+    );
+    println!("address: {}", hex::encode(Keypair::from_seed(&s).address()));
+}
+
+/// Fetch genesis.bin over plain HTTP (no TLS dependency). Verify the printed hash with the operator.
+pub fn fetch_genesis(dir: &Path, http: &str) {
+    use std::io::{Read, Write};
+    let mut s = std::net::TcpStream::connect(http).expect("connect to http endpoint");
+    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    write!(
+        s,
+        "GET /api/genesis HTTP/1.1\r\nHost: {http}\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    let mut buf = vec![];
+    s.read_to_end(&mut buf).expect("read");
+    let split = buf
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .expect("bad http reply")
+        + 4;
+    assert!(
+        buf.starts_with(b"HTTP/1.1 200"),
+        "node refused: {}",
+        String::from_utf8_lossy(&buf[..split.min(60)])
+    );
+    let body = &buf[split..];
+    let g: crate::chain::Genesis = de(body).expect("reply is not a valid genesis");
+    fs::create_dir_all(dir).unwrap();
+    fs::write(dir.join("genesis.bin"), body).unwrap();
+    println!(
+        "genesis saved: chain_id={} validators={}  sha3={}",
+        g.chain_id,
+        g.validators.len(),
+        hex::encode(sha3(body))
+    );
+    println!("compare that hash with the one published by the network operator before trusting it");
+}
+
+pub fn status(dir: &Path, node: &str) {
+    let g = load_genesis(dir);
+    let mut c = Conn::open(node, &Keypair::generate(), g.chain_id).expect("connect");
+    if let Msg::Status {
+        height,
+        tip,
+        round,
+        mempool,
+        peers,
+        active,
+        power,
+    } = c.ask(Msg::GetStatus, |m| matches!(m, Msg::Status { .. }))
+    {
+        println!(
+            "{node}  height={height} tip={} round={round} mempool={mempool} peers={peers} validators={active} stake={power}",
+            short(&tip)
+        );
+    }
+}
+
+pub fn balance(dir: &Path, node: &str, who: &str) {
+    let g = load_genesis(dir);
+    let a = resolve(dir, who);
+    let mut c = Conn::open(node, &Keypair::generate(), g.chain_id).expect("connect");
+    let (acct, h) = c.account(a);
+    println!(
+        "{who:<8} balance={:<9} nonce={}  (node {node} @ height {h})",
+        acct.balance, acct.nonce
+    );
+}
+
+/// address -> key name for every key in <dir>/keys
+fn names(dir: &Path) -> HashMap<Address, String> {
+    let mut m = HashMap::new();
+    for e in fs::read_dir(dir.join("keys"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let f = e.file_name().to_string_lossy().to_string();
+        if let Some(n) = f.strip_suffix(".seed") {
+            m.insert(wallet(dir, n).address(), n.to_string());
+        }
+    }
+    m
+}
+
+/// Sign, submit, and wait until the tx is final (sender nonce advances).
+fn submit(dir: &Path, node: &str, from: &str, kind: TxKind, fee: u64, label: &str) -> bool {
+    let g = load_genesis(dir);
+    let k = wallet(dir, from);
+    let mut c = Conn::open(node, &Keypair::generate(), g.chain_id).expect("connect");
+    let (acct, _) = c.account(k.address());
+    let mut tx = Tx::build(&k, kind, fee, acct.nonce, g.chain_id);
+    if acct.pk.is_some() {
+        tx = tx.without_pk(); // chain already knows our key
+    }
+    let t = Instant::now();
+    let r = c.ack(Msg::Tx(tx));
+    println!("{label}: {r}");
+    if !r.starts_with("accepted") {
+        return false;
+    }
+    while t.elapsed() < Duration::from_secs(25) {
+        std::thread::sleep(Duration::from_millis(200));
+        let (a, h) = c.account(k.address());
+        if a.nonce > acct.nonce {
+            println!(
+                "  FINALIZED in block #{h} after {} ms (irreversible)",
+                t.elapsed().as_millis()
+            );
+            return true;
+        }
+    }
+    println!("  NOT finalized after 25 s (no quorum?) - tx stays pending");
+    false
+}
+
+pub fn send(dir: &Path, node: &str, from: &str, to: &str, amount: u64, fee: u64) {
+    let to_a = resolve(dir, to);
+    submit(
+        dir,
+        node,
+        from,
+        TxKind::Transfer { to: to_a, amount },
+        fee,
+        &format!("send {amount} {from} -> {to}"),
+    );
+}
+
+pub fn stake(dir: &Path, node: &str, from: &str, amount: u64) {
+    submit(
+        dir,
+        node,
+        from,
+        TxKind::Stake { amount },
+        1,
+        &format!("stake {amount} by {from}"),
+    );
+}
+
+pub fn unstake(dir: &Path, node: &str, from: &str, amount: u64) {
+    if submit(
+        dir,
+        node,
+        from,
+        TxKind::Unstake { amount },
+        1,
+        &format!("unstake {amount} by {from}"),
+    ) {
+        println!(
+            "  coins locked (still slashable) for {UNBOND_BLOCKS} blocks, then returned automatically"
+        );
+    }
+}
+
+pub fn delegate(dir: &Path, node: &str, from: &str, validator: &str, amount: u64) {
+    let v = resolve(dir, validator);
+    submit(
+        dir,
+        node,
+        from,
+        TxKind::Delegate {
+            validator: v,
+            amount,
+        },
+        1,
+        &format!("delegate {amount} {from} -> validator {validator}"),
+    );
+}
+
+pub fn undelegate(dir: &Path, node: &str, from: &str, validator: &str, amount: u64) {
+    let v = resolve(dir, validator);
+    if submit(
+        dir,
+        node,
+        from,
+        TxKind::Undelegate {
+            validator: v,
+            amount,
+        },
+        1,
+        &format!("undelegate {amount} {from} from {validator}"),
+    ) {
+        println!(
+            "  coins locked (still slashable) for {UNBOND_BLOCKS} blocks, then returned automatically"
+        );
+    }
+}
+
+pub fn commission(dir: &Path, node: &str, from: &str, bps: u64) {
+    submit(
+        dir,
+        node,
+        from,
+        TxKind::SetCommission { bps },
+        1,
+        &format!(
+            "{from} sets commission to {}% (an increase applies after {COMMISSION_DELAY} blocks; a decrease at once)",
+            bps as f64 / 100.0
+        ),
+    );
+}
+
+pub fn validators(dir: &Path, node: &str) {
+    let g = load_genesis(dir);
+    let nm = names(dir);
+    let mut c = Conn::open(node, &Keypair::generate(), g.chain_id).expect("connect");
+    if let Msg::Validators {
+        height,
+        list,
+        unbonding,
+        delegations,
+        minted,
+        burned,
+        ..
+    } = c.ask(Msg::GetValidators, |m| matches!(m, Msg::Validators { .. }))
+    {
+        let total: u64 = list
+            .iter()
+            .filter(|(_, v)| v.active())
+            .map(|(_, v)| v.stake)
+            .sum();
+        println!("validators @ height {height}  (quorum = >2/3 of {total} active stake)");
+        for (a, v) in &list {
+            let pct = if v.active() && total > 0 {
+                format!("{:.1}%", v.stake as f64 * 100.0 / total as f64)
+            } else {
+                "-".into()
+            };
+            let n = nm.get(a).cloned().unwrap_or_else(|| short(a));
+            let own = v.stake - v.delegated;
+            let rising = v
+                .pending_commission
+                .map(|(b, at)| format!(" -> {}% from #{at}", b as f64 / 100.0))
+                .unwrap_or_default();
+            let del = if v.delegated > 0 || !rising.is_empty() {
+                format!(
+                    "own={own} delegated={} comm={}%{rising}",
+                    v.delegated,
+                    v.commission_bps as f64 / 100.0
+                )
+            } else {
+                String::new()
+            };
+            println!(
+                "  {n:<6} stake={:<7} power={:<6} missed={:<2} {:<22} {del}",
+                v.stake,
+                pct,
+                v.missed,
+                v.status()
+            );
+        }
+        for (val, del, amt) in &delegations {
+            println!(
+                "  delegation: {} -> {} : {amt}",
+                nm.get(del).cloned().unwrap_or_else(|| short(del)),
+                nm.get(val).cloned().unwrap_or_else(|| short(val))
+            );
+        }
+        for u in &unbonding {
+            println!(
+                "  unbonding: {} {} -> released at #{}",
+                nm.get(&u.owner).cloned().unwrap_or_else(|| short(&u.owner)),
+                u.amount,
+                u.release
+            );
+        }
+        println!("  minted (block rewards)={minted}  burned (slashing)={burned}");
+    }
+}
+
+/// Make validator `key` sign two different blocks at the same height (the cardinal BFT sin).
+pub fn equivocate(dir: &Path, node: &str, key: &str) {
+    let g = load_genesis(dir);
+    let k = wallet(dir, key);
+    // connect under a throwaway identity: the validator's own node already holds one under its key
+    let mut c = Conn::open(node, &Keypair::generate(), g.chain_id).expect("connect");
+    let tip = match c.ask(Msg::GetStatus, |m| matches!(m, Msg::Status { .. })) {
+        Msg::Status { height, .. } => height,
+        _ => unreachable!(),
+    };
+    // two different prevotes for the same height and round: a provable double-sign
+    let (ha, hb) = ([0xAAu8; 32], [0xBBu8; 32]);
+    println!(
+        "{key} prevotes block {} AND block {} at height {} round 0",
+        short(&ha),
+        short(&hb),
+        tip + 1
+    );
+    let va = SignedVote::sign(&k, g.chain_id, VoteKind::Prevote, tip + 1, 0, Some(ha));
+    let vb = SignedVote::sign(&k, g.chain_id, VoteKind::Prevote, tip + 1, 0, Some(hb));
+    c.send(Msg::Vote(va));
+    println!("  node says: {}", c.ack(Msg::Vote(vb)));
+}
+
+/// Make a validator key act as an equivocating LEADER: find a round of the next height in which
+/// this key is the proposer, and send the node two different signed proposals for that round.
+/// The blocks need not be valid: the node checks the leader signature and detects the conflict
+/// before executing anything, and the two signatures alone are slashable evidence.
+pub fn equivocate_proposal(dir: &Path, node: &str, key: &str) {
+    let g = load_genesis(dir);
+    let k = wallet(dir, key);
+    let mut c = Conn::open(node, &Keypair::generate(), g.chain_id).expect("connect");
+    let (height, tip, active) =
+        match c.ask(Msg::GetValidators, |m| matches!(m, Msg::Validators { .. })) {
+            Msg::Validators {
+                height, tip, list, ..
+            } => (
+                height,
+                tip,
+                list.into_iter()
+                    .filter(|(_, v)| v.active())
+                    .map(|(a, v)| (a, v.stake))
+                    .collect::<Vec<_>>(),
+            ),
+            _ => unreachable!(),
+        };
+    let h = height + 1;
+    let Some(round) = (1..200u32).find(|r| pick_proposer(&active, &tip, h, *r) == k.address())
+    else {
+        println!("{key} is not a leader of any of the next 200 rounds at height {h}");
+        return;
+    };
+    println!("{key} is the leader of height {h} round {round}: signing two different proposals");
+    for t in [1u64, 2] {
+        let header = Header {
+            chain_id: g.chain_id,
+            height: h,
+            round,
+            prev: tip,
+            tx_root: tx_root(&[]),
+            last_commit_root: votes_root(&[]),
+            state_root: [0; 32],
+            proposer: k.address(),
+            time: t,
+        };
+        let block = Block {
+            header,
+            txs: vec![],
+            last_commit: vec![],
+            votes: vec![],
+        };
+        let hash = block.header.hash();
+        let sig = k.sign(
+            &proposal_bytes(g.chain_id, h, round, None, hash),
+            CTX_PROPOSAL,
+        );
+        println!("  proposal {} (round {round})", short(&hash));
+        c.send(Msg::Proposal {
+            block,
+            round,
+            pol_round: None,
+            sig,
+        });
+    }
+    std::thread::sleep(Duration::from_millis(500));
+}
+
+/// Hostile client: tries to cheat a live node over the network.
+pub fn attack(dir: &Path, node: &str) {
+    let g = load_genesis(dir);
+    let eve = Keypair::generate();
+    let alice = wallet(dir, "alice");
+    let mut c = Conn::open(node, &eve, g.chain_id).expect("connect");
+    let (a0, _) = c.account(alice.address());
+    println!(
+        "attacker 'eve' {} connected to {node}",
+        short(&eve.address())
+    );
+
+    // 1. steal: tx claiming to be from alice, signed by eve
+    let mut t = Tx::new(&eve, eve.address(), 500_000, 1, a0.nonce, g.chain_id);
+    t.body.from = alice.address();
+    t.pk = Some(alice.pk.clone());
+    println!(
+        "  1. spend alice's coins with eve's signature   -> {}",
+        c.ack(Msg::Tx(t))
+    );
+
+    // 2. replay an old, real tx from the chain
+    let old = match c.ask(Msg::GetBlocks { from: 1 }, |m| matches!(m, Msg::Blocks(_))) {
+        Msg::Blocks(v) => v.into_iter().flat_map(|b| b.txs).next(),
+        _ => None,
+    };
+    if let Some(tx) = old {
+        println!(
+            "  2. replay an already-finalized tx             -> {}",
+            c.ack(Msg::Tx(tx))
+        );
+    }
+
+    // 3. forge a finalized block: fake votes from all validators, signed by eve
+    let tip = match c.ask(Msg::GetStatus, |m| matches!(m, Msg::Status { .. })) {
+        Msg::Status { height, .. } => height,
+        _ => 0,
+    };
+    let last = match c.ask(Msg::GetBlocks { from: tip }, |m| {
+        matches!(m, Msg::Blocks(_))
+    }) {
+        Msg::Blocks(v) => v.into_iter().last(),
+        _ => None,
+    };
+    let _last_header = last.as_ref().map(|b| b.header.clone()).expect("tip");
+    if let Some(last) = last {
+        let mut forged = last.clone();
+        forged.header.height = tip + 1;
+        forged.header.prev = last.header.hash();
+        forged.txs.clear();
+        forged.header.tx_root = tx_root(&[]);
+        let vals = match c.ask(Msg::GetValidators, |m| matches!(m, Msg::Validators { .. })) {
+            Msg::Validators { list, .. } => list,
+            _ => vec![],
+        };
+        forged.votes = vals
+            .iter()
+            .filter(|(_, v)| v.active())
+            .map(|(a, _)| Vote {
+                validator: *a,
+                round: 0,
+                sig: eve.sign(
+                    &vote_bytes(
+                        g.chain_id,
+                        VoteKind::Precommit,
+                        forged.header.height,
+                        0,
+                        Some(forged.header.hash()),
+                    ),
+                    CTX_VOTE,
+                ),
+            })
+            .collect();
+        println!(
+            "  3. inject block with forged validator votes   -> {}",
+            c.ack(Msg::Commit(forged))
+        );
+    }
+
+    // 4. forge a single vote
+    let v = SignedVote {
+        kind: VoteKind::Prevote,
+        height: tip + 1,
+        round: 0,
+        hash: Some([7; 32]),
+        validator: wallet(dir, "val0").address(),
+        sig: eve.sign(
+            &vote_bytes(g.chain_id, VoteKind::Prevote, tip + 1, 0, Some([7; 32])),
+            CTX_VOTE,
+        ),
+    };
+    println!(
+        "  4. forged vote impersonating val0             -> {}",
+        c.ack(Msg::Vote(v))
+    );
+
+    // 5. wrong network
+    let r = if Conn::open(node, &eve, g.chain_id + 1).is_err() {
+        "refused: node closed the handshake"
+    } else {
+        "CONNECTED?!"
+    };
+    println!("  5. handshake with wrong chain id              -> {r}");
+
+    let (a1, _) = c.account(alice.address());
+    println!(
+        "  alice balance before={} after={}  ->  {}",
+        a0.balance,
+        a1.balance,
+        if a0.balance == a1.balance {
+            "UNTOUCHED"
+        } else {
+            "CHANGED!"
+        }
+    );
+}
+
+/// Spam a node with requests as fast as possible; a protected node cuts us off.
+pub fn flood(dir: &Path, node: &str) {
+    let g = load_genesis(dir);
+    let eve = Keypair::generate();
+    let mut c = Conn::open(node, &eve, g.chain_id).expect("connect");
+    let t = Instant::now();
+    let mut sent = 0u32;
+    for _ in 0..5000 {
+        if c.w.send(&Msg::GetStatus).is_err() {
+            break;
+        }
+        sent += 1;
+    }
+    c.r.set_timeout(Some(Duration::from_secs(2)));
+    let mut answered = 0u32;
+    while let Ok(m) = c.r.recv() {
+        if matches!(m, Msg::Status { .. }) {
+            answered += 1;
+        }
+    }
+    println!(
+        "flood: sent {sent} requests in {:?}; node answered {answered} then {}",
+        t.elapsed(),
+        if answered < sent {
+            "CUT US OFF (rate limit)"
+        } else {
+            "kept serving (no protection!)"
+        }
+    );
+    let r = Conn::open(node, &eve, g.chain_id);
+    println!(
+        "flood: reconnect attempt by the same identity -> {}",
+        match r {
+            Ok(mut c2) => {
+                if c2.w.send(&Msg::GetStatus).is_err() {
+                    "refused".into()
+                } else {
+                    c2.r.set_timeout(Some(Duration::from_secs(2)));
+                    if c2.r.recv().is_ok() {
+                        "ACCEPTED (not banned)".to_string()
+                    } else {
+                        "banned (closed immediately)".into()
+                    }
+                }
+            }
+            Err(_) => "refused".into(),
+        }
+    );
+}
+
+/// Fetch the block at `h` from a node.
+fn block_at(c: &mut Conn, h: u64) -> Option<Block> {
+    // a node does not answer GetBlocks beyond its tip, so ask for its height first
+    let tip = match c.ask(Msg::GetStatus, |m| matches!(m, Msg::Status { .. })) {
+        Msg::Status { height, .. } => height,
+        _ => 0,
+    };
+    if h > tip {
+        return None;
+    }
+    match c.ask(Msg::GetBlocks { from: h }, |m| matches!(m, Msg::Blocks(_))) {
+        Msg::Blocks(v) => v.into_iter().find(|b| b.header.height == h),
+        _ => None,
+    }
+}
+
+pub fn checkpoint(dir: &Path, node: &str) {
+    use crate::anchor::*;
+    let g = load_genesis(dir);
+    let mut c = Conn::open(node, &Keypair::generate(), g.chain_id).expect("connect");
+    let tip = match c.ask(Msg::GetStatus, |m| matches!(m, Msg::Status { .. })) {
+        Msg::Status { height, .. } => height,
+        _ => 0,
+    };
+    let h = tip / ANCHOR_INTERVAL * ANCHOR_INTERVAL;
+    if h == 0 {
+        return println!(
+            "chain height {tip}: no checkpoint yet (first one at height {ANCHOR_INTERVAL})"
+        );
+    }
+    let b = block_at(&mut c, h).expect("block");
+    let hash = b.header.hash();
+    let p = payload(g.chain_id, h, &hash);
+    println!(
+        "checkpoint  height={h}  block={}  (chain tip {tip})",
+        hex::encode(hash)
+    );
+    println!("OP_RETURN payload ({} bytes): {}", p.len(), hex::encode(&p));
+    println!("\nWrite it to Bitcoin with any wallet that supports OP_RETURN, e.g. Bitcoin Core:");
+    println!(
+        "  RAW=$(bitcoin-cli createrawtransaction '[]' '{{\"data\":\"{}\"}}')",
+        hex::encode(&p)
+    );
+    println!(
+        "  bitcoin-cli sendrawtransaction $(bitcoin-cli signrawtransactionwithwallet $(bitcoin-cli fundrawtransaction $RAW | jq -r .hex) | jq -r .hex)"
+    );
+    println!("\nOnce it has ~6 confirmations, publish the Bitcoin txid and add this line to every");
+    println!("node's <dir>/checkpoints.txt so it refuses any conflicting history:");
+    println!("  {h} {}", hex::encode(hash));
+}
+
+/// Exit code: 0 = every anchor in the transaction matches this node's chain; 1 = mismatch, wrong
+/// chain, no anchor or unparsable transaction; 3 = the node has not reached an anchored height yet.
+pub fn verify_anchor(dir: &Path, node: &str, txhex: &str) {
+    use crate::anchor::*;
+    let g = load_genesis(dir);
+    let raw = hex::decode(txhex.trim()).expect("txhex is not hex");
+    let fail = |m: String| -> ! {
+        println!("{m}");
+        std::process::exit(1)
+    };
+    let anchors = match anchors_in_tx(&raw, g.chain_id) {
+        Ok(a) => a,
+        Err(AnchorError::NoAnchor) => {
+            fail("no qchain anchor (QCH2) for this chain found in that transaction".into())
+        }
+        Err(AnchorError::WrongChain { expected, got }) => fail(format!(
+            "REFUSED: that anchor is for chain id {got}, this chain is {expected} (replay from another network?)"
+        )),
+        Err(AnchorError::Malformed(why)) => fail(format!(
+            "could not parse that as a Bitcoin transaction: {why}"
+        )),
+    };
+    let mut c = Conn::open(node, &Keypair::generate(), g.chain_id).expect("connect");
+    let (mut mismatch, mut unknown) = (false, false);
+    for Anchor {
+        height: h, hash, ..
+    } in anchors
+    {
+        match block_at(&mut c, h) {
+            Some(b) if b.header.hash() == hash => println!(
+                "MATCH     anchor says block {h} = {}; this node's block {h} is identical",
+                hex::encode(hash)
+            ),
+            Some(b) => {
+                mismatch = true;
+                println!(
+                    "MISMATCH  anchor says block {h} = {}\n          this node has        {}  -> node is on a different history!",
+                    hex::encode(hash),
+                    hex::encode(b.header.hash())
+                )
+            }
+            None => {
+                unknown = true;
+                println!("UNKNOWN   anchor is for height {h}, node has not reached it")
+            }
+        }
+    }
+    println!(
+        "(this checks the transaction's CONTENT only; confirm it is buried in Bitcoin yourself)"
+    );
+    if mismatch {
+        std::process::exit(1)
+    }
+    if unknown {
+        std::process::exit(3)
+    }
+}
+
+/// Read many accounts' nonces over several paced connections (each stays under the node's
+/// per-client rate limit of 50 requests/s).
+fn fetch_nonces(node: &str, chain_id: u32, addrs: &[Address], conns: usize) -> Vec<u64> {
+    let chunk = addrs.len().div_ceil(conns.max(1)).max(1);
+    let handles: Vec<_> = addrs
+        .chunks(chunk)
+        .map(|part| {
+            let part = part.to_vec();
+            let node = node.to_string();
+            std::thread::spawn(move || {
+                let mut c = Conn::open(&node, &Keypair::generate(), chain_id).expect("connect");
+                part.iter()
+                    .map(|a| {
+                        std::thread::sleep(Duration::from_millis(25));
+                        c.account(*a).0.nonce
+                    })
+                    .collect::<Vec<u64>>()
+            })
+        })
+        .collect();
+    handles
+        .into_iter()
+        .flat_map(|h| h.join().expect("thread"))
+        .collect()
+}
+
+/// Throughput benchmark. All transactions are signed up front (so signing cost is not in the
+/// measurement), then submitted over `conns` connections, paced under the node's per-client rate
+/// limit; on "mempool full" a connection backs off and retries, so more transactions than the
+/// mempool holds can be streamed. Finality is measured by re-reading the senders' nonces. Nothing
+/// is faked: every transaction goes through the normal mempool, block validation and BFT finality.
+pub fn bench(
+    dir: &Path,
+    node: &str,
+    prefix: &str,
+    senders: usize,
+    per_sender: usize,
+    conns: usize,
+) {
+    let per_sender = per_sender.clamp(1, 64);
+    let g = load_genesis(dir);
+    let t0 = Instant::now();
+    let keys: Vec<Keypair> = (1..=senders)
+        .map(|i| wallet(dir, &format!("{prefix}{i}")))
+        .collect();
+    let addrs: Vec<Address> = keys.iter().map(|k| k.address()).collect();
+    let start_nonce = fetch_nonces(node, g.chain_id, &addrs, conns);
+    // sign on every core; a sender's whole nonce chain goes to ONE connection so order is kept.
+    // Every tx carries the public key (a later one is accepted without it only after the chain has
+    // stored the key, which may not have happened yet when it is submitted).
+    let workers = std::thread::available_parallelism().map_or(2, |n| n.get());
+    let signed: Vec<(usize, Vec<Tx>)> = std::thread::scope(|sc| {
+        let hs: Vec<_> = (0..workers)
+            .map(|w| {
+                let (keys, addrs, start_nonce) = (&keys, &addrs, &start_nonce);
+                sc.spawn(move || {
+                    (w..senders)
+                        .step_by(workers)
+                        .map(|i| {
+                            let to = addrs[(i + 1) % senders];
+                            let v: Vec<Tx> = (0..per_sender)
+                                .map(|j| {
+                                    Tx::build(
+                                        &keys[i],
+                                        TxKind::Transfer {
+                                            to,
+                                            amount: 1 + j as u64,
+                                        },
+                                        1,
+                                        start_nonce[i] + j as u64,
+                                        g.chain_id,
+                                    )
+                                })
+                                .collect();
+                            (i, v)
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        hs.into_iter()
+            .flat_map(|h| h.join().expect("signer"))
+            .collect()
+    });
+    let mut txs: Vec<Vec<Tx>> = vec![Vec::new(); conns];
+    let mut n = 0usize;
+    let mut signed = signed;
+    signed.sort_by_key(|(i, _)| *i);
+    for (i, v) in signed {
+        n += v.len();
+        txs[i % conns].extend(v);
+    }
+    println!("signed {n} transactions in {:?}", t0.elapsed());
+    let t = Instant::now();
+    let chain_id = g.chain_id;
+    let node_s = node.to_string();
+    let handles: Vec<_> = txs
+        .into_iter()
+        .map(|list| {
+            let node = node_s.clone();
+            std::thread::spawn(move || {
+                let mut c = Conn::open(&node, &Keypair::generate(), chain_id).expect("connect");
+                let (mut ok, mut full_waits) = (0usize, 0usize);
+                let mut bad: Vec<String> = Vec::new();
+                for tx in list {
+                    loop {
+                        // ~40/s per connection: stay under RATE_CLIENT (50/s) so we are not banned
+                        std::thread::sleep(Duration::from_millis(25));
+                        let r = c.ack(Msg::Tx(tx.clone()));
+                        if r.contains("mempool full") {
+                            full_waits += 1;
+                            std::thread::sleep(Duration::from_millis(1000));
+                            continue;
+                        }
+                        if r.starts_with("accepted") {
+                            ok += 1;
+                        } else if bad.len() < 3 {
+                            bad.push(r);
+                        }
+                        break;
+                    }
+                }
+                (ok, bad, full_waits)
+            })
+        })
+        .collect();
+    let (mut accepted, mut waits) = (0, 0);
+    for h in handles {
+        let (ok, bad, w) = h.join().expect("thread");
+        accepted += ok;
+        waits += w;
+        for b in bad {
+            println!("  rejected sample: {b}");
+        }
+    }
+    let t_sub = t.elapsed();
+    println!(
+        "accepted {accepted}/{n} in {:?} ({:.1} tx/s submit; {waits} backoffs on full mempool)",
+        t_sub,
+        accepted as f64 / t_sub.as_secs_f64()
+    );
+    // finality: wait (with one cheap status request per 2 s, so the client does not compete with
+    // the node for CPU) until the mempool is empty, then confirm by re-reading every sender's nonce
+    let mut done = 0usize;
+    let mut sc = Conn::open(node, &Keypair::generate(), chain_id).expect("connect");
+    let mut last_report = Instant::now();
+    while t.elapsed() < Duration::from_secs(3600) {
+        loop {
+            std::thread::sleep(Duration::from_secs(2));
+            match sc.ask(Msg::GetStatus, |m| matches!(m, Msg::Status { .. })) {
+                Msg::Status {
+                    mempool, height, ..
+                } => {
+                    if last_report.elapsed() >= Duration::from_secs(30) {
+                        println!(
+                            "  t={:>4}s height {height} mempool {mempool}",
+                            t.elapsed().as_secs()
+                        );
+                        last_report = Instant::now();
+                    }
+                    if mempool == 0 {
+                        break;
+                    }
+                }
+                _ => unreachable!(),
+            }
+        }
+        let now = fetch_nonces(node, chain_id, &addrs, conns);
+        done = now
+            .iter()
+            .zip(&start_nonce)
+            .map(|(a, b)| (a - b) as usize)
+            .sum();
+        if done >= accepted {
+            break;
+        }
+    }
+    let tot = t.elapsed();
+    let mut c = Conn::open(node, &Keypair::generate(), chain_id).expect("connect");
+    let (_, h) = c.account(addrs[0]);
+    println!(
+        "FINALIZED {done}/{accepted} in {:?} -> {:.1} tx/s end-to-end (chain height now {h})",
+        tot,
+        done as f64 / tot.as_secs_f64()
+    );
+}

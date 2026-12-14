@@ -1,0 +1,49 @@
+# qchain node as a hardened systemd service. Installed by deploy/setup-node.sh.
+# Settings live in /etc/qchain/node.env (QCHAIN_NODE_ARGS); the key passphrase in
+# /etc/qchain/passphrase (root-only), handed to the service as a credential.
+[Unit]
+Description=qchain node
+Documentation=file:///usr/local/share/doc/qchain/DEPLOY.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=qchain
+Group=qchain
+EnvironmentFile=/etc/qchain/node.env
+LoadCredential=passphrase:/etc/qchain/passphrase
+Environment=QCHAIN_PASSPHRASE_FILE=%d/passphrase
+ExecStart=/usr/local/bin/qchain node --dir /var/lib/qchain $QCHAIN_NODE_ARGS
+# Exit code 2 = configuration error (bad passphrase, missing key, bad checkpoint file): do not loop.
+Restart=on-failure
+RestartSec=5
+RestartPreventExitStatus=2
+# One unit = one process: never run a second copy of a validator key anywhere (it would double-sign).
+StateDirectory=qchain
+StateDirectoryMode=0700
+UMask=0077
+LimitNOFILE=65536
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target

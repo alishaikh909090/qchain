@@ -1,0 +1,101 @@
+# Running a public qchain testnet
+
+You need: 1-3 small Linux VPS (1 vCPU / 1 GB is plenty, about $5/month each), a domain is optional.
+
+## 1. Founder: first seed server (also faucet + explorer)
+
+    # on the server
+    curl https://sh.rustup.rs -sSf | sh && source ~/.cargo/env
+    tar xzf qchain-v13.2.tar.gz && cd qchain && cargo build --release   # use the archive you were given
+    sudo cp target/release/qchain /usr/local/bin/
+
+    # create the network ONCE (on your own machine is safer; keep keys/ private)
+    qchain init --dir /var/lib/qchain --validators 4 --wallets faucet
+    # keys/val0..val3.seed are the genesis validators. Give val1..val3 to trusted
+    # operators (each runs their own server), keep val0 + faucet on the seed.
+
+    # publish the genesis hash so joiners can verify what they download
+    python3 -c "import hashlib;print(hashlib.sha3_256(open('/var/lib/qchain/genesis.bin','rb').read()).hexdigest())"
+
+Then install the node as a hardened service with the setup script (asks for a key passphrase,
+stores it root-only, encrypts the key, checks the genesis hash, installs and starts
+`qchain-node.service`):
+
+    sudo deploy/setup-node.sh --name val0 --external YOUR.PUBLIC.IP:9100 \
+        --genesis /var/lib/qchain/genesis.bin --http 127.0.0.1:8080 --faucet faucet
+    # the faucet key must use the same passphrase (the service reads one):
+    sudo env QCHAIN_PASSPHRASE_FILE=/etc/qchain/passphrase qchain encrypt-key --dir /var/lib/qchain --name faucet
+    # open port 9100/tcp (p2p) in the firewall
+    journalctl -u qchain-node -f
+
+The unit (`deploy/qchain-node.service`) runs as an unprivileged `qchain` user with a read-only system,
+no new privileges and no capabilities (`systemd-analyze security` rates it 3.0, "OK"). Settings are in
+`/etc/qchain/node.env`. A rehearsal of the whole flow on one machine: `deploy/test-setup.sh`.
+
+Put Caddy or nginx in front of 127.0.0.1:8080 for HTTPS (`explorer.yourdomain.com`).
+
+### Safer genesis: nobody but you holds your validator key
+
+Instead of `--validators 4` (one machine generates every key), each operator runs on their OWN machine:
+
+    qchain keygen --dir ~/qchain --name val        # writes keys/val.seed (secret) and keys/val.pub (shareable)
+
+and sends only `val.pub` to the founder, who builds the network from the public keys:
+
+    qchain init --dir /var/lib/qchain --pubkeys a.pub,b.pub,c.pub --wallets faucet
+
+Then everyone gets `genesis.bin` + its hash and runs `qchain node --key val ...` with their own seed.
+Demo of the whole flow on one machine: `./testnet-genesis.sh`.
+
+## 2. Other genesis validators
+
+Same build, own server. Put their own key at `/var/lib/qchain/keys/val1.seed` (or let the script create
+one before genesis: `qchain keygen --encrypt`, send only the `.pub`), then:
+
+    sudo deploy/setup-node.sh --name val1 --external THEIR.IP:9100 --seeds YOUR.PUBLIC.IP:9100 \
+        --genesis-http YOUR.PUBLIC.IP:8080 --genesis-sha3 <published hash>
+
+## 3. Anyone joining (no permission needed)
+
+    qchain keygen --dir ~/qchain --name me             # key stays on YOUR machine
+    qchain fetch-genesis --dir ~/qchain --http YOUR.PUBLIC.IP:8080
+    #   check the printed sha3 matches the one the founders published
+    # paste your address into the explorer faucet, or:
+    curl -X POST YOUR.PUBLIC.IP:8080/api/faucet -d '{"address":"<your address>"}'
+    qchain node --dir ~/qchain --key me --listen 0.0.0.0:9100 \
+        --external YOUR.IP:9100 --seeds YOUR.PUBLIC.IP:9100
+    # once synced (explorer height matches), become a validator:
+    qchain stake --dir ~/qchain --node 127.0.0.1:9100 --from me --amount 15000
+
+Your node finds the rest of the network from the seed by itself.
+
+## Operating a validator safely (consensus)
+
+- **One key, one process.** Two nodes running the same validator key will double-sign and the key's whole
+  stake is slashed. Do not run a "hot standby" with the same key.
+- **Never restore a validator from an old backup of its data directory.** `node-<key>/consensus.bin` records
+  what the validator has already voted for; an older copy makes it forget and vote again. To move a validator
+  to a new machine: stop the old node, copy the *whole* directory, start the new node, never both.
+- Keep key files encrypted (`keygen --encrypt`, `init --encrypt`, `encrypt-key`; Argon2id + ChaCha20-Poly1305,
+  passphrase from `QCHAIN_PASSPHRASE_FILE`). Without the passphrase the key is lost: write it down offline.
+- Back up `keys/<name>.seed` (offline, encrypted). Do not back up/restore `consensus.bin` independently of the key.
+- v13 changed the wire format and handshake: all nodes of a network must run the same version.
+- Check health with `qchain status`; with >1/3 of stake offline the chain halts by design and resumes when the
+  validators return.
+
+## Bitcoin anchoring (operator procedure)
+
+    qchain checkpoint --dir <dir> --node 127.0.0.1:9100     # prints payload + bitcoin-cli commands
+    # publish with your own funded Bitcoin wallet (not automated, by design), wait ~6 confirmations
+    qchain verify-anchor --dir <dir> --node 127.0.0.1:9100 --txhex <raw tx from YOUR bitcoin node>
+    echo "<height> <hash>" >> <dir>/checkpoints.txt           # then restart nodes; bad lines abort start-up
+
+`verify-anchor` checks the transaction content only. Getting the raw transaction from a Bitcoin node you trust
+and checking its confirmations is your responsibility.
+
+## Before calling this "public"
+
+- The faucet key is a normal funded wallet: keep its balance small.
+- HTTP (not HTTPS) is used by `fetch-genesis`; always compare the genesis hash out-of-band.
+- Back up `keys/*.seed`. Lost key = lost coins. Leaked key = stolen coins.
+- Not yet audited. Test coins only.
