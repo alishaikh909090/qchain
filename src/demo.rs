@@ -315,7 +315,7 @@ pub fn selftest() {
     let bytes: usize = c
         .blocks
         .iter()
-        .map(|b| bincode::serialize(b).unwrap().len())
+        .map(|b| crate::codec::to_vec(b).unwrap().len())
         .sum();
     dedupe_test(&g, &vals);
     println!(
@@ -760,7 +760,7 @@ fn delegation_test() {
 }
 
 fn ser<T: serde::Serialize>(t: &T) -> usize {
-    bincode::serialize(t).unwrap().len()
+    crate::codec::to_vec(t).unwrap().len()
 }
 
 /// Where do the bytes go? Builds blocks of 10 transfers (4 validators) and breaks the last one down.
@@ -919,12 +919,12 @@ fn dedupe_test(g: &Genesis, vals: &[Keypair]) {
     let stored: usize = c
         .blocks
         .iter()
-        .map(|b| bincode::serialize(b).unwrap().len())
+        .map(|b| crate::codec::to_vec(b).unwrap().len())
         .sum();
     let full: usize = c
         .full_blocks()
         .iter()
-        .map(|b| bincode::serialize(b).unwrap().len())
+        .map(|b| crate::codec::to_vec(b).unwrap().len())
         .sum();
     println!(
         "  6 empty blocks: {} B stored vs {} B with duplicated votes ({:.0}% smaller)",
@@ -990,6 +990,95 @@ mod tests {
             alloc: vec![(Keypair::generate().address(), 1_000)],
         };
         (Chain::from_genesis(&g), vals)
+    }
+
+    /// More eligible validators than MAX_ACTIVE_VALIDATORS: only the ones with the most stake are
+    /// active (ties: lower address). An inactive validator's precommit does not count toward
+    /// finality (it makes the certificate invalid), and it is not punished for not signing.
+    #[test]
+    fn active_set_is_capped_by_stake() {
+        let n = MAX_ACTIVE_VALIDATORS + 3;
+        // stakes: the last three are the smallest; two of the top ones tie
+        let stakes: Vec<u64> = (0..n)
+            .map(|i| {
+                if i >= MAX_ACTIVE_VALIDATORS {
+                    20_000 + i as u64
+                } else {
+                    200_000 - (i as u64 % 50)
+                }
+            })
+            .collect();
+        let (mut c, vals) = chain_with(&stakes);
+        let act = c.state.active_set();
+        assert_eq!(act.len(), MAX_ACTIVE_VALIDATORS);
+        let low: Vec<Address> = vals[MAX_ACTIVE_VALIDATORS..]
+            .iter()
+            .map(|k| k.address())
+            .collect();
+        for a in &low {
+            assert!(!c.state.is_active(a), "a lowest-stake validator is active");
+        }
+        assert!(
+            act.windows(2).all(|w| w[0].0 < w[1].0),
+            "active set must be in address order"
+        );
+        // total power counts only the active set
+        let top: u64 = stakes[..MAX_ACTIVE_VALIDATORS].iter().sum();
+        assert_eq!(c.state.total_power(), top);
+        // a certificate signed by every active validator commits; adding an inactive one's vote is refused
+        let idx: Vec<usize> = (0..MAX_ACTIVE_VALIDATORS).collect();
+        let (b, _) = next(&c, &vals, &[], &idx);
+        let mut with_inactive = b.clone();
+        with_inactive
+            .votes
+            .push(precommit(&vals[n - 1], 1, 0, b.header.hash()));
+        assert!(matches!(c.validate(&with_inactive), Err(Reject::BadVote)));
+        c.commit(b).unwrap();
+        // inactive validators never sign, but are never jailed for it
+        for _ in 0..(JAIL_AFTER_MISSED + 2) {
+            let (b, _) = next(&c, &vals, &[], &idx);
+            c.commit(b).unwrap();
+        }
+        for a in &low {
+            assert!(
+                !c.state.validators[a].jailed,
+                "inactive validator jailed for downtime"
+            );
+        }
+    }
+
+    #[test]
+    fn active_cap_ties_go_to_the_lower_address() {
+        let vi = |stake| ValInfo {
+            pk: vec![],
+            stake,
+            delegated: 0,
+            commission_bps: 0,
+            pending_commission: None,
+            missed: 0,
+            jailed: false,
+            jail_release: 0,
+            tombstoned: false,
+        };
+        // MAX_ACTIVE_VALIDATORS - 1 big ones, then two equal ones competing for the last seat
+        let mut m = std::collections::BTreeMap::new();
+        for i in 0..MAX_ACTIVE_VALIDATORS - 1 {
+            let mut a = [0u8; 32];
+            a[0] = 10;
+            a[1] = i as u8;
+            m.insert(a, vi(500_000));
+        }
+        m.insert([200; 32], vi(20_000));
+        m.insert([100; 32], vi(20_000));
+        m.insert([50; 32], vi(5_000)); // below MIN_STAKE: never eligible
+        let act = select_active(m.iter());
+        assert_eq!(act.len(), MAX_ACTIVE_VALIDATORS);
+        assert!(
+            act.iter().any(|(a, _)| *a == [100; 32]),
+            "lower address wins the tie"
+        );
+        assert!(!act.iter().any(|(a, _)| *a == [200; 32]));
+        assert!(!act.iter().any(|(a, _)| *a == [50; 32]));
     }
 
     /// Finality needs precommits from validators holding STRICTLY more than 2/3 of the bonded
@@ -1309,7 +1398,7 @@ mod tests {
         let eve = Keypair::generate();
         // alice's tx body, eve's signature
         let mut tx = Tx::new(&alice, [9; 32], 1_000, 1, 0, CID);
-        tx.sig = eve.sign(&bincode::serialize(&tx.body).unwrap(), CTX_TX);
+        tx.sig = eve.sign(&crate::codec::to_vec(&tx.body).unwrap(), CTX_TX);
         assert!(!tx.sig_ok_with(None));
         // flipped bit in a valid signature
         let mut tx = Tx::new(&alice, [9; 32], 1_000, 1, 0, CID);
@@ -1609,7 +1698,7 @@ mod tests {
             x
         };
         // random bytes, and valid messages with corrupted bytes / truncated
-        let base = bincode::serialize(&p2p::Msg::Vote(SignedVote::sign(
+        let base = crate::codec::to_vec(&p2p::Msg::Vote(SignedVote::sign(
             &Keypair::generate(),
             1,
             VoteKind::Prevote,
@@ -1868,14 +1957,14 @@ mod fast_path_tests {
                     "result differs for bal={bal} amount={amount} fee={fee}"
                 );
                 assert_eq!(
-                    bincode::serialize(&s).unwrap(),
-                    bincode::serialize(&reference).unwrap(),
+                    crate::codec::to_vec(&s).unwrap(),
+                    crate::codec::to_vec(&reference).unwrap(),
                     "state differs for bal={bal} amount={amount} fee={fee}"
                 );
                 if res.is_err() {
                     assert_eq!(
-                        bincode::serialize(&s).unwrap(),
-                        bincode::serialize(&before).unwrap(),
+                        crate::codec::to_vec(&s).unwrap(),
+                        crate::codec::to_vec(&before).unwrap(),
                         "failed tx must leave state untouched"
                     );
                 }

@@ -138,7 +138,7 @@ pub struct Writer {
 
 impl Writer {
     pub fn send(&mut self, m: &Msg) -> io::Result<()> {
-        let pt = bincode::serialize(m).map_err(|_| err("encode"))?;
+        let pt = crate::codec::to_vec(m).map_err(|_| err("encode"))?;
         let ct = self
             .aead
             .encrypt(&nonce(self.n), pt.as_ref())
@@ -199,7 +199,7 @@ fn transcript2(hs1: &[u8], hs2: &Hs2) -> Hash {
     let mut unsigned = hs2.clone();
     unsigned.sig.clear();
     let mut m = hs1.to_vec();
-    m.extend_from_slice(&bincode::serialize(&unsigned).unwrap());
+    m.extend_from_slice(&crate::codec::to_vec(&unsigned).unwrap());
     sha3(&m)
 }
 
@@ -231,7 +231,7 @@ pub fn connect(
     let x_pub = x25519_dalek::PublicKey::from(&x_sk).to_bytes();
     let mut n = [0u8; 32];
     OsRng.fill_bytes(&mut n);
-    let hs1 = bincode::serialize(&Hs1 {
+    let hs1 = crate::codec::to_vec(&Hs1 {
         chain_id,
         kem_ek: ek.into_bytes().to_vec(),
         x_pub,
@@ -256,7 +256,7 @@ pub fn connect(
     let t3 = sha3(&[&t2[..], &me.pk[..]].concat());
     write_frame(
         &mut s,
-        &bincode::serialize(&Hs3 {
+        &crate::codec::to_vec(&Hs3 {
             id_pk: me.pk.clone(),
             sig: me.sign(&t3, CTX_P2P_INIT),
         })
@@ -295,7 +295,7 @@ pub fn accept(
     };
     let t2 = transcript2(&hs1_raw, &hs2);
     hs2.sig = me.sign(&t2, CTX_P2P_RESP);
-    write_frame(&mut s, &bincode::serialize(&hs2).unwrap())?;
+    write_frame(&mut s, &crate::codec::to_vec(&hs2).unwrap())?;
 
     let hs3: Hs3 = de(&read_frame(&mut s, MAX_HS_FRAME)?).ok_or_else(|| err("bad hs3"))?;
     let t3 = sha3(&[&t2[..], &hs3.id_pk[..]].concat());

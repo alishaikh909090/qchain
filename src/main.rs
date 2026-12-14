@@ -5,6 +5,7 @@ mod anchor;
 mod api;
 mod chain;
 mod client;
+mod codec;
 mod consensus;
 mod crypto;
 mod demo;

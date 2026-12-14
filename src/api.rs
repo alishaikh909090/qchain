@@ -133,7 +133,7 @@ pub fn block_summary(b: &Block) -> serde_json::Value {
         "proposer": hex::encode(b.header.proposer),
         "txs": b.txs.len(),
         "votes": b.votes.len(),
-        "bytes": bincode::serialize(b).map(|v| v.len()).unwrap_or(0),
+        "bytes": crate::codec::to_vec(b).map(|v| v.len()).unwrap_or(0),
     })
 }
 

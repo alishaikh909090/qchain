@@ -14,6 +14,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const MIN_STAKE: u64 = 10_000;
+/// At most this many validators are active (the eligible ones with the most stake; ties go to the
+/// lower address). Bounds the work per block (votes to verify, downtime checks) and the size of
+/// finality certificates however many accounts stake.
+pub const MAX_ACTIVE_VALIDATORS: usize = 100;
 pub const UNBOND_BLOCKS: u64 = 20;
 pub const JAIL_AFTER_MISSED: u32 = 10;
 pub const JAIL_BLOCKS: u64 = 15;
@@ -119,7 +123,7 @@ pub fn proposal_bytes(
     pol_round: Option<u32>,
     block: Hash,
 ) -> Vec<u8> {
-    bincode::serialize(&(chain_id, height, round, pol_round, block)).unwrap()
+    crate::codec::to_vec(&(chain_id, height, round, pol_round, block)).unwrap()
 }
 
 /// The exact bytes a validator signs (with context CTX_VOTE) for a consensus vote. Binding the
@@ -132,7 +136,7 @@ pub fn vote_bytes(
     round: u32,
     hash: Option<Hash>,
 ) -> Vec<u8> {
-    bincode::serialize(&(chain_id, kind as u8, height, round, hash)).unwrap()
+    crate::codec::to_vec(&(chain_id, kind as u8, height, round, hash)).unwrap()
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -178,7 +182,7 @@ impl Tx {
             nonce,
             chain_id,
         };
-        let sig = kp.sign(&bincode::serialize(&body).unwrap(), CTX_TX);
+        let sig = kp.sign(&crate::codec::to_vec(&body).unwrap(), CTX_TX);
         Tx {
             body,
             sig,
@@ -193,7 +197,7 @@ impl Tx {
     /// that covered it would let a third party change a pending transaction's id (malleability).
     pub fn id(&self) -> Hash {
         let mut m = b"qchain/txid/v2".to_vec();
-        m.extend_from_slice(&bincode::serialize(&self.body).unwrap());
+        m.extend_from_slice(&crate::codec::to_vec(&self.body).unwrap());
         m.extend_from_slice(&self.sig);
         sha3(&m)
     }
@@ -215,7 +219,7 @@ impl Tx {
             && self.resolve_pk(known).is_some_and(|pk| {
                 verify(
                     pk,
-                    &bincode::serialize(&self.body).unwrap(),
+                    &crate::codec::to_vec(&self.body).unwrap(),
                     &self.sig,
                     CTX_TX,
                 )
@@ -240,7 +244,7 @@ pub struct Header {
 
 impl Header {
     pub fn hash(&self) -> Hash {
-        sha3(&bincode::serialize(self).unwrap())
+        sha3(&crate::codec::to_vec(self).unwrap())
     }
 }
 
@@ -333,7 +337,9 @@ pub struct ValInfo {
 }
 
 impl ValInfo {
-    pub fn active(&self) -> bool {
+    /// Meets the requirements to validate (not slashed or jailed, enough total and own stake).
+    /// Whether it IS active also depends on rank: see `select_active` and MAX_ACTIVE_VALIDATORS.
+    pub fn eligible(&self) -> bool {
         !self.tombstoned
             && !self.jailed
             && self.stake >= MIN_STAKE
@@ -376,12 +382,12 @@ impl State {
     pub fn acct(&self, a: &Address) -> Account {
         self.accounts.get(a).cloned().unwrap_or_default()
     }
+    /// The active validators, in address order (the order leader selection walks).
     pub fn active_set(&self) -> Vec<(Address, u64)> {
-        self.validators
-            .iter()
-            .filter(|(_, v)| v.active())
-            .map(|(a, v)| (*a, v.stake))
-            .collect()
+        select_active(self.validators.iter())
+    }
+    pub fn is_active(&self, a: &Address) -> bool {
+        self.active_set().iter().any(|(x, _)| x == a)
     }
     pub fn total_power(&self) -> u64 {
         self.active_set().iter().map(|(_, s)| s).sum()
@@ -397,6 +403,23 @@ impl State {
         acct.balance = acct.balance.checked_add(amt).ok_or(Reject::Overflow)?;
         Ok(())
     }
+}
+
+/// The MAX_ACTIVE_VALIDATORS eligible validators with the most stake (ties: lower address first),
+/// returned in address order. Below the cap this is simply every eligible validator.
+pub fn select_active<'a>(
+    vals: impl Iterator<Item = (&'a Address, &'a ValInfo)>,
+) -> Vec<(Address, u64)> {
+    let mut v: Vec<(Address, u64)> = vals
+        .filter(|(_, v)| v.eligible())
+        .map(|(a, v)| (*a, v.stake))
+        .collect();
+    if v.len() > MAX_ACTIVE_VALIDATORS {
+        v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        v.truncate(MAX_ACTIVE_VALIDATORS);
+        v.sort_by_key(|a| a.0);
+    }
+    v
 }
 
 /// Commitment to the whole state. Accounts are hashed as (address, balance, nonce, has_pk) instead
@@ -416,7 +439,7 @@ pub fn state_root(s: &State) -> Hash {
         h.update([acct.pk.is_some() as u8]);
     }
     h.update(
-        bincode::serialize(&(
+        crate::codec::to_vec(&(
             &s.validators,
             &s.unbonding,
             &s.delegations,
@@ -434,7 +457,7 @@ pub fn tx_root(txs: &[Tx]) -> Hash {
 }
 
 pub fn votes_root(v: &[Vote]) -> Hash {
-    sha3(&bincode::serialize(v).unwrap())
+    sha3(&crate::codec::to_vec(v).unwrap())
 }
 
 /// Stake-weighted leader: unpredictable before the previous block exists, deterministic after.
@@ -836,8 +859,9 @@ fn begin_block(
     // 2. downtime: who failed to sign the previous block?
     if height > 1 {
         let signed: BTreeSet<Address> = last_commit.iter().map(|v| v.validator).collect();
+        let active: BTreeSet<Address> = s.active_set().into_iter().map(|(a, _)| a).collect();
         let mut burn = 0;
-        for (a, v) in s.validators.iter_mut().filter(|(_, v)| v.active()) {
+        for (a, v) in s.validators.iter_mut().filter(|(a, _)| active.contains(*a)) {
             if signed.contains(a) {
                 v.missed = 0;
             } else {
@@ -1138,12 +1162,18 @@ impl Chain {
         let hh = b.header.hash();
         let mut seen = BTreeSet::new();
         let cert_round = b.votes.first().map(|v| v.round);
+        let active: BTreeSet<Address> = self
+            .state
+            .active_set()
+            .into_iter()
+            .map(|(a, _)| a)
+            .collect();
         for v in &b.votes {
             let vi = self
                 .state
                 .validators
                 .get(&v.validator)
-                .filter(|vi| vi.active())
+                .filter(|_| active.contains(&v.validator))
                 .ok_or(Reject::BadVote)?;
             let msg = vote_bytes(
                 self.chain_id,

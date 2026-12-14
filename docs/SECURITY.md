@@ -39,13 +39,13 @@ Consensus
 - **No "amnesia" evidence**: a validator that violates the locking rule (votes for a block conflicting with its
   lock without a proof of lock) is not provably punishable with the current evidence format. Safety against
   < 1/3 faulty does not depend on it, but accountability is incomplete.
-- **Validator-set changes are only applied at block boundaries** and the set is not capped; vote gossip
-  bandwidth grows with the number of validators (every vote is 3.3 KB). Not suitable for hundreds of validators.
+- **Validator-set changes are only applied at block boundaries**; the active set is capped at 100 by stake, and
+  votes are not aggregated (every vote is 3.3 KB, so a full certificate is up to ~330 KB).
 - **Re-gossip costs bandwidth**: after 6 s without progress every vote of the recent rounds is re-sent.
-- Header time must not go backwards, but it is not checked against a real clock (a leader can set it in the
-  future).
+- Header time must not go backwards. It is not a validity rule against a real clock, but honest nodes refuse to
+  vote for a proposal more than 15 s ahead of their own clock (since v0.15).
 - Blocks are limited to 1,000 transactions (`MAX_BLOCK_TXS`) but there is no gas or byte limit beyond that and
-  the 16 MB frame cap. Transaction fees are a flat number chosen by the sender; there is no fee market.
+  the 16 MB frame cap. Transaction fees are a flat number chosen by the sender (the mempool requires at least 1); there is no fee market.
 - Round 0's leader is a stake-weighted pick seeded by the previous block hash; later rounds rotate through the
   validator set (round-robin), so the order of fallback leaders is predictable.
 - Leader choice uses the previous block hash as randomness. The previous leader and a coalition of validators can

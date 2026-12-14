@@ -32,7 +32,8 @@ Closes the long-range attack: old validators who unstaked could secretly sign a 
 - **Implemented:** payload, parser, content verification, SPV confirmation proofs, checkpoint enforcement. **Not done yet:** a checkpoint published on a public Bitcoin network (needs a funded wallet; next step), automatic publication. SPV proves work, not that the headers are on Bitcoin's best chain; on test networks it proves the format only. `./testnet-anchor.sh` runs the whole workflow offline, with the proof built by an independent Python encoder (`tools/regtest_proof.py`).
 
 ## Staking economics (constants in chain.rs)
-- MIN_STAKE 10,000 to be an active validator; anyone can `stake` to join
+- MIN_STAKE 10,000 to be an active validator; anyone can `stake` to join; at most 100 are active (MAX_ACTIVE_VALIDATORS: the ones with the most stake)
+- Minimum relay fee 1 per transaction (mempool policy; evidence and unjail are free)
 - Double-signing (two different prevotes or precommits for one height and round): provable on-chain, so 100% of stake (including unbonding coins) is slashed and the validator is tombstoned forever. Reporter gets 10%, the rest is burned. Nodes detect and report automatically.
 - Downtime: 10 consecutive missed blocks means jailed + 1% slashed; after 15 blocks the node auto-submits `Unjail`
 - Unstake: coins locked 20 blocks and still slashable (so you can't misbehave and run)
@@ -75,7 +76,7 @@ Manual:
 ## Known gaps (next steps)
 Full internal pre-audit review, fixed and open findings: docs/AUDIT_PREP.md
 - `init --validators N` generates every genesis key on one machine (testnet only); use `init --pubkeys` so each operator keeps their own key
-- No validator-count cap; reward payout loops over a validator's delegators each block (fine for a testnet, needs a reward-index design at scale)
+- Validator set capped at 100; reward payout loops over a validator's delegators each block (fine for a testnet, needs a reward-index design at scale)
 - Anchors are published manually; none has been published on a public Bitcoin network yet. Confirmation is checked by SPV proof (see above), not by a full Bitcoin node
 - Consensus: lock violations (amnesia) are not slashable; large validator sets need vote aggregation (full list in docs/SECURITY.md)
 - Blocks are capped at 1,000 txs by consensus (honest leaders propose at most 300). Load tests so far are one 2-core machine; see docs/WHITEPAPER.md section 9

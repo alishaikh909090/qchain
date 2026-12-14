@@ -42,6 +42,19 @@ const REBROADCAST: Duration = Duration::from_millis(1500);
 const SYNC_GRACE: Duration = Duration::from_millis(3000);
 const SYNC_BATCH: usize = 200;
 const MEMPOOL_MAX: usize = 10_000;
+/// Relay policy, not a consensus rule: the mempool only takes transactions paying at least this fee,
+/// so flooding the network costs coins. A block holding a lower-fee tx is still valid. Evidence and
+/// unjail are exempt: a reporter or a jailed validator must never be priced out of them.
+pub const MIN_RELAY_FEE: u64 = 1;
+
+/// Does this tx meet the relay fee policy?
+pub fn pays_relay_fee(tx: &Tx) -> bool {
+    tx.body.fee >= MIN_RELAY_FEE
+        || matches!(
+            tx.body.kind,
+            TxKind::Evidence(_) | TxKind::ProposalEvidence(_) | TxKind::Unjail
+        )
+}
 /// How far a proposal's header time may be ahead of this node's clock before it refuses to vote.
 const MAX_CLOCK_DRIFT_MS: u64 = 15_000;
 const MEMPOOL_PER_SENDER: usize = 64;
@@ -286,7 +299,7 @@ struct Node {
 fn write_tip(dir: &Path, b: &Block) {
     let tmp = dir.join("tip.bin.tmp");
     let mut f = File::create(&tmp).unwrap();
-    f.write_all(&bincode::serialize(b).unwrap()).unwrap();
+    f.write_all(&crate::codec::to_vec(b).unwrap()).unwrap();
     f.sync_all().unwrap();
     fs::rename(&tmp, dir.join("tip.bin")).unwrap();
 }
@@ -306,11 +319,7 @@ impl Node {
         self.chain.height() + 1
     }
     fn active(&self) -> bool {
-        self.chain
-            .state
-            .validators
-            .get(&self.me)
-            .is_some_and(|v| v.active())
+        self.chain.state.validators.contains_key(&self.me) && self.chain.state.is_active(&self.me)
     }
     fn push(&self, pid: u64, p: &Peer, m: Msg) {
         if let Err(TrySendError::Full(_)) = p.tx.try_send(m) {
@@ -368,7 +377,9 @@ impl Node {
         };
         let pending = self.pending(&who) as u64;
         let nonce = self.chain.state.acct(&who).nonce + pending;
-        let mut tx = Tx::build(kp, kind, 0, nonce, self.chain.chain_id);
+        // faucet payouts pay the relay fee like anyone else; evidence and unjail are exempt
+        let fee = if kp_is_faucet { MIN_RELAY_FEE } else { 0 };
+        let mut tx = Tx::build(kp, kind, fee, nonce, self.chain.chain_id);
         if self.chain.state.acct(&who).pk.is_some() {
             tx = tx.without_pk();
         }
@@ -424,7 +435,7 @@ impl Node {
                 blocks.push(b.clone());
             }
         }
-        let bytes = bincode::serialize(&(snap, blocks)).unwrap();
+        let bytes = crate::codec::to_vec(&(snap, blocks)).unwrap();
         if self.persisted.as_ref() == Some(&bytes) {
             return;
         }
@@ -584,7 +595,7 @@ impl Node {
         // tip.bin = the newest block with its own votes. Order matters for crash safety.
         let n = self.chain.blocks.len();
         if n >= 3 {
-            let bytes = bincode::serialize(&self.chain.blocks[n - 2]).unwrap();
+            let bytes = crate::codec::to_vec(&self.chain.blocks[n - 2]).unwrap();
             self.store
                 .write_all(&(bytes.len() as u32).to_be_bytes())
                 .unwrap();
@@ -615,7 +626,7 @@ impl Node {
                     short(a),
                     v.jail_release
                 ));
-            } else if v.active() && !old.is_some_and(|o| o.active()) {
+            } else if s.is_active(a) && !self.chain.prev_active.iter().any(|(x, _)| x == a) {
                 self.log(format!(
                     "validator {} is now ACTIVE with stake {}",
                     short(a),
@@ -687,7 +698,7 @@ impl Node {
             .state
             .validators
             .get(&leader)
-            .filter(|v| v.active())
+            .filter(|_| self.chain.state.is_active(&leader))
             .is_some_and(|v| {
                 verify(
                     &v.pk,
@@ -822,7 +833,7 @@ impl Node {
             .state
             .validators
             .get(&sv.validator)
-            .filter(|vi| vi.active())
+            .filter(|_| self.chain.state.is_active(&sv.validator))
         else {
             self.reply_client(from, "rejected vote: not an active validator".into());
             return;
@@ -1043,6 +1054,8 @@ impl Node {
             Some("bad signature")
         } else if tx.body.nonce < acct.nonce {
             Some("stale nonce (replay)")
+        } else if !pays_relay_fee(&tx) {
+            Some("fee below the minimum relay fee (1)")
         } else if tx.body.cost().is_none_or(|c| c > acct.balance) {
             Some("insufficient funds")
         } else if self.mempool.len() >= MEMPOOL_MAX {
@@ -1369,7 +1382,7 @@ impl Node {
                     v["block_hash"] = serde_json::json!(hex::encode(b.header.hash()));
                     v["confirmations"] = serde_json::json!(self.chain.height() - h + 1);
                     v["bytes"] =
-                        serde_json::json!(bincode::serialize(t).map(|x| x.len()).unwrap_or(0));
+                        serde_json::json!(crate::codec::to_vec(t).map(|x| x.len()).unwrap_or(0));
                     v["carries_pubkey"] = serde_json::json!(t.pk.is_some());
                     ok_json(v)
                 }
@@ -1418,6 +1431,7 @@ impl Node {
                     }
                 }
                 let total = s.total_power();
+                let active: HashSet<Address> = s.active_set().into_iter().map(|(a, _)| a).collect();
                 let list: Vec<_> = s
                     .validators
                     .iter()
@@ -1428,7 +1442,7 @@ impl Node {
                             "delegated": v.delegated,
                             "commission_bps": v.commission_bps,
                             "pending_commission": v.pending_commission.map(|(b, at)| serde_json::json!({"bps": b, "from_height": at})),
-                            "power_pct": if v.active() && total > 0 { v.stake as f64 * 100.0 / total as f64 } else { 0.0 },
+                            "power_pct": if active.contains(a) && total > 0 { v.stake as f64 * 100.0 / total as f64 } else { 0.0 },
                             "missed": v.missed,
                             "status": v.status(),
                             "proposed_recent": recent.get(a).copied().unwrap_or(0),
@@ -1528,8 +1542,9 @@ impl Node {
                     );
                 }
                 let fa = self.faucet.as_ref().unwrap().address();
-                let pending: u64 = self.pending(&fa) as u64 * FAUCET_AMOUNT;
-                if self.chain.state.acct(&fa).balance < FAUCET_AMOUNT + pending {
+                let each = FAUCET_AMOUNT + MIN_RELAY_FEE;
+                let pending: u64 = self.pending(&fa) as u64 * each;
+                if self.chain.state.acct(&fa).balance < each + pending {
                     return err(503, "faucet is empty");
                 }
                 // forget entries whose cooldown has passed, so the map stays bounded by recent use
@@ -1676,7 +1691,7 @@ pub fn run(dir: &Path, o: NodeOpts) {
         .open(&path)
         .unwrap();
     let me = key.address();
-    let is_val = chain.state.validators.get(&me).is_some_and(|v| v.active());
+    let is_val = chain.state.is_active(&me);
     // address we tell peers to dial: --external, else the listen address if it is concrete
     let advertise = o
         .external
@@ -1831,5 +1846,33 @@ pub fn run(dir: &Path, o: NodeOpts) {
             Err(RecvTimeoutError::Disconnected) => break,
         }
         n.tick();
+    }
+}
+
+#[cfg(test)]
+mod relay_fee_tests {
+    use super::*;
+    use crate::crypto::Keypair;
+
+    #[test]
+    fn relay_fee_policy() {
+        let k = Keypair::generate();
+        let to = Keypair::generate().address();
+        let t = |kind: TxKind, fee| Tx::build(&k, kind, fee, 0, 7);
+        assert!(!pays_relay_fee(&t(TxKind::Transfer { to, amount: 5 }, 0)));
+        assert!(pays_relay_fee(&t(
+            TxKind::Transfer { to, amount: 5 },
+            MIN_RELAY_FEE
+        )));
+        assert!(!pays_relay_fee(&t(TxKind::Stake { amount: 20_000 }, 0)));
+        assert!(!pays_relay_fee(&t(
+            TxKind::Delegate {
+                validator: to,
+                amount: 1
+            },
+            0
+        )));
+        // exempt: never price a jailed validator out of returning
+        assert!(pays_relay_fee(&t(TxKind::Unjail, 0)));
     }
 }

@@ -76,14 +76,8 @@ pub fn short(h: &[u8]) -> String {
     hex::encode(&h[..6])
 }
 
-/// Bounded deserializer for untrusted bytes (same encoding as bincode::serialize, but
-/// length-limited so a hostile peer can't make us allocate gigabytes).
+/// Decoder for untrusted bytes: strict, bounded by the input length (see `codec`), and the whole
+/// input must be one value.
 pub fn de<T: serde::de::DeserializeOwned>(b: &[u8]) -> Option<T> {
-    use bincode::Options;
-    bincode::DefaultOptions::new()
-        .with_fixint_encoding()
-        .allow_trailing_bytes()
-        .with_limit(b.len() as u64)
-        .deserialize(b)
-        .ok()
+    crate::codec::from_slice(b).ok()
 }

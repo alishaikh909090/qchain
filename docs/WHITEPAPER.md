@@ -74,7 +74,7 @@ live multi-process test demonstrate.
 ### 4.1 Validator set and leader
 
 The active validator set (bonded stake >= `MIN_STAKE`, self-stake >= `MIN_SELF_STAKE`, not jailed, not
-tombstoned) is fixed for a height; it only changes when a block commits. The leader of round 0 is
+tombstoned; of those, the `MAX_ACTIVE_VALIDATORS` = 100 with the most stake, ties to the lower address) is fixed for a height; it only changes when a block commits. The leader of round 0 is
 chosen by stake-weighted draw from `SHA3(prev block hash || height)`; round r's leader is the validator r
 places after it in the (address-ordered) active set, so every validator leads once in any n consecutive rounds
 and f offline validators can waste at most f rounds in a row.
@@ -144,6 +144,8 @@ Constants are in `src/chain.rs`.
 |---|---|
 | `MIN_STAKE` | 10,000 |
 | `MIN_SELF_STAKE` | 5,000 |
+| `MAX_ACTIVE_VALIDATORS` | 100 |
+| `MIN_RELAY_FEE` (node.rs, mempool policy) | 1 (evidence, unjail exempt) |
 | `BLOCK_REWARD` | **1,000** per block, minted, paid to the block's proposer's pool (see below) |
 | `UNBOND_BLOCKS` | 20 |
 | `JAIL_AFTER_MISSED` / `JAIL_BLOCKS` | 10 consecutive missed blocks / 15 |

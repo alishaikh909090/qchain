@@ -175,7 +175,7 @@ pub fn init(
         validators: vals,
         alloc,
     };
-    fs::write(dir.join("genesis.bin"), bincode::serialize(&g).unwrap()).unwrap();
+    fs::write(dir.join("genesis.bin"), crate::codec::to_vec(&g).unwrap()).unwrap();
     println!(
         "genesis: chain_id={chain_id} validators={validators} x 100000 stake  -> {}",
         dir.display()
@@ -457,14 +457,19 @@ pub fn validators(dir: &Path, node: &str) {
         ..
     } = c.ask(Msg::GetValidators, |m| matches!(m, Msg::Validators { .. }))
     {
+        let active: std::collections::HashSet<Address> =
+            crate::chain::select_active(list.iter().map(|(a, v)| (a, v)))
+                .into_iter()
+                .map(|(a, _)| a)
+                .collect();
         let total: u64 = list
             .iter()
-            .filter(|(_, v)| v.active())
+            .filter(|(a, _)| active.contains(a))
             .map(|(_, v)| v.stake)
             .sum();
         println!("validators @ height {height}  (quorum = >2/3 of {total} active stake)");
         for (a, v) in &list {
-            let pct = if v.active() && total > 0 {
+            let pct = if active.contains(a) && total > 0 {
                 format!("{:.1}%", v.stake as f64 * 100.0 / total as f64)
             } else {
                 "-".into()
@@ -550,10 +555,7 @@ pub fn equivocate_proposal(dir: &Path, node: &str, key: &str) {
             } => (
                 height,
                 tip,
-                list.into_iter()
-                    .filter(|(_, v)| v.active())
-                    .map(|(a, v)| (a, v.stake))
-                    .collect::<Vec<_>>(),
+                crate::chain::select_active(list.iter().map(|(a, v)| (a, v))),
             ),
             _ => unreachable!(),
         };
@@ -655,7 +657,7 @@ pub fn attack(dir: &Path, node: &str) {
         };
         forged.votes = vals
             .iter()
-            .filter(|(_, v)| v.active())
+            .filter(|(_, v)| v.eligible())
             .map(|(a, _)| Vote {
                 validator: *a,
                 round: 0,

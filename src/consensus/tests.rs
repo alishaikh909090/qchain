@@ -412,8 +412,8 @@ fn restart_keeps_lock_and_signed_votes() {
     t.vote(VoteKind::Prevote, 0, 2, Some(a));
     assert_eq!(t.e.locked(), Some((0, a)));
     let snap = t.e.snapshot();
-    let bytes = bincode::serialize(&snap).unwrap();
-    let snap: Snapshot = bincode::deserialize(&bytes).unwrap();
+    let bytes = crate::codec::to_vec(&snap).unwrap();
+    let snap: Snapshot = crate::codec::from_slice(&bytes).unwrap();
     // crash: everything except the snapshot is lost
     let vals = equal(4);
     let prev = {

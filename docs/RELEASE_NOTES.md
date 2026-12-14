@@ -1,5 +1,19 @@
 # Release notes
 
+## v0.16.0 — bincode removed, relay fee, validator cap
+
+Not audited. Same bytes on the wire and on disk as v0.15: v0.15 chains load and replay unchanged, and
+v0.15 and v0.16 nodes can run in one network as long as it has at most 100 eligible validators.
+
+- bincode (unmaintained, RUSTSEC-2025-0141) replaced by `src/codec.rs`, our own serde encoder/decoder
+  that writes exactly the bytes bincode 1 wrote, with strict decoding. Checked against golden vectors
+  recorded from bincode, and against a real chain written by v0.15.1, which replays to the block hash
+  anchored on Bitcoin testnet4. `cargo audit`: no advisories.
+- Minimum relay fee 1 (mempool policy, not a validity rule). Evidence and unjail exempt; faucet payouts pay it.
+- At most 100 active validators: the eligible ones with the most stake (ties to the lower address).
+  Only they vote, count toward finality and are checked for downtime.
+- Amnesia (lock-violation) slashing: deliberately not built; see docs/AUDIT_PREP.md O4 for why.
+
 ## v0.15.1 — networking hardening
 
 - Inbound connection slots are reserved before the connection thread starts (a burst could exceed the cap).

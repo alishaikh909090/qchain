@@ -55,7 +55,7 @@ block's `last_commit` so downtime tracking sees them.
 
 | File | Content |
 |---|---|
-| `blocks.bin` | finalized blocks 1..h-1 **without** votes (length-prefixed bincode) |
+| `blocks.bin` | finalized blocks 1..h-1 **without** votes (length-prefixed, `src/codec.rs` encoding) |
 | `tip.bin` | newest block **with** its certificate; atomically replaced |
 | `consensus.bin` | engine snapshot + locked/valid block bodies for the height in progress; atomically replaced, `fsync`ed |
 | `peers.txt` | known peer addresses |
