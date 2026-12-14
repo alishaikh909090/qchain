@@ -1,5 +1,12 @@
 # Release notes
 
+## v0.15.1 — networking hardening
+
+- Inbound connection slots are reserved before the connection thread starts (a burst could exceed the cap).
+- At most 8 inbound connections per IP address, handshakes included (loopback exempt).
+- Faucet forgets addresses and IPs whose cooldown has passed.
+- Every live network script passes (testnet, byzantine, delegate, genesis, recovery, leader, public, anchor).
+
 ## v0.15.0 — pre-audit fixes
 
 Not audited. See docs/AUDIT_PREP.md for the full list of findings, fixed and open.

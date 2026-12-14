@@ -1,4 +1,4 @@
-# Pre-audit review (v0.15.0)
+# Pre-audit review (v0.15.1)
 
 An internal review done before engaging an external auditor. It is **not an audit**: it was done by the
 same team that wrote the code, in one pass, and it will have missed things. Its purpose is to remove the
@@ -18,6 +18,10 @@ browser wallet (`wallet-src/`), and dependencies (`cargo audit`).
 | F5 | Slashing | **Self-report.** An equivocating validator could submit its own evidence and receive the 10% reporter reward | Evidence from the offender's own address is refused (a different address controlled by the offender still can: the reward is a design parameter, see O2) | `evidence_rules` |
 | F6 | Consensus | **Header time unbounded into the future.** Times may not decrease, so one leader could set a far-future time and force every later block to carry it | Voting policy (not a validity rule, so history still syncs): a node does not vote for a proposal more than 15 s ahead of its clock | live 4-validator scripts |
 
+| F7 | Networking | **Inbound slot race.** The inbound-connection cap was checked before spawning a thread but counted inside it, so a burst of connections could all pass the check | The slot is reserved before the thread starts (v0.15.1) | live scripts |
+| F8 | Networking | **One host could take every inbound slot.** No per-IP limit, and each slot is held through a 10 s handshake timeout | At most 8 inbound connections per IP address, handshakes included; loopback exempt for local tools (v0.15.1) | 12 raw connections from one IP: 8 kept, 4 closed |
+| F9 | HTTP API | Faucet memory of addresses and IPs grew forever | Entries are dropped once their cooldown has passed (v0.15.1) | |
+
 Also new since the last tagged review: Bitcoin confirmation proofs (`src/spv.rs`, v0.14), with tests against
 real Bitcoin data and an independent Python encoder.
 
@@ -27,10 +31,10 @@ real Bitcoin data and an independent Python encoder.
 |---|---|---|---|
 | O1 | Medium | Dependencies | `bincode` 1 is unmaintained (RUSTSEC-2025-0141). It defines the consensus encoding of blocks, votes and transactions. Untrusted input is decoded with a size limit (`crypto::de`), and no vulnerability is known, but the encoding should move to a small, specified, hand-written format before mainnet. |
 | O2 | Medium | Economics | No minimum fee or fee priority: zero-fee transactions are accepted. Spam is bounded only by mempool caps (10,000 total, 64 per sender) and the need for funded accounts. Reporter reward (10%) and all slashing percentages are testnet placeholders, not analysed. |
-| O3 | Medium | Networking | The handshake responder performs an ML-KEM encapsulation and an ML-DSA signature before the initiator has authenticated, so cheap connection attempts cost the node real CPU. Bounded by the inbound connection cap; needs a per-IP rate limit or a stateless cookie. |
+| O3 | Low | Networking | The handshake responder performs an ML-KEM encapsulation and an ML-DSA signature before the initiator has authenticated, so cheap connection attempts cost the node real CPU. Now bounded per IP (F8) and overall; many IPs can still make a node sign; a stateless cookie would close it. |
 | O4 | Medium | Consensus | Lock violations ("amnesia") are not slashable; only double prevotes, double precommits and double proposals are. |
 | O5 | Medium | Scale | No cap on the number of validators; block reward payout loops over a validator's delegators every block; votes are not aggregated (each ML-DSA-65 signature is 3.3 KB). Fine for a testnet, not for hundreds of validators. |
-| O6 | Low | HTTP API | Single-threaded server, `Access-Control-Allow-Origin: *`, search endpoints scan the whole chain, faucet memory (addresses/IPs seen) is not pruned. Run the API on a non-validator node behind a reverse proxy. |
+| O6 | Low | HTTP API | Single-threaded server, `Access-Control-Allow-Origin: *`, search endpoints scan the whole chain. Run the API on a non-validator node behind a reverse proxy. |
 | O7 | Low | Keys | Validator and wallet seeds are written unencrypted unless `--encrypt` / `encrypt-key` is used (a warning is printed at start-up). |
 | O8 | — | Cryptography | `fips203`, `fips204` and `@noble/post-quantum` match NIST's ACVP vectors (see CRYPTO_PROOF.md) but are not audited libraries, and their timing side channels have not been assessed. |
 | O9 | Low | Privacy | The responder's long-term identity key is sent before the initiator authenticates. |

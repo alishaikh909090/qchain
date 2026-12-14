@@ -50,6 +50,9 @@ const MEMPOOL_PER_SENDER: usize = 64;
 /// to verify than the propose timeout and cost 3 rounds. Validators still accept larger blocks.
 const MAX_PROPOSE_TXS: usize = 300;
 const MAX_INBOUND: usize = 128;
+/// Inbound connections (including ones still in the handshake) one IP address may hold, so a
+/// single host cannot take every inbound slot or make the node do many handshakes in parallel.
+const MAX_INBOUND_PER_IP: usize = 8;
 const MAX_OUTBOUND: usize = 16;
 const MAX_KNOWN_PEERS: usize = 1000;
 const SEND_QUEUE: usize = 4096;
@@ -122,6 +125,7 @@ struct Net {
     self_addrs: Mutex<HashSet<String>>,
     banned: Mutex<HashMap<Address, Instant>>,
     inbound: AtomicUsize,
+    inbound_by_ip: Mutex<HashMap<std::net::IpAddr, usize>>,
 }
 
 impl Net {
@@ -744,22 +748,23 @@ impl Node {
             ));
         }
         // 3. deterministic validation against our own chain state (cached per block)
-        let valid = !too_far && match self.valid_cache.get(&hash) {
-            Some(v) => *v,
-            None => {
-                let r = self.chain.validate_proposal(&block);
-                if let Err(e) = &r {
-                    self.log(format!("REJECT proposal {}: {:?}", short(&hash), e));
+        let valid = !too_far
+            && match self.valid_cache.get(&hash) {
+                Some(v) => *v,
+                None => {
+                    let r = self.chain.validate_proposal(&block);
+                    if let Err(e) = &r {
+                        self.log(format!("REJECT proposal {}: {:?}", short(&hash), e));
+                    }
+                    let ok = r.is_ok();
+                    if let Ok(st) = r {
+                        let tip = self.chain.tip().header.hash();
+                        self.valid_states.insert(hash, (tip, st));
+                    }
+                    self.valid_cache.insert(hash, ok);
+                    ok
                 }
-                let ok = r.is_ok();
-                if let Ok(st) = r {
-                    let tip = self.chain.tip().header.hash();
-                    self.valid_states.insert(hash, (tip, st));
-                }
-                self.valid_cache.insert(hash, ok);
-                ok
-            }
-        };
+            };
         if valid {
             self.props.insert(hash, block.clone());
         }
@@ -1527,6 +1532,9 @@ impl Node {
                 if self.chain.state.acct(&fa).balance < FAUCET_AMOUNT + pending {
                     return err(503, "faucet is empty");
                 }
+                // forget entries whose cooldown has passed, so the map stays bounded by recent use
+                self.faucet_given
+                    .retain(|_, last| h < *last + FAUCET_COOLDOWN_BLOCKS);
                 self.faucet_given.insert(akey.clone(), h);
                 self.faucet_given.insert(ip, h);
                 let tx = self.submit_signed(
@@ -1696,6 +1704,7 @@ pub fn run(dir: &Path, o: NodeOpts) {
         self_addrs: Mutex::new(advertise.iter().cloned().collect()),
         banned: Mutex::new(HashMap::new()),
         inbound: AtomicUsize::new(0),
+        inbound_by_ip: Mutex::new(HashMap::new()),
     });
 
     let listener = TcpListener::bind(&o.listen).expect("bind");
@@ -1703,14 +1712,45 @@ pub fn run(dir: &Path, o: NodeOpts) {
         let net = net.clone();
         thread::spawn(move || {
             for s in listener.incoming().flatten() {
-                if net.inbound.load(Ordering::Relaxed) >= MAX_INBOUND {
+                // reserve the slot HERE, before spawning: counting inside the new thread let a burst
+                // of connections all pass the check before any of them was counted
+                if net.inbound.fetch_add(1, Ordering::Relaxed) >= MAX_INBOUND {
+                    net.inbound.fetch_sub(1, Ordering::Relaxed);
                     continue; // full: drop the socket
                 }
+                let ip = s.peer_addr().map(|a| a.ip()).ok();
+                let admitted = ip.is_some_and(|ip| {
+                    if ip.is_loopback() {
+                        return true; // local tools and local test networks; not reachable remotely
+                    }
+                    let mut m = net.inbound_by_ip.lock().unwrap();
+                    let n = m.entry(ip).or_insert(0);
+                    if *n >= MAX_INBOUND_PER_IP {
+                        false
+                    } else {
+                        *n += 1;
+                        true
+                    }
+                });
+                if !admitted {
+                    net.inbound.fetch_sub(1, Ordering::Relaxed);
+                    continue;
+                }
+                let ip = ip.unwrap();
                 let net = net.clone();
                 thread::spawn(move || {
-                    net.inbound.fetch_add(1, Ordering::Relaxed);
                     run_conn(s, None, net.clone());
                     net.inbound.fetch_sub(1, Ordering::Relaxed);
+                    if ip.is_loopback() {
+                        return;
+                    }
+                    let mut m = net.inbound_by_ip.lock().unwrap();
+                    if let Some(n) = m.get_mut(&ip) {
+                        *n -= 1;
+                        if *n == 0 {
+                            m.remove(&ip);
+                        }
+                    }
                 });
             }
         });

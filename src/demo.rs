@@ -1445,9 +1445,18 @@ mod tests {
         let future = double_sign(&vals[3], 999);
         assert!(matches!(run(&mut c, future)[0].1, Reject::BadEvidence(_)));
         // the offender cannot report itself (it would get the reporter reward back)
-        let self_tx = Tx::build(&vals[3], TxKind::Evidence(Box::new(good.clone())), 0, 0, CID);
+        let self_tx = Tx::build(
+            &vals[3],
+            TxKind::Evidence(Box::new(good.clone())),
+            0,
+            0,
+            CID,
+        );
         let (_, d) = next(&c, &vals, &[self_tx], &[0, 1, 2, 3]);
-        assert!(matches!(d[0].1, Reject::BadEvidence(_)), "self-report accepted");
+        assert!(
+            matches!(d[0].1, Reject::BadEvidence(_)),
+            "self-report accepted"
+        );
         // the genuine one works
         assert!(run(&mut c, good).is_empty());
     }
@@ -1465,7 +1474,10 @@ mod tests {
         }
         assert_eq!(c.height() + 1, 1 + UNBOND_BLOCKS);
         let (_, d) = next(&c, &vals, std::slice::from_ref(&tx), &[0, 1, 2, 3]);
-        assert!(matches!(d[0].1, Reject::BadEvidence("outside evidence window")));
+        assert!(matches!(
+            d[0].1,
+            Reject::BadEvidence("outside evidence window")
+        ));
         // one block earlier it was still inside the window
         let (mut c2, vals2, alice2) = setup();
         let e2 = double_sign(&vals2[3], 1);
@@ -1483,7 +1495,11 @@ mod tests {
         let k = Keypair::generate();
         let tx = Tx::new(&k, [9; 32], 5, 1, 0, CID);
         assert!(tx.pk.is_some());
-        assert_eq!(tx.id(), tx.clone().without_pk().id(), "a relay could change the id");
+        assert_eq!(
+            tx.id(),
+            tx.clone().without_pk().id(),
+            "a relay could change the id"
+        );
         // but the id still covers the signed body and the signature
         let mut other = tx.clone();
         other.body.fee = 2;
