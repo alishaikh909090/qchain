@@ -1,5 +1,16 @@
 # Release notes
 
+## v0.17.1 — running the explorer behind a tunnel
+
+Not audited. No consensus change.
+
+- The HTTP API takes the visitor's address from `CF-Connecting-IP` when a request arrives from this
+  machine (a local tunnel such as `cloudflared` forwards every visitor from 127.0.0.1). Without this,
+  all visitors shared one address: no rate limit applied (loopback is exempt) and the first faucet
+  request blocked everyone else for 100 blocks. The header is ignored on any other connection, so a
+  remote client cannot choose its own address. Checked with curl: two visitors each get the faucet once,
+  a third address is rate-limited after its burst.
+
 ## v0.17.0 — protocol 2: reward index, downtime window
 
 Not audited. **Consensus change for new chains only.** `genesis.bin` now records a protocol (rule set):

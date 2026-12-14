@@ -273,6 +273,24 @@ pub fn serve(addr: &str, ev: Sender<Ev>) {
     }
 }
 
+/// The client's address. A request that arrives from this machine (loopback) and carries a
+/// `CF-Connecting-IP` header came through a local tunnel such as `cloudflared`, which forwards every
+/// visitor from 127.0.0.1; the header then names the visitor, so rate limits and the faucet's per-IP
+/// cooldown apply per visitor instead of to everyone at once. The header is ignored on any other
+/// connection, so a remote client cannot pick its own address.
+fn client_ip(rq: &tiny_http::Request) -> Option<IpAddr> {
+    let peer = rq.remote_addr().map(|a| a.ip())?;
+    if !peer.is_loopback() {
+        return Some(peer);
+    }
+    let forwarded = rq
+        .headers()
+        .iter()
+        .find(|h| h.field.equiv("CF-Connecting-IP"))
+        .and_then(|h| h.value.as_str().trim().parse::<IpAddr>().ok());
+    Some(forwarded.unwrap_or(peer))
+}
+
 /// True unless the request carries an Origin header for a different host. Browsers send Origin on
 /// cross-site POSTs; tools such as curl and the qchain CLI send none.
 fn same_origin(rq: &tiny_http::Request) -> bool {
@@ -292,7 +310,7 @@ fn same_origin(rq: &tiny_http::Request) -> bool {
 }
 
 fn handle(mut rq: tiny_http::Request, limit: &RateLimit, ev: &Sender<Ev>) -> Result<(), ()> {
-    let peer = rq.remote_addr().map(|a| a.ip());
+    let peer = client_ip(&rq);
     let url = rq.url().to_string();
     let is_get = *rq.method() == tiny_http::Method::Get;
     let reply = if !limit.allow(peer) {

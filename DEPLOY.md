@@ -7,7 +7,7 @@ You need: 1-3 small Linux VPS (1 vCPU / 1 GB is plenty, about $5/month each), a 
     # on the server
     curl https://sh.rustup.rs -sSf | sh && source ~/.cargo/env
     git clone https://github.com/alishaikh909090/qchain && cd qchain && cargo build --release
-    ./target/release/qchain --version      # every node of a network must print the same version (now 0.17.0)
+    ./target/release/qchain --version      # every node of a network must print the same version (now 0.17.1)
     sudo cp target/release/qchain /usr/local/bin/
 
     # create the network ONCE (on your own machine is safer; keep keys/ private)
@@ -79,6 +79,10 @@ Your node finds the rest of the network from the seed by itself.
 - **Never restore a validator from an old backup of its data directory.** `node-<key>/consensus.bin` records
   what the validator has already voted for; an older copy makes it forget and vote again. To move a validator
   to a new machine: stop the old node, copy the *whole* directory, start the new node, never both.
+- To show the explorer and wallet without opening any port: `cloudflared tunnel --url http://127.0.0.1:8080`
+  gives a public https link (it changes each time it starts; a named Cloudflare tunnel keeps one). Only
+  the web page is reachable; P2P port 9100 stays closed. qchain takes each visitor's address from the
+  tunnel's `CF-Connecting-IP` header, so rate limits and the faucet cooldown stay per visitor.
 - Key files are encrypted by default since v0.16.3 (`keygen` and `init` refuse to run without
   `QCHAIN_PASSPHRASE_FILE` or `QCHAIN_PASSPHRASE`; Argon2id + ChaCha20-Poly1305). `--plaintext` writes
   unencrypted keys and is only for throwaway local test networks; `encrypt-key` converts an old plain file.
