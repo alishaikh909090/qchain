@@ -1,5 +1,14 @@
 # Release notes
 
+## v0.16.1 — fuzzing
+
+Not audited. No change to consensus, encoding or the network protocol.
+
+- Five libFuzzer targets in `fuzz/` (codec, Bitcoin SPV, anchor parsing, state machine invariants, P2P
+  handshake over TCP), about 57 million executions in total, 0 crashes. Details and limits:
+  docs/AUDIT_PREP.md, "Fuzzing".
+- The crate is now a library plus the `qchain` binary, so the fuzz targets can call it.
+
 ## v0.16.0 — bincode removed, relay fee, validator cap
 
 Not audited. Same bytes on the wire and on disk as v0.15: v0.15 chains load and replay unchanged, and

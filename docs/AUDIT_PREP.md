@@ -33,6 +33,28 @@ browser wallet (`wallet-src/`), and dependencies (`cargo audit`).
 Also new since the last tagged review: Bitcoin confirmation proofs (`src/spv.rs`, v0.14), with tests against
 real Bitcoin data and an independent Python encoder.
 
+## Fuzzing (v0.16.1)
+
+Coverage-guided fuzzing with libFuzzer (`cargo fuzz`, AddressSanitizer, overflow checks on) of every place
+the node reads data it does not control. Targets are in `fuzz/fuzz_targets/`; `fuzz/run-all.sh` runs them all
+(`SECS` per target). Seed inputs are real data: blocks and genesis of the v0.15.1 chain fixture, and the
+Bitcoin testnet4 anchor transaction with its proof and headers.
+
+| Target | What it attacks | Property checked | Executions (Dec 14–15, 2026) | Result |
+|---|---|---|---|---|
+| `codec_decode` | every type decoded from peers, disk or HTTP (`Msg`, `Block`, `Tx`, `TxBody`, `Header`, `Vote`, `Evidence`, `Genesis`, `State`) | no panic or large allocation; anything that decodes re-encodes to the same bytes (one value, one encoding) | 4,748,400 | 0 crashes |
+| `spv_verify` | Bitcoin SPV proof checking: transaction, merkle block, headers, header text file | no panic; a merkle block that parses re-serializes to the same bytes | 18,272,159 | 0 crashes |
+| `anchor_parse` | Bitcoin transaction / OP_RETURN parsing, anchor payloads, checkpoint files | no panic; a parsed payload round-trips | 32,489,285 | 0 crashes |
+| `state_machine` | random sequences of up to 64 transactions (all kinds, wrong nonces and fees, huge amounts) and block boundaries (rewards, unbonding release, downtime) over 8 accounts, 4 validators; signatures skipped | a refused transaction or block leaves the state byte-for-byte unchanged; supply = genesis + minted − burned; each validator's `delegated` = sum of its delegations ≤ its stake; no zero-amount entries | 219,593 | 0 crashes |
+| `p2p_handshake` | the encrypted handshake over real loopback TCP: hostile initiator (raw and framed messages) and hostile responder | no panic, no hang, no session completed without a valid signature | about 1.07 million (one run cut by a machine restart, then resumed from its corpus) | 0 crashes |
+
+Check that the harness can find bugs: a supply bug planted in the transfer code (one extra coin credited
+on transfers above 500,000) was caught by `state_machine` within seconds, then removed.
+
+Limits: about 12 minutes per target on 2 CPU cores, which finds shallow bugs, not deep ones; an auditor would
+run for days. `state_machine` skips ML-DSA signatures (it tests the accounting) and does not cover
+multi-round consensus; consensus is covered by the unit tests and the live Byzantine network scripts.
+
 ## Open (known, not fixed)
 
 | # | Severity (our estimate) | Area | Finding |

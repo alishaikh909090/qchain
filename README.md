@@ -64,6 +64,14 @@ Manual:
     qchain unstake    --dir net --node 127.0.0.1:9100 --from dave --amount 50000
     qchain equivocate --dir net --node 127.0.0.1:9100 --key val3   # demo: get slashed
 
+## Fuzzing
+
+Five libFuzzer targets in `fuzz/` attack everything the node reads from outside: block/transaction/message
+decoding, Bitcoin SPV proofs, anchor parsing, the state machine (supply and staking invariants) and the
+encrypted P2P handshake. About 57 million executions, 0 crashes (Dec 2026; details and limits in
+docs/AUDIT_PREP.md). Run them with `fuzz/run-all.sh` (needs `cargo install cargo-fuzz`; on stable Rust the
+script sets `RUSTC_BOOTSTRAP=1`).
+
 ## Files
 - crypto.rs: ML-DSA keys, SHA3, bounded decoder for untrusted bytes
 - chain.rs: accounts, txs, blocks, validation, finality certificates

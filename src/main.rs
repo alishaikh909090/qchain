@@ -1,20 +1,7 @@
 //! qchain — post-quantum L1 blockchain prototype.
 #![allow(dead_code)]
 
-mod anchor;
-mod api;
-mod chain;
-mod client;
-mod codec;
-mod consensus;
-mod crypto;
-mod demo;
-#[cfg(test)]
-mod kat;
-mod keystore;
-mod node;
-mod p2p;
-mod spv;
+use qchain::{client, demo, node};
 
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;

@@ -2,7 +2,9 @@
 //!
 //! A key file is either the legacy plain form (64 hex characters = the 32-byte seed) or
 //!
-//!     qchain-key-v1:<salt 16 B hex>:<nonce 12 B hex>:<ciphertext+tag hex>
+//! ```text
+//! qchain-key-v1:<salt 16 B hex>:<nonce 12 B hex>:<ciphertext+tag hex>
+//! ```
 //!
 //! The seed is encrypted with ChaCha20-Poly1305 under a key derived from a passphrase with
 //! Argon2id (64 MiB memory, 3 passes, 1 lane; RFC 9106 parameters scaled for a server). The

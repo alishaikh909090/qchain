@@ -828,7 +828,8 @@ fn apply_tx_impl(
 }
 
 /// Block-level state transition that runs before the txs.
-fn begin_block(
+#[doc(hidden)] // pub only for the fuzz targets in fuzz/
+pub fn begin_block(
     s: &mut State,
     height: u64,
     last_commit: &[Vote],
