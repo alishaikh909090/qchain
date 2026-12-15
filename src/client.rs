@@ -459,7 +459,11 @@ fn print_receipt(c: &mut Conn, id: Hash) -> bool {
     }
     for e in &r.events {
         let topic = crate::api::printable(&e.topic).unwrap_or_else(|| hex::encode(&e.topic));
-        println!("  event {topic}: 0x{}", hex::encode(&e.data));
+        println!(
+            "  event {topic} (from {}): 0x{}",
+            short(&e.contract),
+            hex::encode(&e.data)
+        );
     }
     r.ok
 }

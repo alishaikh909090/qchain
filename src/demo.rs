@@ -551,6 +551,10 @@ pub(crate) fn invariants(c: &Chain, g_supply: u64) {
         s.supply(),
         "supply conservation"
     );
+    // the incrementally maintained root equals a root computed from scratch (decoding rebuilds
+    // every Merkle tree from its map)
+    let fresh: State = crate::codec::from_slice(&crate::codec::to_vec(s).unwrap()).unwrap();
+    assert_eq!(state_root(&fresh), state_root(s), "incremental state root");
 }
 
 fn delegation_test() {

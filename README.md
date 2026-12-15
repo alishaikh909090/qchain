@@ -1,4 +1,4 @@
-# qchain: post-quantum proof-of-stake L1 prototype (v0.18.0)
+# qchain: post-quantum proof-of-stake L1 prototype (v0.18.1)
 
 > Research prototype. **Not audited, not production-ready.** Read `docs/SECURITY.md` for assumptions and known limitations before relying on anything here.
 
@@ -18,11 +18,13 @@ Docs: [`docs/WHITEPAPER.md`](docs/WHITEPAPER.md) (design) · [`docs/ARCHITECTURE
 ## Smart contracts (v0.18, protocol 3)
 Programs that live on the chain, written in Rust and compiled to WebAssembly. Every validator runs them
 in the same metered interpreter, so their results are final like any transfer.
-- Write: `contracts/` has the SDK and three examples (counter, token, a piggy bank that holds real coins); guide in `contracts/README.md`
+- Write: `contracts/` has the SDK and four examples (counter, token, a piggy bank that holds real coins, a token faucet that calls the token); guide in `contracts/README.md`
+- Contracts call contracts: the callee sees the caller as sender, a failed callee is undone on its own, no re-entrancy, at most 8 deep
 - Use: `qchain deploy`, `qchain call`, `qchain view` (free read), the wallet's Contracts tab, or the HTTP API (`/api/contract`, `/api/receipt`, `/api/view`); the explorer shows each contract's code, storage and calls
-- Gas: fee ≥ 1 coin per 1,000,000 gas, at most 20 M per transaction and 200 M per block; a failing call pays its fee and changes nothing else
+- Gas: fee ≥ 1 coin per 1,000,000 gas, at most 20 M per transaction and 100 M per block; a failing call pays its fee and changes nothing else
 - Deterministic by construction: pinned interpreter (wasmi 2.0.6), eager compilation, no floating point, 1 MiB memory, receipts in the state root (rules in `docs/PROTOCOL_SPEC.md` §16)
-- `./testnet-contracts.sh` runs it live on 4 validators. Not yet: calls between contracts, upgrades, a Merkle state root
+- State root (protocol 3): Merkle trees over every growing map, so a block costs hashing for what it changed, not for the whole state (1,000,000 accounts: 5 ms per block instead of 175 ms)
+- `./testnet-contracts.sh` runs it live on 4 validators. Not yet: contract upgrades, an outside review of the gas table
 
 ## Public testnet features (since v0.5)
 - Peer discovery: give a node one `--seeds` address; it learns and dials the rest, and remembers peers across restarts
@@ -104,7 +106,7 @@ Full internal pre-audit review, fixed and open findings: docs/AUDIT_PREP.md
 - `init --validators N` generates every genesis key on one machine (testnet only); use `init --pubkeys` so each operator keeps their own key
 - Validator set capped at 100; protocol-1 chains still pay delegators one by one each block (protocol 2 and later use a reward index)
 - Anchors are published manually; one is on Bitcoin testnet4, none on mainnet. Confirmation is checked by SPV proof (see above), not by a full Bitcoin node
-- Contracts (protocol 3): the gas table is not benchmarked yet, contract storage is hashed in full every block (needs a Merkle state root), no calls between contracts
+- Contracts (protocol 3): gas table benchmarked on one machine only; the state is still copied in full once per block (a persistent map would remove that)
 - Consensus: lock violations (amnesia) are not slashable; large validator sets need vote aggregation (full list in docs/SECURITY.md)
 - Blocks are capped at 1,000 txs by consensus (honest leaders propose at most 300). Load tests so far are one 2-core machine; see docs/WHITEPAPER.md section 9
 - Signatures are still 3.3 KB each; see COMPRESSION.md (votes now stored once; next ML-DSA-44, Falcon, then STARK aggregation)

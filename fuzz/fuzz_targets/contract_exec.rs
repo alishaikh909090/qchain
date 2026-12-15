@@ -1,5 +1,6 @@
 //! Contracts (protocol 3) under hostile input: arbitrary WebAssembly deployed and called, and
-//! random call sequences against the example contracts (counter, token, piggy bank). Signatures are
+//! random call sequences against the example contracts (counter, token, piggy bank, and a dripper
+//! that calls the token). Signatures are
 //! skipped (`apply_tx_sig_checked`): the target is the VM and the accounting around it.
 //! After every transaction:
 //!   - nothing panics (a crash here would stop every validator);
@@ -21,9 +22,10 @@ const CID: u32 = 78;
 const COUNTER: &[u8] = include_bytes!("../../contracts/build/counter.wasm");
 const TOKEN: &[u8] = include_bytes!("../../contracts/build/token.wasm");
 const PIGGY: &[u8] = include_bytes!("../../contracts/build/piggybank.wasm");
+const DRIPPER: &[u8] = include_bytes!("../../contracts/build/dripper.wasm");
 const METHODS: &[&str] = &[
     "increment", "count", "transfer", "balance_of", "name", "total_supply", "deposit", "withdraw",
-    "deposit_of", "f", "g", "run", "memory", "init", "",
+    "deposit_of", "drip", "left", "f", "g", "run", "memory", "init", "",
 ];
 
 struct Fixture {
@@ -81,6 +83,28 @@ fn fixture() -> &'static Fixture {
             assert!(state.v3.receipts.last().unwrap().ok);
             contracts.push(vm::contract_address(&deployer.address(), n as u64));
         }
+        // a dripper on the token, funded with 500 tokens: calls between contracts
+        let token = contracts[1];
+        let t = tx(
+            deployer,
+            3,
+            TxKind::Deploy { code: DRIPPER.to_vec(), input: token.to_vec(), gas: 2_000_000 },
+            2,
+        );
+        apply_tx_sig_checked(&mut state, &t, CID, &keys[0].address(), 1).unwrap();
+        assert!(state.v3.receipts.last().unwrap().ok);
+        let dripper = vm::contract_address(&deployer.address(), 3);
+        let mut arg = dripper.to_vec();
+        arg.extend(500u64.to_le_bytes());
+        let t = tx(
+            deployer,
+            4,
+            TxKind::Call { contract: token, method: "transfer".into(), input: arg, amount: 0, gas: 2_000_000 },
+            2,
+        );
+        apply_tx_sig_checked(&mut state, &t, CID, &keys[0].address(), 1).unwrap();
+        assert!(state.v3.receipts.last().unwrap().ok);
+        contracts.push(dripper);
         Fixture {
             keys,
             state,
@@ -128,16 +152,18 @@ fn check(f: &Fixture, s: &mut State, t: &Tx) {
                 expect.accounts.entry(f.keys[0].address()).or_default().balance += t.body.fee;
                 expect.v3.receipts = s.v3.receipts.clone();
                 // a failed call puts back the storage map it took out (possibly as a new entry)
-                for (c, st) in &s.v3.storage {
+                for (c, st) in s.v3.storage.iter() {
                     let old = before.v3.storage.get(c).cloned().unwrap_or_default();
                     assert_eq!(**st, *old, "failed contract changed storage");
-                    expect.v3.storage.insert(*c, st.clone());
                 }
+                expect.v3.storage = s.v3.storage.clone();
                 assert_eq!(*s, expect, "failed contract changed more than fee and nonce");
             }
         }
     }
     assert_eq!(f.supply + s.minted - s.burned, s.supply(), "supply conservation");
+    let fresh: State = qchain::codec::from_slice(&qchain::codec::to_vec(&*s).unwrap()).unwrap();
+    assert_eq!(state_root(&fresh), state_root(s), "incremental state root");
 }
 
 fuzz_target!(|data: &[u8]| {

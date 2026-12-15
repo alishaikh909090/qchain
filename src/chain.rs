@@ -11,7 +11,7 @@
 use crate::consensus::VoteKind;
 use crate::crypto::*;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 pub const MIN_STAKE: u64 = 10_000;
 /// At most this many validators are active (the eligible ones with the most stake; ties go to the
@@ -427,13 +427,36 @@ pub struct Unbond {
     pub release: u64,
 }
 
+/// State maps keep a Merkle root up to date as they change (`smt::TMap`); protocol 3 state roots
+/// are made from those roots, so a block costs hashing in proportion to what it changed.
+pub type Accounts = crate::smt::TMap<Address, Account, 1>;
+pub type Validators = crate::smt::TMap<Address, ValInfo, 2>;
+pub type Delegations = crate::smt::TMap<(Address, Address), u64, 3>;
+
+impl crate::smt::Leaf for Account {
+    /// The key is committed through the address (see `state_root`), not hashed again.
+    fn leaf_bytes(&self) -> Vec<u8> {
+        crate::codec::to_vec(&(self.balance, self.nonce, self.pk.is_some())).unwrap()
+    }
+}
+impl crate::smt::Leaf for ValInfo {
+    fn leaf_bytes(&self) -> Vec<u8> {
+        crate::codec::to_vec(self).unwrap()
+    }
+}
+impl crate::smt::Leaf for SignWindow {
+    fn leaf_bytes(&self) -> Vec<u8> {
+        crate::codec::to_vec(self).unwrap()
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct State {
-    pub accounts: BTreeMap<Address, Account>,
-    pub validators: BTreeMap<Address, ValInfo>,
+    pub accounts: Accounts,
+    pub validators: Validators,
     pub unbonding: Vec<Unbond>,
     /// (validator, delegator) -> amount
-    pub delegations: BTreeMap<(Address, Address), u64>,
+    pub delegations: Delegations,
     pub minted: u64,
     pub burned: u64,
     /// Rule set: 1 = the original rules (chains made up to v0.16), 2 = v0.17 rules. Fixed at genesis.
@@ -449,10 +472,10 @@ pub struct State {
 /// copying the state does not copy every contract's code and storage.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct StateV3 {
-    pub contracts: BTreeMap<Address, crate::vm::ContractInfo>,
-    /// code hash (SHA3-256 of the code) -> code
-    pub code: BTreeMap<Hash, std::sync::Arc<Vec<u8>>>,
-    pub storage: BTreeMap<Address, std::sync::Arc<crate::vm::Storage>>,
+    pub contracts: crate::vm::Contracts,
+    /// code hash (SHA3-256 of the code) -> code (committed by its hash alone)
+    pub code: crate::vm::Code,
+    pub storage: crate::smt::StorageMap,
     /// Receipts of the contract transactions in the current block, in block order.
     pub receipts: Vec<crate::vm::Receipt>,
 }
@@ -461,13 +484,13 @@ pub struct StateV3 {
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct StateV2 {
     /// validator -> rewards earned so far per delegated coin, times 2^REWARD_SCALE_BITS
-    pub reward_index: BTreeMap<Address, u128>,
+    pub reward_index: crate::smt::TMap<Address, u128, 4>,
     /// (validator, delegator) -> the validator's reward_index when this delegation last settled
-    pub deleg_index: BTreeMap<(Address, Address), u128>,
+    pub deleg_index: crate::smt::TMap<(Address, Address), u128, 5>,
     /// minted rewards owed to delegators but not yet paid out (part of the supply)
     pub reward_pool: u64,
     /// validator -> its record over the last DOWNTIME_WINDOW blocks it was expected to sign
-    pub signing: BTreeMap<Address, SignWindow>,
+    pub signing: crate::smt::TMap<Address, SignWindow, 6>,
 }
 
 /// One bit per block (1 = missed), newest in bit 0.
@@ -576,13 +599,17 @@ pub fn select_active<'a>(
     v
 }
 
-/// Commitment to the whole state. Accounts are hashed as (address, balance, nonce, has_pk) instead
+/// Commitment to the whole state. Protocols 1 and 2 hash the state in full; protocol 3 combines
+/// Merkle roots (`state_root_v3`). Accounts are committed as (address, balance, nonce, has_pk) instead
 /// of with their 1,952-byte public key: a stored key always hashes to its account's address (it is
 /// only ever stored after `resolve_pk` checked that), so the address already commits to it. This
 /// cuts the bytes hashed per account from ~2 KB to 49. Validators, unbonding entries, delegations
 /// and supply counters are committed in full.
 pub fn state_root(s: &State) -> Hash {
     use sha3::{Digest, Sha3_256};
+    if s.protocol >= 3 {
+        return state_root_v3(s);
+    }
     let mut h = Sha3_256::new();
     h.update(b"qchain-state-root-v2");
     h.update((s.accounts.len() as u64).to_le_bytes());
@@ -606,15 +633,51 @@ pub fn state_root(s: &State) -> Hash {
         // protocol 1 roots are unchanged, so chains made by earlier versions still verify
         h.update(crate::codec::to_vec(&(s.protocol, &s.v2)).unwrap());
     }
-    if s.protocol >= 3 {
-        // code is committed by its hash (the key of `code`), storage and receipts in full
-        let code_hashes: Vec<&Hash> = s.v3.code.keys().collect();
-        h.update(
-            crate::codec::to_vec(&(&s.v3.contracts, code_hashes, &s.v3.storage, &s.v3.receipts))
-                .unwrap(),
-        );
-    }
+    // these protocols hash everything above; the incremental trees are not used, so drop their
+    // change lists (otherwise they would grow forever)
+    s.accounts.forget_changes();
+    s.validators.forget_changes();
+    s.delegations.forget_changes();
+    s.v2.reward_index.forget_changes();
+    s.v2.deleg_index.forget_changes();
+    s.v2.signing.forget_changes();
+    s.v3.contracts.forget_changes();
+    s.v3.code.forget_changes();
+    s.v3.storage.forget_changes();
     h.finalize().into()
+}
+
+/// Protocol 3: every map that can grow without bound is committed by its incrementally maintained
+/// Merkle root (`smt`), so the root costs hashing in proportion to what changed, not to the size of
+/// the state. What is hashed in full is bounded by recent blocks: the unbonding queue (entries live
+/// UNBOND_BLOCKS), the counters, and the current block's receipts.
+fn state_root_v3(s: &State) -> Hash {
+    let mut m = b"qchain-state-root-v3".to_vec();
+    for r in [
+        s.accounts.root(),
+        s.validators.root(),
+        s.delegations.root(),
+        s.v2.reward_index.root(),
+        s.v2.deleg_index.root(),
+        s.v2.signing.root(),
+        s.v3.contracts.root(),
+        s.v3.code.root(),
+        s.v3.storage.root(),
+    ] {
+        m.extend_from_slice(&r);
+    }
+    m.extend(
+        crate::codec::to_vec(&(
+            &s.unbonding,
+            s.minted,
+            s.burned,
+            s.v2.reward_pool,
+            s.protocol,
+            &s.v3.receipts,
+        ))
+        .unwrap(),
+    );
+    sha3(&m)
 }
 
 pub fn tx_root(txs: &[Tx]) -> Hash {
@@ -1074,35 +1137,6 @@ pub fn contract_load(tx: &Tx) -> (u64, usize) {
     }
 }
 
-/// Credit a contract the coins sent to it, then make its payouts. All or nothing.
-fn settle_contract(
-    s: &mut State,
-    contract: &Address,
-    value: u64,
-    transfers: &[(Address, u64)],
-) -> Result<(), Reject> {
-    let mut bal: BTreeMap<Address, u64> = BTreeMap::new();
-    let get = |s: &State, bal: &BTreeMap<Address, u64>, a: &Address| {
-        bal.get(a).copied().unwrap_or_else(|| s.acct(a).balance)
-    };
-    let c = get(s, &bal, contract)
-        .checked_add(value)
-        .ok_or(Reject::Overflow)?;
-    bal.insert(*contract, c);
-    for (to, amt) in transfers {
-        let c = get(s, &bal, contract)
-            .checked_sub(*amt)
-            .ok_or(Reject::InsufficientFunds)?;
-        bal.insert(*contract, c);
-        let t = get(s, &bal, to).checked_add(*amt).ok_or(Reject::Overflow)?;
-        bal.insert(*to, t);
-    }
-    for (a, b) in bal {
-        s.accounts.entry(a).or_default().balance = b;
-    }
-    Ok(())
-}
-
 /// Protocol 3: Deploy and Call. Err = invalid transaction (not included, state untouched). Ok =
 /// included: the fee and the nonce are always taken; whether the contract ran successfully is in
 /// the receipt (`state.v3.receipts`). A failed contract keeps nothing but the fee.
@@ -1170,38 +1204,39 @@ fn apply_contract_tx(
         return Ok(());
     }
 
-    let mut new_contract = None;
-    let out = match &tx.body.kind {
+    let mut world = crate::vm::World::new(
+        std::mem::take(&mut s.accounts),
+        std::mem::take(&mut s.v3.contracts),
+        std::mem::take(&mut s.v3.code),
+        std::mem::take(&mut s.v3.storage),
+        height,
+        false,
+    );
+    // for a deploy: (address, code hash, whether the code is new)
+    let mut created: Option<(Address, Hash, bool)> = None;
+    let (mut w, mut frame) = match &tx.body.kind {
         TxKind::Deploy { code, input, gas } => {
             let addr = vm::contract_address(&from, nonce);
             let code_hash = sha3(code);
             let upfront = vm::GAS_DEPLOY_BASE + code.len() as u64 * vm::GAS_DEPLOY_BYTE;
-            let env = vm::Env {
-                caller: from,
-                contract: addr,
-                value: 0,
-                balance: s.acct(&addr).balance,
-                height,
-                input: input.clone(),
-                read_only: false,
-            };
-            let mut out = vm::execute(
-                code,
-                &code_hash,
-                Default::default(),
-                env,
-                *gas,
-                upfront,
-                vm::Entry::Init,
-            );
-            if out.ok && s.v3.contracts.contains_key(&addr) {
-                out.revert("address in use"); // needs a SHA3 collision
-            }
-            if out.ok && settle_contract(s, &addr, 0, &out.transfers).is_err() {
-                out.revert("balance overflow");
-            }
-            if out.ok {
-                s.v3.contracts.insert(
+            if world.contracts.contains_key(&addr) {
+                let f = vm::Frame {
+                    ok: false,
+                    gas_used: upfront.min(*gas),
+                    ret: vec![],
+                    error: "address in use".into(), // needs a SHA3 collision
+                };
+                (world, f)
+            } else {
+                // the contract exists while its `init` runs (so `init` can call others; nobody
+                // can call it back, it is on the call stack) and is removed again if `init` fails
+                let new_code = !world.code.contains_key(&code_hash);
+                if new_code {
+                    world
+                        .code
+                        .insert(code_hash, std::sync::Arc::new(code.clone()));
+                }
+                world.contracts.insert(
                     addr,
                     vm::ContractInfo {
                         code_hash,
@@ -1209,13 +1244,22 @@ fn apply_contract_tx(
                         height,
                     },
                 );
-                s.v3.code
-                    .entry(code_hash)
-                    .or_insert_with(|| std::sync::Arc::new(code.clone()));
-                s.v3.storage.insert(addr, std::mem::take(&mut out.storage));
-                new_contract = Some(addr);
+                world
+                    .storage
+                    .put_back(addr, Default::default(), std::iter::empty());
+                created = Some((addr, code_hash, new_code));
+                vm::run_entry(
+                    world,
+                    addr,
+                    from,
+                    0,
+                    None,
+                    input.clone(),
+                    *gas,
+                    upfront,
+                    vm::Entry::Init,
+                )
             }
-            out
         }
         TxKind::Call {
             contract,
@@ -1223,65 +1267,77 @@ fn apply_contract_tx(
             input,
             gas,
             ..
-        } => match s.v3.contracts.get(contract).map(|c| c.code_hash) {
-            None => vm::Outcome {
-                ok: false,
-                gas_used: vm::GAS_CALL_BASE.min(*gas),
-                ret: vec![],
-                events: vec![],
-                error: "no contract at this address".into(),
-                transfers: vec![],
-                storage: Default::default(),
-                undo: vec![],
-            },
-            Some(code_hash) => {
-                let code = s.v3.code[&code_hash].clone();
-                let storage = s.v3.storage.remove(contract).unwrap_or_default();
-                let env = vm::Env {
-                    caller: from,
-                    contract: *contract,
-                    value: amount,
-                    balance: s.acct(contract).balance.saturating_add(amount),
-                    height,
-                    input: input.clone(),
-                    read_only: false,
-                };
-                let mut out = vm::execute(
-                    &code,
-                    &code_hash,
-                    storage,
-                    env,
-                    *gas,
-                    vm::GAS_CALL_BASE,
-                    vm::Entry::Method(method),
-                );
-                if out.ok && settle_contract(s, contract, amount, &out.transfers).is_err() {
-                    out.revert("balance overflow");
-                }
-                s.v3.storage
-                    .insert(*contract, std::mem::take(&mut out.storage));
-                out
-            }
-        },
+        } => vm::run(
+            world,
+            *contract,
+            from,
+            amount,
+            None,
+            input.clone(),
+            *gas,
+            Some(method),
+        ),
         _ => unreachable!(),
     };
-    if !out.ok && amount > 0 {
+    // apply the coin movements; one that cannot be applied (needs a balance above u64) undoes all
+    if frame.ok {
+        let mut new = vec![];
+        for (a, d) in w.deltas() {
+            let b = w.accounts.get(a).map(|x| x.balance).unwrap_or(0) as i128 + d;
+            if !(0..=u64::MAX as i128).contains(&b) {
+                new.clear();
+                frame.ok = false;
+                break;
+            }
+            new.push((*a, b as u64));
+        }
+        if frame.ok {
+            for (a, b) in new {
+                w.accounts.entry(a).or_default().balance = b;
+            }
+        } else {
+            w.rollback_all();
+            frame = vm::Frame {
+                ok: false,
+                gas_used: frame.gas_used,
+                ret: vec![],
+                error: "balance overflow".into(),
+            };
+        }
+    }
+    if !frame.ok
+        && let Some((addr, code_hash, new_code)) = created
+    {
+        w.contracts.remove(&addr);
+        w.storage.take(&addr);
+        if new_code {
+            w.code.remove(&code_hash);
+        }
+    }
+    let events = if frame.ok { w.take_events() } else { vec![] };
+    let (accounts, contracts, code, storage) = w.into_parts();
+    s.accounts = accounts;
+    s.v3.contracts = contracts;
+    s.v3.code = code;
+    s.v3.storage = storage;
+    if !frame.ok && amount > 0 {
         s.credit(from, amount)?; // give back the coins sent with a failed call
     }
     s.v3.receipts.push(vm::Receipt {
         tx: tx.id(),
-        ok: out.ok,
-        gas_used: out.gas_used,
-        ret: out.ret,
-        events: out.events,
-        error: out.error,
-        contract: new_contract,
+        ok: frame.ok,
+        gas_used: frame.gas_used,
+        ret: frame.ret,
+        events,
+        error: frame.error,
+        contract: created.filter(|_| frame.ok).map(|c| c.0),
     });
     Ok(())
 }
 
-/// Run a contract method read-only against `s` (nothing is changed). For APIs and tools; the
-/// result is not part of consensus. `height` is what the contract sees as the block height.
+/// Run a contract method read-only against `s` (nothing is changed; it may call other contracts,
+/// read-only too). For APIs and tools; the result is not part of consensus. `height` is what the
+/// contracts see as the block height. Copies the account map (O(accounts)).
 pub fn view_call(
     s: &State,
     contract: &Address,
@@ -1289,40 +1345,39 @@ pub fn view_call(
     input: Vec<u8>,
     caller: Address,
     height: u64,
-) -> Result<crate::vm::Outcome, &'static str> {
+) -> Result<crate::vm::Frame, &'static str> {
     use crate::vm;
     if s.protocol < 3 {
         return Err("this chain has no contracts (protocol 3 needed)");
     }
-    let info =
-        s.v3.contracts
-            .get(contract)
-            .ok_or("no contract at this address")?;
+    if !s.v3.contracts.contains_key(contract) {
+        return Err("no contract at this address");
+    }
     if method.is_empty() || method == "init" || method.len() > vm::MAX_METHOD_BYTES {
         return Err("bad method name");
     }
     if input.len() > vm::MAX_INPUT_BYTES {
         return Err("input too long");
     }
-    let code = s.v3.code.get(&info.code_hash).ok_or("code missing")?;
-    let env = vm::Env {
-        caller,
-        contract: *contract,
-        value: 0,
-        balance: s.acct(contract).balance,
+    let world = vm::World::new(
+        s.accounts.clone(),
+        s.v3.contracts.clone(),
+        s.v3.code.clone(),
+        s.v3.storage.clone(),
         height,
+        true,
+    );
+    Ok(vm::run(
+        world,
+        *contract,
+        caller,
+        0,
+        None,
         input,
-        read_only: true,
-    };
-    Ok(vm::execute(
-        code,
-        &info.code_hash,
-        s.v3.storage.get(contract).cloned().unwrap_or_default(),
-        env,
         vm::VIEW_GAS,
-        vm::GAS_CALL_BASE,
-        vm::Entry::Method(method),
-    ))
+        Some(method),
+    )
+    .1)
 }
 
 /// Protocol 2 downtime penalty: DOWNTIME_SLASH_BPS of own stake and of every delegation, then
@@ -1370,13 +1425,17 @@ pub fn begin_block(
         s.credit(o, a)?;
     }
     // 1b. announced commission increases that have come due
-    for v in s.validators.values_mut() {
-        if let Some((bps, at)) = v.pending_commission
-            && at <= height
-        {
-            v.commission_bps = bps;
-            v.pending_commission = None;
-        }
+    // (only the validators that change are touched, so the state root tracks just those)
+    let due: Vec<Address> = s
+        .validators
+        .iter()
+        .filter(|(_, v)| v.pending_commission.is_some_and(|(_, at)| at <= height))
+        .map(|(a, _)| *a)
+        .collect();
+    for a in due {
+        let v = s.validators.get_mut(&a).unwrap();
+        v.commission_bps = v.pending_commission.unwrap().0;
+        v.pending_commission = None;
     }
     // 2. downtime: who failed to sign the previous block?
     if height > 1 && s.v2() {

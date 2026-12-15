@@ -67,6 +67,9 @@ fn compute(tx_sig: &[u8], vote_sig: &[u8]) -> Value {
         input: b"hi".to_vec(),
         gas: 2_000_000,
     };
+    let smt_entries: std::collections::BTreeMap<Hash, Hash> = (0u64..5)
+        .map(|i| (sha3(&i.to_le_bytes()), sha3(&(i + 100).to_le_bytes())))
+        .collect();
     let gas_fees: Vec<Value> = [1u64, 999_999, 1_000_000, 1_000_001, 20_000_000]
         .iter()
         .map(|g| json!([g, crate::vm::gas_fee(*g)]))
@@ -132,6 +135,12 @@ fn compute(tx_sig: &[u8], vote_sig: &[u8]) -> Value {
                 "state_root": h(&state_root(&c3.state)),
                 "genesis_block_hash": h(&c3.tip().header.hash()),
             },
+        },
+        "merkle_tree": {
+            "about": "smt.rs: crit-bit Merkle tree; entries are (key, value hash) with key i = SHA3(u64 LE i), value = SHA3(u64 LE i+100)",
+            "entries": smt_entries.iter().map(|(k, v)| json!([h(k), h(v)])).collect::<Vec<_>>(),
+            "root": h(&crate::smt::root_of(&smt_entries)),
+            "tree_key_account_of_key_1": h(&crate::smt::tree_key(1, &key(1).address())),
         },
         "contracts": {
             "deploy": {"code": "0061736d01000000", "input": h(b"hi"), "gas": 2_000_000,

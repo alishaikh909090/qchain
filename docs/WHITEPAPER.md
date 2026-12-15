@@ -1,4 +1,4 @@
-# qchain technical whitepaper (v0.18.0)
+# qchain technical whitepaper (v0.18.1)
 
 Status: research prototype. Not audited, not production-ready, no real value should ever depend on it.
 This document describes what the code in this repository does; anything not implemented is listed in
@@ -56,8 +56,12 @@ Transaction kinds: `Transfer`, `Stake`, `Unstake`, `Unjail`, `Delegate`, `Undele
 Block rules beyond execution: at most `MAX_BLOCK_TXS` = 1,000 transactions (honest leaders propose at most
 300), and header time may not be earlier than the parent's.
 
-State root: SHA3-256 over a domain tag, then every account as (address, balance, nonce, has-key flag) in
-address order, then the full validator set, unbonding queue, delegations and supply counters. The public key
+State root (protocols 1 and 2): SHA3-256 over a domain tag, then every account as (address, balance,
+nonce, has-key flag) in address order, then the full validator set, unbonding queue, delegations and
+supply counters. Protocol 3 replaces the full hash by the roots of Merkle crit-bit trees, one per map
+(accounts, validators, delegations, reward records, contracts, code, contract storage), kept up to date
+as the maps change, so a block costs hashing for what it changed: at 1,000,000 accounts with 300
+changed, 5 ms instead of 175 ms. The public key
 itself is not hashed: a key is stored only after it was checked to hash to the account address, so the
 address commits to it. This made the root 35x cheaper (2 ms instead of 72 ms at 10,000 accounts).
 
@@ -70,10 +74,11 @@ enable `overflow-checks`.
 Contracts are WebAssembly modules, written in Rust with the `qchain-sdk` crate (`contracts/`), deployed
 with a `Deploy` transaction and run with `Call`. Every validator runs them in the wasmi interpreter with
 fuel metering: the transaction buys gas (fee ≥ 1 coin per 1,000,000 gas, at most 20 M per transaction and
-200 M per block) and the contract stops when it runs out. A contract has its own key-value storage and
+100 M per block) and the contract stops when it runs out. A contract has its own key-value storage and
 coin balance, sees its caller, the coins sent and the block height, can pay out its own coins, return
-bytes and record events. It cannot see other contracts or accounts, and there are no calls between
-contracts in this version.
+bytes, record events, and call other contracts (the callee sees it as the caller; a failed callee is
+undone on its own; a contract that is already running cannot be called again, which rules out
+re-entrancy attacks; at most 8 contracts deep). It cannot read other contracts' storage directly.
 
 What keeps validators in agreement: the interpreter is pinned to one version (its fuel costs are the
 gas schedule), modules are compiled eagerly so cost never depends on history, floating point and other
@@ -83,7 +88,7 @@ A failing call keeps its fee and undoes everything else. Contract addresses are
 `SHA3("qchain/contract/v1" ‖ deployer ‖ nonce)`, so no key controls one. Full rules: PROTOCOL_SPEC §16.
 
 Example contracts: a counter, a fixed-supply token and a piggy bank that holds real coins. On a local
-4-validator network a token transfer used 84,272 gas and finalized in about one second; a call that
+4-validator network a token transfer used 158,618 gas and finalized in about one second; a call that
 overspent its tokens was refused by the contract and cost the sender only the 2-coin fee
 (`testnet-contracts.sh`).
 

@@ -1,4 +1,4 @@
-# Pre-audit review (v0.15.0 – v0.18.0)
+# Pre-audit review (v0.15.0 – v0.18.1)
 
 An internal review done before engaging an external auditor. It is **not an audit**: it was done by the
 same team that wrote the code, in one pass, and it will have missed things. Its purpose is to remove the
@@ -83,7 +83,7 @@ Design choices made for that:
   cost would depend on history); no floats (NaN bit patterns can differ between CPUs), no SIMD, threads,
   64-bit or multiple memories, tail calls or start functions; errors in receipts are our own fixed
   strings, not engine messages; receipts are in the state root.
-- **Bounded work.** Gas per transaction (20 M) and per block (200 M, counted from gas limits before
+- **Bounded work.** Gas per transaction (20 M) and per block (100 M, counted from gas limits before
   anything runs), code 64 KiB, input 16 KiB, contract bytes per block 1 MiB, memory 1 MiB, call depth
   256, events, payouts and return values capped. The mempool does not run contracts (validity does not
   depend on what the code does), so pending transactions cost no VM time; a failing contract still pays.
@@ -95,6 +95,15 @@ Design choices made for that:
 | # | Area | Finding | Fix | Test |
 |---|------|---------|-----|------|
 | F23 | Contracts | **A contract could crash every node.** wasmi's default instruction dispatch chains handlers as tail calls and relies on the optimizer to turn them into jumps. In a debug build a contract running a plain loop overflowed the native stack and aborted the process (found by our own hostile-module test during development, before any release). Whether a release build is affected depends on what the optimizer does on that target; safety must not depend on it | wasmi built with `portable-dispatch` (an interpreter loop), in every build | `hostile_modules_fail_cleanly` (endless loop, deep recursion, memory abuse, bad pointers, …) passes in debug and release builds; `contract_exec` fuzz target |
+
+| F24 | Contracts / DoS | (gas benchmark, v0.18.1) Calling a contract no node had compiled recently cost 20,000 gas but about 1.3 ms of compilation (64 ns per gas, 30x the slowest instruction loop), so a block of calls to many large contracts could take seconds | Every call pays 16 gas per byte of the callee's code (charged always, so the cost does not depend on a node's cache); calls and indirect calls cost 3 and 6 fuel; block gas 100 M | `gas_benchmark` (ignored test): worst case about 2 ns per gas |
+| F25 | State root | (fuzzing, v0.18.1, before any release) A Merkle tree whose change list had been dropped (protocols 1 and 2 do not use the trees) stayed out of step if the trees were later used; only reachable by changing a state's protocol, which a chain never does | A tree whose changes were dropped is rebuilt from its map when its root is next needed | `state_machine` fuzz target (checks incremental root = root from scratch after every step); `tmap_root_tracks_every_kind_of_change` |
+
+v0.18.1 also adds calls between contracts (a transaction-wide ledger of coin movements, storage undo
+log and event list, undone to a checkpoint when a callee fails; no re-entrancy; depth 8) and the
+Merkle state root (`src/smt.rs`; incremental, checked against a from-scratch rebuild after every
+block in all scenario tests and fuzz targets, and against an independent JavaScript implementation in
+the conformance vectors).
 
 Not done for contracts (see also O11–O14): an outside review of the gas table against worst-case host
 function and instruction costs, a benchmark of the slowest valid block, and a long fuzzing run.
@@ -131,6 +140,10 @@ contracts) and runs random call sequences against the examples; it checks no pan
 transactions change nothing, the supply identity, that a failed contract changes only the sender's fee
 and nonce, and that running a transaction twice from the same state gives the same state root. First
 run: 9,169 executions in 5 minutes (each runs contracts with up to 12.8 M gas, twice), 0 crashes.
+v0.18.1 adds a dripper that calls the token to its fixture, and both `contract_exec` and
+`state_machine` (now all three protocols) check after every step that the incremental state root
+equals one rebuilt from scratch. That check found F25 within 42 executions; after the fix,
+`state_machine` 6,864 and `contract_exec` 2,565 executions (5 minutes each), 0 crashes.
 
 About 187 million executions in total before v0.18. Still short of what an auditor would run (days), and
 `state_machine` remains the slowest target (every step re-encodes the state to check that refused
@@ -157,10 +170,11 @@ multi-round consensus; consensus is covered by the unit tests and the live Byzan
 | O8 | — | Cryptography | `fips203`, `fips204` and `@noble/post-quantum` match NIST's ACVP vectors (see CRYPTO_PROOF.md) but are not audited libraries, and their timing side channels have not been assessed. |
 | O9 | Low | Privacy | The responder's long-term identity key is sent before the initiator authenticates. |
 | O10 | — | Long-range | A new node without a checkpoint file can still be fed a long-range fork (weak subjectivity). Bitcoin anchoring narrows this only for nodes that load checkpoints. SPV proofs show work, not that headers are Bitcoin's best chain. |
-| O11 | Medium | Contracts | The gas table is a first estimate. Host functions are priced by hand and instructions use wasmi's default fuel costs; neither has been benchmarked against the slowest inputs, so a block of 200 M gas may take longer than intended on slow validators. |
-| O12 | Medium | Contracts / scale | Contract storage and receipts are hashed in full into every block's state root, so the cost of each block grows with total contract storage (copies of the state share contract storage until it changes). A Merkle (incremental) state root is the fix; it would be protocol 4. |
+| O11 | Low | Contracts | (Mostly addressed in v0.18.1.) `gas_benchmark` measures the slowest instruction loops, host calls, instantiation and uncached compilation; the worst case is about 2 ns per gas on a 2-core cloud machine (indirect calls), so a full 100 M-gas block costs a validator about 0.2 s. Not covered: other machines (ARM, slow laptops), adversarial modules searched for slow paths in the interpreter, and an outside review of the table. |
+| O12 | Low | Scale | (Root fixed in v0.18.1: protocol 3 state roots are incremental Merkle roots.) The state is still copied once per block (`validate_proposal`, the mempool re-check) and for every read-only contract call, which is O(accounts); a persistent (structure-sharing) map would make copies O(1). |
 | O13 | Low | Contracts | `OutOfSystemMemory` is the one engine trap that depends on the machine, not the code. With memory capped at 1 MiB per call it should not occur, but a node that ran out of host memory mid-call would compute a different result. |
-| O14 | Low | Contracts / HTTP API | Read-only calls (`POST /api/view`, P2P `View`) run on the node's main thread with up to 5 M gas, limited only by the per-IP and per-peer rate limits. Run public APIs on non-validator nodes. |
+| O14 | Low | Contracts / HTTP API | Read-only calls (`POST /api/view`, P2P `View`) run on the node's main thread with up to 5 M gas and copy the account map, limited only by the per-IP and per-peer rate limits. Run public APIs on non-validator nodes. |
+| O15 | — | Contracts | By design for now: no contract upgrades or self-destruct, no storage rent, unused gas is not refunded, a callee's error text is not passed to its caller (only a status). |
 
 ## What was checked and found sound (to the reviewer's reading)
 

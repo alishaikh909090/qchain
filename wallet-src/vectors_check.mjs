@@ -88,9 +88,30 @@ check('leader of height 1, round 1', hex(vals[(start + 1) % vals.length].a), g.p
 
 // protocol 3 (contracts): genesis, state root, transaction kinds, contract addresses, gas fee
 check('genesis.bin protocol 3 (sha3) = protocol-1 bytes || u32 3', hex(sha3_256(cat(gv1, u32(3)))), g.protocol_3.genesis_bin_sha3);
-const v3empty = cat(u64(0), u64(0), u64(0), u64(0)); // contracts, code hashes, storage, receipts
-const root3 = sha3_256(cat(enc.encode('qchain-state-root-v2'), u64(accts.length), ...accts.map((x) => cat(x.a, u64(x.bal), u64(0), Uint8Array.of(0))), rest, u32(3), v2empty, v3empty));
-check('state root, protocol 3 (+ encode((3, v2)) + encode(empty contract state))', hex(root3), g.protocol_3.state_root);
+// Merkle crit-bit tree (spec §4): leaf = SHA3(0 || key || value hash), inner = SHA3(1 || split bit u16 BE || left || right)
+const bitAt = (k, i) => (k[i >> 3] >> (7 - (i & 7))) & 1;
+const firstDiff = (a, b) => { for (let i = 0; i < 32; i++) if (a[i] !== b[i]) return i * 8 + Math.clz32(a[i] ^ b[i]) - 24; return -1; };
+function smtRoot(entries) {
+  if (!entries.length) return new Uint8Array(32);
+  const e = [...entries].sort((x, y) => lt(x[0], y[0]));
+  const build = (e) => {
+    if (e.length === 1) return sha3_256(cat(Uint8Array.of(0), e[0][0], e[0][1]));
+    const s = firstDiff(e[0][0], e[e.length - 1][0]), mid = e.findIndex((x) => bitAt(x[0], s) === 1);
+    return sha3_256(cat(Uint8Array.of(1, s >> 8, s & 255), build(e.slice(0, mid)), build(e.slice(mid))));
+  };
+  return build(e);
+}
+const M = V.merkle_tree;
+check('Merkle tree root of 5 entries', hex(smtRoot(M.entries.map(([k, v]) => [unhex(k), unhex(v)]))), M.root);
+const treeKey = (tag, keyBytes) => sha3_256(cat(enc.encode('qchain/smt/v1'), Uint8Array.of(tag), keyBytes));
+check('tree key of an account = SHA3("qchain/smt/v1" || 1 || address)', hex(treeKey(1, unhex(kp(1).address))), M.tree_key_account_of_key_1);
+// protocol 3 state root: the roots of the nine trees, then encode((unbonding, minted, burned, reward_pool, protocol, receipts))
+const acctTree = smtRoot(accts.map((x) => [treeKey(1, x.a), sha3_256(cat(u64(x.bal), u64(0), Uint8Array.of(0)))]));
+const valTree = smtRoot(vals.map((v) => [treeKey(2, v.a), sha3_256(valInfo(v))]));
+const zero = new Uint8Array(32);
+const root3 = sha3_256(cat(enc.encode('qchain-state-root-v3'), acctTree, valTree, zero, zero, zero, zero, zero, zero, zero,
+  u64(0), u64(0), u64(0), u64(0), u32(3), u64(0)));
+check('state root, protocol 3 (Merkle roots of accounts and validators, seven empty trees, counters)', hex(root3), g.protocol_3.state_root);
 check('genesis block hash, protocol 3', hex(sha3_256(header(root3))), g.protocol_3.genesis_block_hash);
 const C = V.contracts, vecb = (b) => cat(u64(b.length), b);
 const dep = C.deploy, cl = C.call;

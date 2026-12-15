@@ -12,19 +12,41 @@ WebAssembly, deployed with one transaction and called with others. Testnet softw
 - return bytes to the caller and record events in the transaction's receipt;
 - stop with an error (`abort`), which undoes everything the call did.
 
-It cannot call other contracts (not in this version), read other accounts or contracts, use floating
-point, or run past its gas.
+It can also call other contracts (`call`), which see it as their caller. It cannot read other
+accounts' or contracts' storage directly, use floating point, or run past its gas.
+
+## Calling other contracts
+
+```rust
+match qchain_sdk::call(&token, "transfer", &arg, 0, 0) {   // amount 0, gas 0 = all that is left
+    Ok(returned) => { /* the callee succeeded */ }
+    Err(e) => qchain_sdk::abort("token transfer failed"),  // aborting also undoes what the callee did
+}
+```
+
+- The callee runs with this contract as `caller()`, so a token sees the calling contract as the sender.
+- A callee that fails is undone on its own and the caller keeps running; the caller decides what to do.
+- No re-entrancy: a contract that is already running higher up the call stack cannot be called again
+  (`CallError::Reentrant`), so a callee can never call back into a half-finished caller.
+- At most 8 contracts on the call stack; a call costs 5,000 gas plus the callee's own costs.
+- Events from every contract in the transaction go into the receipt, each with the contract that
+  emitted it.
+
+The **dripper** example is a token faucet built this way: `drip` pays 100 tokens by calling the token's
+`transfer`.
 
 ## Gas and fees
 
 Every contract transaction says how much gas it buys; the fee must be at least
 `ceil(gas / 1,000,000)` coins, so 2,000,000 gas costs 2 coins. The whole fee goes to the block's
 proposer whether the contract succeeds or not, and unused gas is not refunded. A transaction may buy
-at most 20,000,000 gas and a block may hold contract transactions worth 200,000,000 gas in total.
+at most 20,000,000 gas and a block may hold contract transactions worth 100,000,000 gas in total.
 
-Roughly: one WebAssembly instruction is one unit of gas; a call costs 20,000 before any code runs; a
+Roughly: one WebAssembly instruction is one unit of gas (calls 3, indirect calls 6); a call costs
+20,000 plus 16 per byte of the contract's code before any code runs (that pays for compiling it); a
 deploy costs 100,000 plus 100 per byte of code; a storage write costs 20,000 plus 100 per byte of key
-and value. All costs are in `src/vm.rs`. The example counter's `increment` uses about 50,000 gas.
+and value. All costs are in `src/vm.rs`. The example counter's `increment` uses about 65,000 gas, a token
+transfer about 160,000. Small contracts are cheaper to call.
 
 ## Writing one
 
@@ -49,13 +71,13 @@ pub extern "C" fn increment() {             // a method: takes and returns nothi
   32 KiB stack and size-optimised release builds (a contract may use 1 MiB of memory in all).
 
 Examples in `examples/`: **counter**, **token** (fixed-supply fungible token: `transfer`,
-`balance_of`, `name`, `total_supply`) and **piggybank** (holds real coins: `deposit` with coins
-attached, `withdraw` your own).
+`balance_of`, `name`, `total_supply`), **piggybank** (holds real coins: `deposit` with coins
+attached, `withdraw` your own) and **dripper** (a token faucet that calls the token).
 
 ## Building
 
     rustup target add wasm32-unknown-unknown
-    ./build.sh            # writes build/counter.wasm, build/token.wasm, build/piggybank.wasm
+    ./build.sh            # writes build/counter.wasm, token.wasm, piggybank.wasm, dripper.wasm
 
 Without the wasm target, `build.sh` compiles Rust's core library from source instead (needs the
 `rust-src` component). The `.wasm` files in `build/` are the ones the tests and `qchain selftest` use.
@@ -80,8 +102,8 @@ HTTP API: `GET /api/contract/<address>`, `GET /api/receipt/<tx id>`, and
 
 ## When a call fails
 
-The fee and the sender's nonce are used; everything else is undone: storage writes, payouts, events,
-and the coins sent with the call go back to the sender. The receipt says why (for example
+The fee and the sender's nonce are used; everything else is undone: storage writes (of every contract
+it called, too), payouts, events, and the coins sent with the call go back to the sender. The receipt says why (for example
 `abort: insufficient token balance`, `out of gas`, `trap: unreachable`, `no such method`).
 
 ## Rules that keep every node in agreement
@@ -93,5 +115,5 @@ Contract results are part of consensus, so they must be identical on every valid
 - Modules are compiled eagerly, so the cost of a call never depends on what ran before it.
 - Floating point, SIMD, threads, 64-bit memory, several memories, tail calls and start functions are
   refused at deploy.
-- Memory is capped at 1 MiB, call depth at 256.
+- Memory is capped at 1 MiB, call depth at 256 inside a contract and 8 contracts on the call stack.
 - Receipts (success, gas used, return value, events, error) are part of the state root.

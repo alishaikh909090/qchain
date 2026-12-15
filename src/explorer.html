@@ -399,7 +399,7 @@ function contractTx(t) {
     <dt>Input</dt><dd>${showBytes(k.input)}</dd>
     <dt>Gas</dt><dd>${r ? fmt(r.gas_used) + ' used of ' : ''}${fmt(k.gas)} bought</dd>
     ${r && r.ok ? `<dt>Returned</dt><dd>${showBytes(r.return, r.return_text)}</dd>` : ''}
-    ${r && r.events.length ? `<dt>Events</dt><dd>${r.events.map((e) => `<div><b>${esc(e.topic_text || e.topic)}</b> <span class="mono muted">0x${esc(e.data)}</span></div>`).join('')}</dd>` : ''}
+    ${r && r.events.length ? `<dt>Events</dt><dd>${r.events.map((e) => `<div><b>${esc(e.topic_text || e.topic)}</b> from ${who(e.contract)} <span class="mono muted">0x${esc(e.data)}</span></div>`).join('')}</dd>` : ''}
   </dl></section>`;
 }
 function contractCard(c) {

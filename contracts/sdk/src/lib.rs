@@ -16,6 +16,9 @@
 //! The optional export `init` runs once, when the contract is deployed. A contract fails with
 //! `abort` (or a panic, which aborts with "panic"); a failed call changes nothing except that its
 //! fee is paid.
+//!
+//! Contracts can call each other with `call`; a contract cannot be called again while it is
+//! already running (no re-entrancy), and at most 8 can be on the call stack.
 #![no_std]
 
 extern crate alloc;
@@ -44,6 +47,17 @@ mod sys {
         pub fn set_return(p: *const u8, n: i32);
         pub fn abort(p: *const u8, n: i32) -> !;
         pub fn sha3(p: *const u8, n: i32, out: *mut u8);
+        pub fn call(
+            to: *const u8,
+            mp: *const u8,
+            ml: i32,
+            ip: *const u8,
+            il: i32,
+            amount: i64,
+            gas: i64,
+        ) -> i32;
+        pub fn return_len() -> i32;
+        pub fn return_read(ptr: *mut u8);
     }
 }
 
@@ -175,6 +189,58 @@ pub fn sha3(data: &[u8]) -> [u8; 32] {
     let mut out = [0u8; 32];
     unsafe { sys::sha3(data.as_ptr(), data.len() as i32, out.as_mut_ptr()) };
     out
+}
+
+/// Why a call to another contract did not succeed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallError {
+    /// The callee failed (aborted, trapped, ran out of gas, no such method); it was undone.
+    Failed,
+    /// This contract has fewer coins than the call was to send.
+    NoCoins,
+    /// The callee is already running higher up the call stack (calls back are not allowed).
+    Reentrant,
+    /// Too many contracts on the call stack (at most 8).
+    TooDeep,
+    /// No contract at that address.
+    NoContract,
+}
+
+/// Call `method` of the contract at `to` with `input`, sending it `amount` of this contract's coins
+/// and at most `gas` gas (0 = all that is left). The callee sees this contract as its `caller()`.
+/// On success, returns what the callee returned. A failed callee is undone on its own and this
+/// contract keeps running; to fail too, `abort` (which also undoes the callee's successful work).
+pub fn call(
+    to: &Address,
+    method: &str,
+    input: &[u8],
+    amount: u64,
+    gas: u64,
+) -> Result<Vec<u8>, CallError> {
+    let status = unsafe {
+        sys::call(
+            to.as_ptr(),
+            method.as_ptr(),
+            method.len() as i32,
+            input.as_ptr(),
+            input.len() as i32,
+            amount as i64,
+            gas as i64,
+        )
+    };
+    match status {
+        0 => {
+            let n = unsafe { sys::return_len() } as usize;
+            let mut v = vec![0u8; n];
+            unsafe { sys::return_read(v.as_mut_ptr()) };
+            Ok(v)
+        }
+        2 => Err(CallError::NoCoins),
+        3 => Err(CallError::Reentrant),
+        4 => Err(CallError::TooDeep),
+        5 => Err(CallError::NoContract),
+        _ => Err(CallError::Failed),
+    }
 }
 
 /// Reads arguments from input bytes in order; aborts if the input is too short.

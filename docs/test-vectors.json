@@ -75,8 +75,8 @@
     },
     "protocol_3": {
       "genesis_bin_sha3": "bde597cae987ce2aa7d7b813473aae30d264139f1b2f94a49f3e67fa53a70c2e",
-      "genesis_block_hash": "53f74f9a1ce3bccc8c8bd845a2c7c55a82a3411e42a38d0ac7c08e5fcc93434e",
-      "state_root": "9b7113f3984d4e9cbfa8c907c508c242ba1aac6c113aee47941a7d27edb4a5e5"
+      "genesis_block_hash": "19697ac029d260e6e993f17a06409ea8204e2ea4e73822f4590de8f0f1d1985b",
+      "state_root": "42a535b92a6585f2152c594735ef69f15b84952dd30b00e0e6fa754526627983"
     },
     "validators": [
       {
@@ -111,6 +111,33 @@
       "seed_byte": 4
     }
   ],
+  "merkle_tree": {
+    "about": "smt.rs: crit-bit Merkle tree; entries are (key, value hash) with key i = SHA3(u64 LE i), value = SHA3(u64 LE i+100)",
+    "entries": [
+      [
+        "48dda5bbe9171a6656206ec56c595c5834b6cf38c5fe71bcb44fe43833aee9df",
+        "da649914211a0c30d91b24d5fe08f422585e74cc5fe104a94c4b911cc14cd8e0"
+      ],
+      [
+        "87ac5d1ddfa64329d8548b34c25ee5edea790e1311eb55467461114c31f1a011",
+        "27e2855085babef57f5fe4a485919feaa8ba3f3b5db4cea6d17dba7101f8dc0c"
+      ],
+      [
+        "8dfdf0627f9577b519a37dd574796c2110717e5ffe213df69c7cf0dab8853427",
+        "a24a14c174e8b630de13f2f6a576390b0261fd92852e75c0e4ff2a43d1de72d5"
+      ],
+      [
+        "972e38a00af020690e176f5fa4ee64a11e3bd6cbc0007c10fd4bbe2c75a010bd",
+        "236836478fa453e4bb8043a227517152f3e840d3b89c5f6e10d991f21f3ae252"
+      ],
+      [
+        "b875632ccf606eef2397124e6c2febf24e91a89b43c6bf762c8e9ea61a48e9a9",
+        "ef7dd5f97ac69dda0b1c03e198631156c12e1f2896013f3e51c09f5010d86f40"
+      ]
+    ],
+    "root": "9e60ff131d060bb469662cd71e6296ef55e7d31af6b31e9d94cf00262efe5646",
+    "tree_key_account_of_key_1": "4dd2cd5e52dbfd61dec8eac799f0c8964d57792f64337e68366e2ee069d31583"
+  },
   "proposal_bytes": "921000000900000000000000030000000101000000cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
   "proposal_bytes_no_pol": "9210000009000000000000000000000000cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
   "transport_keys": {

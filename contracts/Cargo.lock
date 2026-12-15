@@ -10,6 +10,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "dripper"
+version = "0.1.0"
+dependencies = [
+ "qchain-sdk",
+]
+
+[[package]]
 name = "piggybank"
 version = "0.1.0"
 dependencies = [

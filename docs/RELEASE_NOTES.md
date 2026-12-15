@@ -1,5 +1,29 @@
 # Release notes
 
+## v0.18.1 — calls between contracts, Merkle state root, benchmarked gas
+
+Not audited. **Changes protocol 3** (contracts) before any public network ran it: a protocol-3 chain
+made by v0.18.0 does not replay under v0.18.1. Protocol 1 and 2 chains are unchanged.
+
+- **Calls between contracts**: `call` (SDK `qchain_sdk::call`) runs another contract with the caller
+  as its sender, forwarded gas and optional coins; a failed callee is undone on its own and the caller
+  gets a status; no re-entrancy (a contract on the call stack cannot be called again); at most 8
+  deep. One transaction-wide ledger, undo log and event list, so an outer failure undoes everything.
+  Events now name the contract that emitted them. New example: **dripper**, a token faucet that pays
+  by calling the token.
+- **Merkle state root** (protocol 3): every map that can grow (accounts, validators, delegations,
+  reward records, contracts, code, contract storage) keeps a Merkle crit-bit tree up to date as it
+  changes, and the state root combines their roots. At 1,000,000 accounts with 300 changed per block
+  the root costs 5 ms instead of 175 ms. Checked after every block in every scenario test and fuzz
+  target against a root rebuilt from scratch, and by an independent JavaScript implementation in the
+  conformance vectors (48 checks).
+- **Gas table benchmarked** (`gas_benchmark`): the slowest cases are now about 2 ns per gas on a 2-core
+  machine. Calls pay 16 gas per byte of the callee's code (compiling an uncached contract cost 30x
+  more time per gas than anything else: AUDIT_PREP F24); `call` and `call_indirect` cost 3 and 6;
+  block gas limit 100 M (was 200 M).
+- Fuzzing found that a Merkle tree could fall out of step after its change list was dropped (only by
+  switching a state's protocol, which chains never do); fixed before release (F25).
+
 ## v0.18.0 — protocol 3: smart contracts
 
 Not audited. **Consensus change for new chains only.** `qchain init` now creates protocol-3 networks
@@ -11,7 +35,7 @@ unchanged, without contracts. All validators of a protocol-3 network must run v0
   Each contract has its own storage and coin balance; it sees its caller, the coins sent, the block
   height, and can pay out its own coins, return bytes and emit events. No calls between contracts yet.
 - **Gas**: the fee must be at least 1 coin per 1,000,000 gas; at most 20 M gas per transaction and
-  200 M per block (checked before anything runs), plus 1 MiB of contract code and input per block. A
+  100 M per block since v0.18.1 (checked before anything runs), plus 1 MiB of contract code and input per block. A
   failing contract keeps the fee and undoes everything else, including the coins sent with the call.
 - **Determinism**: eager compilation, no floating point or other non-deterministic features, 1 MiB
   memory, call depth 256, fixed error strings, and receipts (success, gas, return value, events, error)

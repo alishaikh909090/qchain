@@ -1,6 +1,6 @@
-# qchain protocol specification (v0.18.0)
+# qchain protocol specification (v0.18.1)
 
-Status: describes what qchain v0.18.0 does, so that an auditor can check the code against it and another
+Status: describes what qchain v0.18.1 does, so that an auditor can check the code against it and another
 team could write a compatible client. Not audited. Where this document and the code disagree, the code
 is what runs today and the disagreement is a bug to report.
 
@@ -141,13 +141,31 @@ SHA3( "qchain-state-root-v2"
     ‖ u64 LE number of accounts
     ‖ for each account in address order: address ‖ balance (u64 LE) ‖ nonce (u64 LE) ‖ u8 (pk is set)
     ‖ encode((validators, unbonding, delegations, minted, burned))
-    ‖ [protocol ≥ 2 only] encode((protocol, v2))
-    ‖ [protocol ≥ 3 only] encode((contracts, code hashes as Vec<Hash> in order, storage, receipts)) )
+    ‖ [protocol 2 only] encode((protocol, v2)) )
 ```
 
-Under protocol 1 the root is exactly what v0.16 and earlier computed. Contract code is committed by its
-hash (the key of `code`, which is `SHA3(code)`); storage and the current block's receipts in full.
-Contract balances are ordinary accounts and are part of the supply.
+Under protocol 1 the root is exactly what v0.16 and earlier computed.
+
+**Protocol 3 state root** (`state_root_v3`) commits every map that can grow by Merkle roots, so a
+block costs hashing in proportion to what it changed:
+
+```
+SHA3( "qchain-state-root-v3"
+    ‖ R(1, accounts) ‖ R(2, validators) ‖ R(3, delegations)
+    ‖ R(4, v2.reward_index) ‖ R(5, v2.deleg_index) ‖ R(6, v2.signing)
+    ‖ R(7, v3.contracts) ‖ R(8, v3.code) ‖ R(9, v3.storage)
+    ‖ encode((unbonding, minted, burned, v2.reward_pool, protocol, v3.receipts)) )
+```
+
+`R(tag, map)` is the root of a Merkle crit-bit tree (`src/smt.rs`) holding, for each entry, tree key
+`SHA3("qchain/smt/v1" ‖ tag as one byte ‖ encode(map key))` and value hash `SHA3(leaf bytes)`. Leaf
+bytes: accounts `encode((balance, nonce, pk is set))`; code: empty (the key is the code's hash);
+storage: the stored bytes, with map key `(contract, storage key)`; everything else `encode(value)`.
+The tree: a leaf hashes to `SHA3(0x00 ‖ tree key ‖ value hash)`; an inner node to
+`SHA3(0x01 ‖ b as u16 BE ‖ left ‖ right)`, where `b` is the first bit (most significant bit of byte 0
+is bit 0) at which the keys below it differ and `left` holds the keys with bit `b` = 0. The root of an
+empty tree is 32 zero bytes. For a given set of entries the tree is unique, so the root depends only on
+the contents. Contract balances are ordinary accounts and are part of the supply.
 
 ## 5. Transaction rules (`apply_tx`)
 
@@ -416,17 +434,20 @@ Contracts (`src/vm.rs`):
 | Name | Value |
 |---|---|
 | `MAX_CODE_BYTES` / `MAX_INPUT_BYTES` / `MAX_METHOD_BYTES` | 65,536 / 16,384 / 64 |
-| `MAX_TX_GAS` / `MAX_BLOCK_GAS` | 20,000,000 / 200,000,000 |
+| `MAX_TX_GAS` / `MAX_BLOCK_GAS` | 20,000,000 / 100,000,000 |
 | `MAX_BLOCK_CONTRACT_BYTES` | 1,048,576 |
 | `GAS_PER_COIN` | 1,000,000 |
-| `GAS_CALL_BASE` / `GAS_DEPLOY_BASE` / `GAS_DEPLOY_BYTE` | 20,000 / 100,000 / 100 |
+| `GAS_CALL_BASE` / `GAS_CALL_CODE_BYTE` | 20,000 / 16 |
+| `GAS_DEPLOY_BASE` / `GAS_DEPLOY_BYTE` | 100,000 / 100 |
+| `FUEL_CALL` / `FUEL_CALL_INDIRECT` (instruction costs; all others are wasmi's defaults: 1, or 0 for `nop`, `drop`, `block`, `loop`, `unreachable`, `return`, `else`, `end`) | 3 / 6 |
 | `GAS_HOST_CALL` / `GAS_BYTE` | 100 / 1 |
 | `GAS_STORAGE_READ` / `GAS_STORAGE_WRITE` / `GAS_STORAGE_BYTE` | 2,000 / 20,000 / 100 |
 | `GAS_EVENT` / `GAS_EVENT_BYTE` / `GAS_TRANSFER` | 5,000 / 10 / 20,000 |
 | `GAS_SHA3` / `GAS_SHA3_BYTE` | 1,000 / 3 |
 | `MAX_KEY_BYTES` / `MAX_VALUE_BYTES` / `MAX_RETURN_BYTES` | 128 / 16,384 / 16,384 |
-| `MAX_EVENTS` / `MAX_TOPIC_BYTES` / `MAX_EVENT_DATA_BYTES` | 32 / 64 / 1,024 |
-| `MAX_TRANSFERS` / `MAX_ABORT_BYTES` | 64 / 256 |
+| `MAX_EVENTS` (per transaction) / `MAX_TOPIC_BYTES` / `MAX_EVENT_DATA_BYTES` | 32 / 64 / 1,024 |
+| `MAX_TRANSFERS` / `MAX_ABORT_BYTES` (per transaction / per message) | 64 / 256 |
+| `MAX_CALL_DEPTH` / `GAS_CALL_CONTRACT` | 8 / 5,000 |
 | `MAX_MEMORY_BYTES` / `MAX_RECURSION_DEPTH` | 1,048,576 / 256 |
 | `VIEW_GAS` (node policy) | 5,000,000 |
 
@@ -435,10 +456,11 @@ Contracts (`src/vm.rs`):
 - **`docs/test-vectors.json`**: keys and addresses from fixed seeds, a transaction (body encoding,
   signature, encoding, id, root), a precommit and a nil prevote (`vote_bytes`, signature, root),
   `proposal_bytes`, `genesis.bin` for protocols 1 to 3 with their state roots and genesis block hashes,
-  first leaders, transport session keys, a Bitcoin anchor payload, and for contracts the encodings of
+  first leaders, transport session keys, a Bitcoin anchor payload, a Merkle tree root of five entries
+  and an account's tree key, and for contracts the encodings of
   `Deploy` and `Call`, a contract address and gas fees. The Rust code reproduces it
   (`cargo test --lib vectors`), and `wallet-src/vectors_check.mjs` recomputes every value a second
-  time from the rules in this document with independent JavaScript libraries (46 checks, all match).
+  time from the rules in this document with independent JavaScript libraries (48 checks, all match).
 - Contracts: `src/contract_tests.rs` (end to end through blocks, hostile modules, limits, and the gas
   used by the example counter, pinned so a change in the interpreter's costs cannot go unnoticed).
 - Encoding: golden byte strings recorded from bincode for every encoding shape and for qchain types
@@ -455,12 +477,14 @@ Contracts (`src/vm.rs`):
 ## 16. Smart contracts (protocol 3, `src/vm.rs`)
 
 A contract is a WebAssembly module executed by the wasmi interpreter, version **2.0.6 exactly**, with
-fuel metering on and eager compilation. Its fuel is the transaction's gas; wasmi's per-instruction fuel
-costs are therefore consensus rules, and changing the interpreter version is a protocol change.
+fuel metering on, eager compilation, and the instruction costs `FUEL_CALL` and `FUEL_CALL_INDIRECT`
+(§14) in place of wasmi's default of 1 for `call` and `call_indirect`. Its fuel is the transaction's
+gas; wasmi's per-instruction fuel costs are therefore consensus rules, and changing the interpreter
+version is a protocol change.
 
 ```
 ContractInfo { code_hash: Hash, deployer: Address, height: u64 }
-Event        { topic: Vec<u8>, data: Vec<u8> }
+Event        { contract: Address, topic: Vec<u8>, data: Vec<u8> }
 Receipt      { tx: Hash, ok: bool, gas_used: u64, ret: Vec<u8>, events: Vec<Event>,
                error: String, contract: Option<Address> }
 ```
@@ -480,54 +504,79 @@ a contract address.
 Whether the code is valid, the contract exists or the call succeeds does not affect validity.
 
 **Effects of a valid transaction**: the sender pays `cost` (fee + amount), its nonce rises, its key is
-stored if new, the proposer gets `fee`. Then the contract runs and a receipt is appended to
-`v3.receipts`:
+stored if new, the proposer gets `fee`. Then the contract runs (below) and a receipt is appended to
+`v3.receipts`. If the run succeeds, its coin movements are applied to the accounts (each address's net
+change; a result above `u64` max makes the run fail with `balance overflow`, which undoes it). If it
+fails, everything it did is undone and `amount` is credited back to the sender: only the fee and the
+nonce remain. `gas_used` is all of `gas` when gas ran out, else what was used. Events are kept only on
+success, in the order they were emitted, each with the contract that emitted it.
 
-- **Deploy**: upfront gas `GAS_DEPLOY_BASE + |code| · GAS_DEPLOY_BYTE`. The module is compiled and
-  instantiated with empty storage; if it exports `init` (type `() → ()`), `init` runs with `input`,
-  caller = sender, value 0, and the contract's balance as it is (an address can receive coins before
-  its contract exists). On success the contract is recorded (`ContractInfo`, code under its hash, stored
-  once however many contracts share it, storage), payouts are applied, and `receipt.contract` is the
-  address.
-- **Call**: if no contract is at `contract`, the call fails with `no contract at this address` and
-  `gas_used = min(GAS_CALL_BASE, gas)`. Otherwise upfront gas is `GAS_CALL_BASE`; the export `method`
-  (type `() → ()`) runs with `input`, caller = sender, value = `amount`, and balance = the contract's
-  balance + `amount`. On success the contract is credited `amount` and its payouts are applied.
-- **Failure** (gas below the upfront cost, code that does not compile or instantiate, missing method,
-  trap, out of gas, `abort`, a host-function error): storage writes are undone, nothing is paid out,
-  events and return value are dropped, `amount` is credited back to the sender. Only the fee and the
-  nonce remain. `gas_used` is all of `gas` when gas ran out, else what was used.
-- **Payouts** are applied in order after a successful run: the contract is debited, the recipient
-  credited; if any credit would overflow, the call fails as above with `balance overflow`.
+- **Deploy**: the contract is recorded first (`ContractInfo`; code under its hash, stored once however
+  many contracts share it; empty storage), then run with upfront gas `GAS_DEPLOY_BASE + |code| ·
+  GAS_DEPLOY_BYTE`: compiled and instantiated, and if it exports `init` (type `() → ()`), `init` runs with
+  `input`, caller = sender, value 0. An address can hold coins before its contract exists. On failure
+  the contract, its storage and (if no other contract uses it) its code are removed again. On success
+  `receipt.contract` is the address.
+- **Call**: run `contract`'s export `method` (type `() → ()`) with `input`, caller = sender, value =
+  `amount`.
+
+**Running a contract** `C` with `value` v and gas g (also for calls between contracts):
+
+1. If no contract is at `C`: fail with `no contract at this address`, gas used `min(GAS_CALL_BASE, g)`.
+2. Upfront gas `GAS_CALL_BASE + |code of C| · GAS_CALL_CODE_BYTE` (the deploy's upfront above for a
+   deploy); if g is below it, fail with `out of gas` using all of g. Code that does not compile fails
+   with `invalid code` (gas used: the upfront).
+3. Move v coins to `C` (from the calling contract, or from the sender's coins already taken), push `C`
+   on the call stack, and run with g minus the upfront as fuel.
+4. On success `C`'s storage writes, coin movements and events stay (as part of the transaction; an
+   outer failure still undoes them). On failure everything `C` did is undone, including what the
+   contracts it called did and the coins sent to it.
+
+Coin movements are kept in a ledger for the transaction: a contract's `balance` is its account balance
+plus the movements so far; they reach the accounts only when the whole transaction succeeds.
+
+**Calls between contracts** (`call`): a contract `A` names a contract `B`, a method, an input, an
+amount of `A`'s coins and a gas limit (0 or more than `A` has left = all of it). The call costs `A`
+`GAS_HOST_CALL + GAS_CALL_CONTRACT` and returns a status without running `B` when: `B` is on the call
+stack (`CALL_REENTRANT` = 3, so no contract is ever re-entered), the stack already holds
+`MAX_CALL_DEPTH` contracts (`CALL_TOO_DEEP` = 4), there is no contract at `B` (`CALL_NO_CONTRACT` = 5),
+or `A` has fewer coins than the amount (`CALL_NO_COINS` = 2). Otherwise `B` runs as above with caller
+= `A`, and `A` is charged the gas `B` used. The status is `CALL_OK` = 0 (then `return_len` /
+`return_read` give `B`'s return value) or `CALL_FAILED` = 1 (`B` was undone; `A` keeps running and may
+abort, which undoes `B`'s successful calls too). The method `init` and an empty method name fail like
+a missing method. In a read-only run, calls are allowed but sending coins is not.
 
 **Compilation rules**: floating-point types and instructions, SIMD, threads, 64-bit memory, more than
 one memory, tail calls, wide arithmetic, custom page sizes and a `start` function are refused;
-custom sections are ignored; wasmi's strict module limits apply. At run time: at most
+custom sections are ignored; wasmi's strict module limits apply. At run time, per contract: at most
 `MAX_MEMORY_BYTES` of linear memory (`memory.grow` beyond it returns −1), 1 memory, 4 tables of at most
-10,000 elements, 1 instance, call depth `MAX_RECURSION_DEPTH`.
+10,000 elements, 1 instance, call depth `MAX_RECURSION_DEPTH` inside the module.
 
-**Host functions** (module `env`; pointers and lengths are `i32` read as unsigned, amounts `i64` read
-as unsigned; every call costs `GAS_HOST_CALL`, every byte copied `GAS_BYTE`; a pointer outside memory
-or an over-long argument fails the call):
+**Host functions** (module `env`; pointers and lengths are `i32` read as unsigned, amounts and gas
+`i64` read as unsigned; every call costs `GAS_HOST_CALL`, every byte copied `GAS_BYTE`; a pointer
+outside memory or an over-long argument fails the call):
 
 | Function | Signature | Does |
 |---|---|---|
 | `input_len` / `input_read` | `() → i32` / `(ptr)` | length of / copy the input |
 | `caller` / `self_address` | `(ptr)` | write 32 bytes |
-| `value` / `balance` / `height` | `() → i64` | coins sent; own balance minus payouts so far; block height |
+| `value` / `balance` / `height` | `() → i64` | coins sent; own balance now (ledger included); block height |
 | `storage_read` | `(kp, kl, vp, cap) → i32` | `GAS_STORAGE_READ`; value length or −1; copies ≤ `cap` bytes |
 | `storage_write` | `(kp, kl, vp, vl)` | `GAS_STORAGE_WRITE + (kl + vl) · GAS_STORAGE_BYTE` |
 | `storage_remove` | `(kp, kl) → i32` | `GAS_STORAGE_WRITE`; 1 if the key was set |
-| `transfer` | `(to_ptr, amount) → i32` | `GAS_TRANSFER`; 0 = queued, 1 = not enough coins; amount 0 fails the call |
+| `transfer` | `(to_ptr, amount) → i32` | `GAS_TRANSFER`; 0 = done, 1 = not enough coins; amount 0 fails the call |
 | `emit` | `(tp, tl, dp, dl)` | `GAS_EVENT + (tl + dl) · GAS_EVENT_BYTE` |
 | `set_return` | `(p, n)` | set the return value |
 | `abort` | `(p, n)` | fail with `abort: <message>` (cut to 256 bytes, control characters as spaces) |
 | `sha3` | `(p, n, out)` | `GAS_SHA3 + n · GAS_SHA3_BYTE`; write SHA3-256 |
+| `call` | `(to_ptr, mp, ml, ip, il, amount, gas) → i32` | call another contract (above) |
+| `return_len` / `return_read` | `() → i32` / `(ptr)` | the last successful callee's return value |
 
-Keys are at most `MAX_KEY_BYTES`, values `MAX_VALUE_BYTES`, return values `MAX_RETURN_BYTES`; at most
-`MAX_EVENTS` events (topic ≤ `MAX_TOPIC_BYTES`, data ≤ `MAX_EVENT_DATA_BYTES`) and `MAX_TRANSFERS`
-payouts per call. A contract reads and writes only its own storage. There are no calls between
-contracts. In a read-only call `storage_write`, `storage_remove`, `transfer` and `emit` fail.
+Keys are at most `MAX_KEY_BYTES`, values `MAX_VALUE_BYTES`, return values `MAX_RETURN_BYTES`; per
+transaction (all contracts together) at most `MAX_EVENTS` events (topic ≤ `MAX_TOPIC_BYTES`, data ≤
+`MAX_EVENT_DATA_BYTES`) and `MAX_TRANSFERS` payouts. A contract reads and writes only its own storage.
+In a read-only call `storage_write`, `storage_remove`, `transfer`, `emit` and sending coins with
+`call` fail.
 
 **Receipt errors** are fixed strings: `out of gas`, `invalid code`, `cannot instantiate (imports or
 memory)`, `no such method`, `no contract at this address`, `address in use`, `balance overflow`,
@@ -535,6 +584,6 @@ memory)`, `no such method`, `no contract at this address`, `address in use`, `ba
 integer overflow | bad conversion | call stack exhausted | indirect call type mismatch | growth
 limited | other>`, the host messages `contract exports no memory`, `memory access out of bounds`,
 `argument too long`, `transfer of zero coins`, `too many transfers`, `too many events`, `state change in
-a read-only call`, `host error`, and `abort: …`. An `init` export of another type than `() → ()`
-fails the deploy with `no such method`.
-
+a read-only call`, `method name is not UTF-8`, `host error`, and `abort: …`. An `init` export of
+another type than `() → ()` fails the deploy with `no such method`. A receipt records the outermost
+contract's error; a callee's failure shows only as the status its caller received.

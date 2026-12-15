@@ -93,7 +93,7 @@ impl Net {
         );
         self.run(tx)
     }
-    fn view(&self, c: &Address, method: &str, input: &[u8]) -> vm::Outcome {
+    fn view(&self, c: &Address, method: &str, input: &[u8]) -> vm::Frame {
         view_call(
             &self.c.state,
             c,
@@ -305,8 +305,10 @@ fn invalid_contract_transactions_are_refused() {
 #[test]
 fn block_gas_and_byte_budgets() {
     let n = Net::new(3);
-    // 11 transactions of MAX_TX_GAS each: 10 fit in a block, the 11th waits (it is not dropped)
-    let txs: Vec<Tx> = (0..11)
+    // MAX_BLOCK_GAS / MAX_TX_GAS + 1 transactions of MAX_TX_GAS each: all but the last fit in a
+    // block, the last waits (it is not dropped)
+    let fit = (vm::MAX_BLOCK_GAS / vm::MAX_TX_GAS) as usize;
+    let txs: Vec<Tx> = (0..fit as u64 + 1)
         .map(|i| {
             let k = &n.users[0];
             Tx::build(
@@ -325,12 +327,12 @@ fn block_gas_and_byte_budgets() {
         })
         .collect();
     let (b, dropped) = next(&n.c, &n.vals, &txs, &[0, 1, 2, 3]);
-    assert_eq!(b.txs.len(), 10);
+    assert_eq!(b.txs.len(), fit);
     assert!(dropped.is_empty());
     assert!(n.c.validate(&b).is_ok());
     // a block over the gas budget is invalid
     let mut heavy = b.clone();
-    heavy.txs.push(txs[10].clone());
+    heavy.txs.push(txs[fit].clone());
     assert!(matches!(
         n.c.validate_proposal(&heavy),
         Err(Reject::GasLimit)
@@ -478,7 +480,7 @@ fn gas_costs_are_pinned() {
     );
     assert_eq!((inc, inc2, view), PINNED_COUNTER_GAS);
 }
-const PINNED_COUNTER_GAS: (u64, u64, u64) = (50_150, 50_158, 23_413);
+const PINNED_COUNTER_GAS: (u64, u64, u64) = (64_652, 64_660, 37_911);
 
 /// Receipts are part of the state root: a node that recorded a different result for the same
 /// transaction would compute a different root.
@@ -493,7 +495,9 @@ fn receipts_and_contract_state_are_committed() {
     t.v3.receipts[0].gas_used += 1;
     assert_ne!(state_root(&t), root);
     let mut t = s.clone();
-    Arc::make_mut(t.v3.storage.get_mut(&c).unwrap()).insert(b"x".to_vec(), vec![]);
+    let mut st = t.v3.storage.take(&c);
+    Arc::make_mut(&mut st).insert(b"x".to_vec(), vec![]);
+    t.v3.storage.put_back(c, st, [&b"x".to_vec()]);
     assert_ne!(state_root(&t), root);
     let mut t = s.clone();
     t.v3.contracts.get_mut(&c).unwrap().height += 1;
@@ -560,4 +564,459 @@ fn envelope_check_agrees_with_full_execution() {
             assert!(b.acct(&n.addr(u)).balance <= a.acct(&n.addr(u)).balance);
         }
     }
+}
+
+/// Run method "run" of `code` as a lone contract (benchmarks).
+fn run_code(code: &[u8], storage: Arc<vm::Storage>, input: Vec<u8>, gas: u64) -> vm::Frame {
+    let mut w = vm::World::new(
+        Default::default(),
+        Default::default(),
+        Default::default(),
+        Default::default(),
+        1,
+        false,
+    );
+    let h = sha3(code);
+    w.code.insert(h, Arc::new(code.to_vec()));
+    w.contracts.insert(
+        [2; 32],
+        vm::ContractInfo {
+            code_hash: h,
+            deployer: [1; 32],
+            height: 0,
+        },
+    );
+    w.storage.put_back([2; 32], storage, std::iter::empty());
+    vm::run(w, [2; 32], [1; 32], 0, None, input, gas, Some("run")).1
+}
+
+/// Worst-case speed of gas: how long one unit of gas takes for the slowest things a contract can
+/// do. Run: cargo test --release --lib gas_benchmark -- --ignored --nocapture
+#[test]
+#[ignore]
+fn gas_benchmark() {
+    use std::time::Instant;
+    let host = r#"
+      (import "env" "storage_write" (func $sw (param i32 i32 i32 i32)))
+      (import "env" "storage_read" (func $sr (param i32 i32 i32 i32) (result i32)))
+      (import "env" "sha3" (func $sha (param i32 i32 i32)))
+      (import "env" "input_len" (func $il (result i32)))
+      (import "env" "height" (func $h (result i64)))
+      (memory (export "memory") 16)"#;
+    let loop_body = |b: &str| {
+        format!(
+            r#"(module {host}
+              (type $t (func (param i32) (result i32)))
+              (table 2 funcref) (elem (i32.const 0) $g $g)
+              (func $g (param i32) (result i32) (i32.add (local.get 0) (i32.const 1)))
+              (func (export "run") (local $x i64) (local $p i32) (local $i i32)
+                (loop $l {b} (br $l))))"#
+        )
+    };
+    let cases: Vec<(&str, String)> = vec![
+        (
+            "alu i64.div",
+            loop_body(
+                "(local.set $x (i64.div_u (i64.add (local.get $x) (i64.const 7)) (i64.const 3)))",
+            ),
+        ),
+        (
+            "alu i32.add",
+            loop_body("(local.set $i (i32.add (local.get $i) (i32.const 1)))"),
+        ),
+        (
+            "load/store",
+            loop_body(
+                "(local.set $p (i32.and (i32.add (local.get $p) (i32.const 4099)) (i32.const 0xFFF8))) (i64.store (local.get $p) (i64.add (i64.load (local.get $p)) (i64.const 1)))",
+            ),
+        ),
+        ("call", loop_body("(local.set $i (call $g (local.get $i)))")),
+        (
+            "call_indirect",
+            loop_body(
+                "(local.set $i (call_indirect (type $t) (local.get $i) (i32.and (local.get $i) (i32.const 1))))",
+            ),
+        ),
+        (
+            "br_table",
+            loop_body(
+                "(block $a (block $b (block $c (br_table $a $b $c (i32.and (local.get $i) (i32.const 3))))) ) (local.set $i (i32.add (local.get $i) (i32.const 1)))",
+            ),
+        ),
+        (
+            "memory.fill 64K",
+            loop_body(
+                "(memory.fill (i32.const 0) (local.get $i) (i32.const 65536)) (local.set $i (i32.add (local.get $i) (i32.const 1)))",
+            ),
+        ),
+        (
+            "memory.copy 64K",
+            loop_body("(memory.copy (i32.const 0) (i32.const 65536) (i32.const 65536))"),
+        ),
+        ("host input_len", loop_body("(drop (call $il))")),
+        ("host height", loop_body("(drop (call $h))")),
+        (
+            "storage_write 128B+16K new keys",
+            loop_body(
+                "(i32.store (i32.const 0) (local.get $i)) (local.set $i (i32.add (local.get $i) (i32.const 1))) (call $sw (i32.const 0) (i32.const 128) (i32.const 4096) (i32.const 16384))",
+            ),
+        ),
+        (
+            "storage_write 1B+0 new keys",
+            loop_body(
+                "(i32.store (i32.const 0) (local.get $i)) (local.set $i (i32.add (local.get $i) (i32.const 1))) (call $sw (i32.const 0) (i32.const 4) (i32.const 4096) (i32.const 0))",
+            ),
+        ),
+        (
+            "storage_write same key 16K",
+            loop_body("(call $sw (i32.const 0) (i32.const 1) (i32.const 4096) (i32.const 16384))"),
+        ),
+        (
+            "storage_read 16K hit",
+            loop_body(
+                "(drop (call $sr (i32.const 60000) (i32.const 1) (i32.const 4096) (i32.const 16384)))",
+            ),
+        ),
+        (
+            "storage_read 128B miss",
+            loop_body(
+                "(drop (call $sr (i32.const 0) (i32.const 128) (i32.const 4096) (i32.const 16384)))",
+            ),
+        ),
+        (
+            "sha3 16K",
+            loop_body("(call $sha (i32.const 0) (i32.const 16384) (i32.const 32768))"),
+        ),
+        (
+            "sha3 0B",
+            loop_body("(call $sha (i32.const 0) (i32.const 0) (i32.const 32768))"),
+        ),
+    ];
+    let gas = 20_000_000;
+    let mut big = vm::Storage::new();
+    big.insert(vec![0], vec![7; 16384]);
+    // 1,000 keys so lookups walk a real tree
+    for i in 0..1000u32 {
+        big.insert(i.to_le_bytes().to_vec(), vec![1; 64]);
+    }
+    let big = Arc::new(big);
+    println!(
+        "{:<34} {:>12} {:>10} {:>9}",
+        "case", "gas used", "ms", "ns/gas"
+    );
+    let mut worst = 0f64;
+    for (name, src) in &cases {
+        let code = wat(src);
+        assert!(vm::validate_code(&code), "{name}");
+        let _ = &code;
+        let mut best = f64::MAX;
+        let mut used = 0;
+        for _ in 0..3 {
+            let t = Instant::now();
+            let o = run_code(&code, big.clone(), vec![], gas);
+            let ms = t.elapsed().as_secs_f64() * 1e3;
+            assert!(!o.ok, "{name}: {}", o.error);
+            used = o.gas_used;
+            best = best.min(ms);
+        }
+        let ns = best * 1e6 / used as f64;
+        worst = worst.max(ns);
+        println!("{name:<34} {used:>12} {best:>10.2} {ns:>9.2}");
+    }
+    // per-call fixed cost: instantiate a module with 1 MiB memory and a 64 KiB data segment, run nothing
+    let data = "x".repeat(60_000);
+    let inst = wat(&format!(
+        r#"(module (memory (export "memory") 16) (data (i32.const 0) "{data}") (func (export "run")))"#
+    ));
+    let _ = &inst;
+    run_code(&inst, Default::default(), vec![], gas);
+    let t = Instant::now();
+    let n = 200;
+    let mut used = 0;
+    for _ in 0..n {
+        used = run_code(&inst, Default::default(), vec![0; 16384], gas).gas_used;
+    }
+    let us = t.elapsed().as_secs_f64() * 1e6 / n as f64;
+    println!(
+        "{:<34} {used:>12} {:>10.3} {:>9.2}   (per call, 1 MiB memory, 60 KB data, 16 KB input)",
+        "instantiate + empty call",
+        us / 1e3,
+        us * 1e3 / used as f64
+    );
+    // compile cost: a 64 KiB module never seen before (cache miss on every call)
+    let mut funcs = String::new();
+    let mut k = 0;
+    while funcs.len() < 400_000 {
+        funcs += &format!(
+            "(func (export \"f{k}\") (local $a i32) {})",
+            "(local.set $a (i32.add (local.get $a) (i32.const 1)))".repeat(40)
+        );
+        k += 1;
+    }
+    let mut sizes = vec![];
+    for salt in 0..20 {
+        let src = format!(
+            r#"(module (memory (export "memory") 1) (global i32 (i32.const {salt})) {funcs} (func (export "run")))"#
+        );
+        let code = wat(&src);
+        if code.len() > vm::MAX_CODE_BYTES {
+            funcs.truncate(funcs.len() * 9 / 10);
+            continue;
+        }
+        sizes.push(code);
+    }
+    let t = Instant::now();
+    let mut used = 0;
+    for code in &sizes {
+        used = run_code(code, Default::default(), vec![], gas).gas_used;
+    }
+    let us = t.elapsed().as_secs_f64() * 1e6 / sizes.len() as f64;
+    println!(
+        "{:<34} {used:>12} {:>10.3} {:>9.2}   (per call, {} byte module, not cached)",
+        "compile + call",
+        us / 1e3,
+        us * 1e3 / used as f64,
+        sizes.last().map(|c| c.len()).unwrap_or(0)
+    );
+    println!(
+        "worst loop case: {worst:.2} ns/gas -> a full block ({} gas) about {:.2} s",
+        vm::MAX_BLOCK_GAS,
+        worst * vm::MAX_BLOCK_GAS as f64 / 1e9
+    );
+}
+
+/// Cost of the state root per block as the state grows: protocol 2 hashes everything, protocol 3
+/// only what changed. Run: cargo test --release --lib state_root_cost -- --ignored --nocapture
+#[test]
+#[ignore]
+fn state_root_cost() {
+    use std::time::Instant;
+    for n in [10_000usize, 100_000, 1_000_000] {
+        for protocol in [2u32, 3] {
+            let mut s = State {
+                protocol,
+                ..State::default()
+            };
+            for i in 0..n as u64 {
+                s.accounts.insert(
+                    sha3(&i.to_le_bytes()),
+                    Account {
+                        balance: i,
+                        nonce: 0,
+                        pk: None,
+                    },
+                );
+            }
+            state_root(&s); // builds the trees once (a node does this as the state grows)
+            let t = Instant::now();
+            let blocks = 5;
+            for b in 0..blocks {
+                for j in 0..300u64 {
+                    let a = sha3(&((b * 1000 + j) * 7919 % n as u64).to_le_bytes());
+                    s.accounts.get_mut(&a).unwrap().balance += 1;
+                }
+                state_root(&s);
+            }
+            println!(
+                "{n:>9} accounts, protocol {protocol}: {:>9.3} ms per block (300 changed accounts)",
+                t.elapsed().as_secs_f64() * 1e3 / blocks as f64
+            );
+        }
+    }
+}
+
+// ---- calls between contracts ----
+
+const DRIPPER: &[u8] = include_bytes!("../contracts/build/dripper.wasm");
+
+/// WebAssembly helpers for the call tests: imports, and `$do` = call the contract whose address is
+/// at the start of the input, method at 3000 (length `ml`), rest of the input as its input,
+/// sending `amt` coins with `gas` gas.
+fn caller_wat(ml: usize, method: &str, amt: &str, gas: u64, extra: &str) -> String {
+    format!(
+        r#"(module
+  (import "env" "call" (func $call (param i32 i32 i32 i32 i32 i64 i64) (result i32)))
+  (import "env" "input_read" (func $ir (param i32)))
+  (import "env" "input_len" (func $il (result i32)))
+  (import "env" "set_return" (func $sr (param i32 i32)))
+  (import "env" "return_read" (func $rr (param i32)))
+  (import "env" "value" (func $value (result i64)))
+  (memory (export "memory") 1)
+  (data (i32.const 3000) "{method}")
+  (func $do (result i32)
+    (call $ir (i32.const 0))
+    (call $call (i32.const 0) (i32.const 3000) (i32.const {ml}) (i32.const 32)
+      (i32.sub (call $il) (i32.const 32)) {amt} (i64.const {gas})))
+  (func $status (param i32) (i32.store (i32.const 4000) (local.get 0)) (call $sr (i32.const 4000) (i32.const 4)))
+  {extra})"#
+    )
+}
+
+fn status(r: &Receipt) -> i32 {
+    i32::from_le_bytes(r.ret.clone().try_into().unwrap())
+}
+
+#[test]
+fn contracts_call_contracts() {
+    let mut n = Net::new(3);
+    let mut init = u64le(1_000);
+    init.extend_from_slice(b"QTK");
+    let (tok, _) = n.deploy(0, TOKEN, &init);
+    let (drip, r) = n.deploy(0, DRIPPER, &tok);
+    assert!(r.ok, "{}", r.error);
+    // fund the dripper with 250 tokens
+    let mut arg = drip.to_vec();
+    arg.extend(u64le(250));
+    assert!(n.call(0, &tok, "transfer", &arg, 0).ok);
+    // bob drips: the dripper calls the token, which sees the dripper as the sender
+    let r = n.call(1, &drip, "drip", b"", 0);
+    assert!(r.ok, "{}", r.error);
+    assert_eq!(n.view_u64(&tok, "balance_of", &n.addr(1)), 100);
+    assert_eq!(n.view_u64(&tok, "balance_of", &drip), 150);
+    let who: Vec<(Address, &[u8])> = r
+        .events
+        .iter()
+        .map(|e| (e.contract, &e.topic[..]))
+        .collect();
+    assert_eq!(who, vec![(tok, &b"Transfer"[..]), (drip, &b"Drip"[..])]);
+    // twice is refused, and nothing moves
+    let r = n.call(1, &drip, "drip", b"", 0);
+    assert_eq!(r.error, "abort: already dripped to this address");
+    assert_eq!(n.view_u64(&tok, "balance_of", &n.addr(1)), 100);
+    // a read-only call can call another contract too
+    assert_eq!(n.view_u64(&drip, "left", b""), 150);
+    // an unfunded dripper: the token refuses, the dripper aborts, nothing is recorded
+    let (dry, _) = n.deploy(0, DRIPPER, &tok);
+    let r = n.call(2, &dry, "drip", b"", 0);
+    assert_eq!(
+        r.error,
+        "abort: token transfer failed (is the dripper funded?)"
+    );
+    assert!(r.events.is_empty());
+    let r = n.call(2, &dry, "drip", b"", 0);
+    assert_eq!(
+        r.error, "abort: token transfer failed (is the dripper funded?)",
+        "no 'got' mark was kept"
+    );
+}
+
+#[test]
+fn a_failing_caller_undoes_what_it_called() {
+    let mut n = Net::new(3);
+    let (counter, _) = n.deploy(0, COUNTER, b"");
+    let src = caller_wat(
+        9,
+        "increment",
+        "(i64.const 0)",
+        0,
+        r#"(func (export "ok") (call $status (call $do)))
+           (func (export "boom") (drop (call $do)) unreachable)"#,
+    );
+    let (c, r) = n.deploy(0, &wat(&src), b"");
+    assert!(r.ok, "{}", r.error);
+    let r = n.call(1, &c, "ok", &counter, 0);
+    assert_eq!((r.ok, status(&r)), (true, vm::CALL_OK));
+    assert_eq!(n.view_u64(&counter, "count", b""), 1);
+    // read-only: the callee's write fails, so the call reports failure and nothing changes
+    let o = n.view(&c, "ok", &counter);
+    assert_eq!(o.ret, vm::CALL_FAILED.to_le_bytes());
+    let r = n.call(1, &c, "boom", &counter, 0);
+    assert_eq!(r.error, "trap: unreachable");
+    assert_eq!(
+        n.view_u64(&counter, "count", b""),
+        1,
+        "the callee's increment was undone"
+    );
+    // calling itself is refused (no re-entrancy); so is an address without a contract
+    let r = n.call(1, &c, "ok", &c, 0);
+    assert_eq!(status(&r), vm::CALL_REENTRANT);
+    let r = n.call(1, &c, "ok", &[7; 32], 0);
+    assert_eq!(status(&r), vm::CALL_NO_CONTRACT);
+    // `init` cannot be reached through a call
+    let src = caller_wat(
+        4,
+        "init",
+        "(i64.const 0)",
+        0,
+        r#"(func (export "ok") (call $status (call $do)))"#,
+    );
+    let (c2, _) = n.deploy(0, &wat(&src), b"");
+    let r = n.call(1, &c2, "ok", &counter, 0);
+    assert_eq!(status(&r), vm::CALL_FAILED);
+}
+
+#[test]
+fn call_depth_is_limited() {
+    let mut n = Net::new(3);
+    let src = caller_wat(
+        3,
+        "hop",
+        "(i64.const 0)",
+        0,
+        r#"(func (export "hop") (local $s i32)
+             (if (i32.lt_u (call $il) (i32.const 32)) (then (call $status (i32.const 99)) (return)))
+             (local.set $s (call $do))
+             (if (i32.eqz (local.get $s)) (then (call $rr (i32.const 4000)) (call $sr (i32.const 4000) (i32.const 4)))
+               (else (call $status (local.get $s)))))"#,
+    );
+    let code = wat(&src);
+    let hops: Vec<Address> = (0..10).map(|_| n.deploy(0, &code, b"").0).collect();
+    let path = |k: usize| hops[1..k].concat();
+    // 7 contracts on the stack: the last one has no address left and returns 99
+    let r = n.call(1, &hops[0], "hop", &path(7), 0);
+    assert_eq!(status(&r), 99, "{}", r.error);
+    // 8 is the limit: the 8th cannot call a 9th
+    let r = n.call(1, &hops[0], "hop", &path(8), 0);
+    assert_eq!(status(&r), 99);
+    let r = n.call(1, &hops[0], "hop", &path(10), 0);
+    assert_eq!(status(&r), vm::CALL_TOO_DEEP);
+}
+
+#[test]
+fn coins_and_gas_through_calls() {
+    let mut n = Net::new(3);
+    let (piggy, _) = n.deploy(0, PIGGY, b"");
+    // forwards the coins it is sent to the piggy bank, as a deposit in its own name
+    let src = caller_wat(
+        7,
+        "deposit",
+        "(call $value)",
+        0,
+        r#"(func (export "fwd") (call $status (call $do)))"#,
+    );
+    let (fwd, _) = n.deploy(0, &wat(&src), b"");
+    let r = n.call(1, &fwd, "fwd", &piggy, 4_000);
+    assert_eq!((r.ok, status(&r)), (true, vm::CALL_OK), "{}", r.error);
+    assert_eq!(n.balance(&piggy), 4_000);
+    assert_eq!(n.balance(&fwd), 0);
+    assert_eq!(n.view_u64(&piggy, "deposit_of", &fwd), 4_000);
+    // sending more than it has: refused before anything runs
+    let src = caller_wat(
+        7,
+        "deposit",
+        "(i64.const 1000000)",
+        0,
+        r#"(func (export "fwd") (call $status (call $do)))"#,
+    );
+    let (poor, _) = n.deploy(0, &wat(&src), b"");
+    let r = n.call(1, &poor, "fwd", &piggy, 0);
+    assert_eq!(status(&r), vm::CALL_NO_COINS);
+    // a callee that never stops only burns the gas it was given; the caller carries on
+    let spin = wat(r#"(module (memory (export "memory") 1) (func (export "spin") (loop (br 0))))"#);
+    let (spinner, _) = n.deploy(0, &spin, b"");
+    let src = caller_wat(
+        4,
+        "spin",
+        "(i64.const 0)",
+        100_000,
+        r#"(func (export "try") (call $status (call $do)))"#,
+    );
+    let (tryer, _) = n.deploy(0, &wat(&src), b"");
+    let r = n.call(1, &tryer, "try", &spinner, 0);
+    assert_eq!((r.ok, status(&r)), (true, vm::CALL_FAILED));
+    assert!(
+        r.gas_used > 100_000 && r.gas_used < 400_000,
+        "gas used {}",
+        r.gas_used
+    );
 }

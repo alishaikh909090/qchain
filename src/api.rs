@@ -172,6 +172,7 @@ pub fn receipt_json(r: &crate::vm::Receipt, height: u64) -> serde_json::Value {
         "return": hex::encode(&r.ret),
         "return_text": printable(&r.ret),
         "events": r.events.iter().map(|e| serde_json::json!({
+            "contract": hex::encode(e.contract),
             "topic": hex::encode(&e.topic),
             "topic_text": printable(&e.topic),
             "data": hex::encode(&e.data),

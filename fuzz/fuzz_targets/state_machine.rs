@@ -8,7 +8,7 @@
 #![no_main]
 use libfuzzer_sys::fuzz_target;
 use qchain::chain::{
-    Chain, Evidence, Genesis, State, Tx, TxBody, TxKind, Vote, apply_tx_sig_checked, begin_block,
+    Chain, Evidence, Genesis, State, Tx, TxBody, TxKind, Vote, apply_tx_sig_checked, begin_block, state_root,
 };
 use qchain::codec::to_vec;
 use qchain::consensus::VoteKind;
@@ -64,6 +64,10 @@ impl R<'_> {
 }
 
 fn check(s: &State, genesis_supply: u64) {
+    // the incrementally maintained state root equals one computed from scratch (decoding rebuilds
+    // every Merkle tree from its map); matters for protocol 3, holds trivially before
+    let fresh: State = qchain::codec::from_slice(&to_vec(s).unwrap()).unwrap();
+    assert_eq!(state_root(&fresh), state_root(s), "incremental state root");
     assert_eq!(
         s.supply() as u128 + s.burned as u128,
         genesis_supply as u128 + s.minted as u128,
@@ -98,7 +102,7 @@ fuzz_target!(|data: &[u8]| {
     let f = fixture();
     let Some((&proto, data)) = data.split_first() else { return };
     let mut s = f.state.clone();
-    s.protocol = 1 + (proto & 1) as u32; // both rule sets
+    s.protocol = 1 + (proto % 3) as u32; // all three rule sets
     let mut height = 1u64;
     let mut r = R(data);
     let addr: Vec<_> = f.keys.iter().map(|k| k.address()).collect();

@@ -11,9 +11,12 @@
 //!   - memory is capped at MAX_MEMORY_BYTES and call depth at MAX_RECURSION_DEPTH;
 //!   - errors recorded in receipts are our own short names, never free-form engine messages.
 //!
-//! A contract only sees its own storage and its own balance. There are no calls between contracts in
-//! this version. A failed call keeps the fee (gas is paid) and undoes everything else: storage
-//! writes, coin transfers, events, and the coins sent with the call.
+//! A contract only sees its own storage and its own balance. It can call another contract (`call`):
+//! the callee runs with the caller as its `caller`, with gas the caller forwards, and either
+//! succeeds or is undone on its own (the caller is told and decides). A contract that is already on
+//! the call stack cannot be called again (no re-entrancy), and at most MAX_CALL_DEPTH contracts can
+//! be on the stack. A failed transaction keeps the fee (gas is paid) and undoes everything else:
+//! storage writes, coin transfers, events, and the coins sent with it.
 
 use crate::crypto::{Address, Hash, sha3};
 use serde::{Deserialize, Serialize};
@@ -21,7 +24,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, OnceLock};
 use wasmi::{
     Caller, CompilationMode, Config, EnforcedLimits, Engine, Error, Extern, Linker, Memory, Module,
-    Store, StoreLimits, StoreLimitsBuilder, TrapCode,
+    OperatorCost, Store, StoreLimits, StoreLimitsBuilder, TrapCode,
 };
 
 /// Largest contract code (bytes of WebAssembly).
@@ -33,15 +36,24 @@ pub const MAX_METHOD_BYTES: usize = 64;
 /// Most gas one transaction may buy.
 pub const MAX_TX_GAS: u64 = 20_000_000;
 /// Most gas all contract transactions of one block may buy together (counted from their gas
-/// limits, so it is known before anything runs).
-pub const MAX_BLOCK_GAS: u64 = 200_000_000;
+/// limits, so it is known before anything runs). Measured worst case (`gas_benchmark`): about
+/// 1.5 ns per gas on a 2-core cloud machine, so a full block costs each validator about 0.15 s.
+pub const MAX_BLOCK_GAS: u64 = 100_000_000;
 /// Most bytes of contract code and input in one block (keeps blocks far below the 16 MiB P2P frame).
 pub const MAX_BLOCK_CONTRACT_BYTES: usize = 1 << 20;
 /// Gas price: a transaction's fee must be at least ceil(gas / GAS_PER_COIN) coins. The whole fee
 /// goes to the block proposer whether the contract succeeds or not; unused gas is not refunded.
 pub const GAS_PER_COIN: u64 = 1_000_000;
-/// Gas a call costs before any contract code runs.
+/// Gas a call costs before any contract code runs, plus GAS_CALL_CODE_BYTE per byte of the
+/// contract's code. The per-byte part pays for compiling the module when it is not in a node's cache
+/// (measured: about 1.3 ms for 56 KB of code); it is charged on every call so the cost does not
+/// depend on what a node happens to have cached.
 pub const GAS_CALL_BASE: u64 = 20_000;
+pub const GAS_CALL_CODE_BYTE: u64 = 16;
+/// Instruction costs that differ from wasmi's default of 1 per instruction: calls are slower than
+/// other instructions (measured about 2x for `call`, 3x for `call_indirect`, before these costs).
+pub const FUEL_CALL: u8 = 3;
+pub const FUEL_CALL_INDIRECT: u8 = 6;
 /// Gas a deploy costs before any contract code runs, plus GAS_DEPLOY_BYTE per byte of code.
 pub const GAS_DEPLOY_BASE: u64 = 100_000;
 pub const GAS_DEPLOY_BYTE: u64 = 100;
@@ -64,10 +76,16 @@ pub const VIEW_GAS: u64 = 5_000_000;
 pub const MAX_KEY_BYTES: usize = 128;
 pub const MAX_VALUE_BYTES: usize = 16 * 1024;
 pub const MAX_RETURN_BYTES: usize = 16 * 1024;
+/// Events per transaction (all contracts it runs together).
 pub const MAX_EVENTS: usize = 32;
 pub const MAX_TOPIC_BYTES: usize = 64;
 pub const MAX_EVENT_DATA_BYTES: usize = 1024;
+/// Coin payouts per transaction (all contracts it runs together).
 pub const MAX_TRANSFERS: usize = 64;
+/// Contracts on the call stack at once (the transaction's own contract is depth 1).
+pub const MAX_CALL_DEPTH: usize = 8;
+/// Gas a contract pays to call another, on top of the callee's own upfront cost.
+pub const GAS_CALL_CONTRACT: u64 = 5_000;
 pub const MAX_ABORT_BYTES: usize = 256;
 /// Linear memory a contract may have (16 pages of 64 KiB).
 pub const MAX_MEMORY_BYTES: usize = 1 << 20;
@@ -93,6 +111,8 @@ pub fn contract_address(deployer: &Address, nonce: u64) -> Address {
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct Event {
+    /// The contract that emitted it (a call can run several contracts).
+    pub contract: Address,
     pub topic: Vec<u8>,
     pub data: Vec<u8>,
 }
@@ -122,18 +142,139 @@ pub struct ContractInfo {
     pub height: u64,
 }
 
-/// What a contract can see about the call it is running in.
-pub struct Env {
-    pub caller: Address,
-    pub contract: Address,
-    /// Coins sent with this call (already counted in `balance`).
-    pub value: u64,
-    /// The contract's balance when the call starts.
-    pub balance: u64,
+impl crate::smt::Leaf for ContractInfo {
+    fn leaf_bytes(&self) -> Vec<u8> {
+        crate::codec::to_vec(self).unwrap()
+    }
+}
+impl crate::smt::Leaf for Arc<Vec<u8>> {
+    /// Code is committed by its key, which is its hash.
+    fn leaf_bytes(&self) -> Vec<u8> {
+        vec![]
+    }
+}
+
+pub type Contracts = crate::smt::TMap<Address, ContractInfo, 7>;
+pub type Code = crate::smt::TMap<Hash, Arc<Vec<u8>>, 8>;
+
+/// Everything the contracts of one transaction can reach. The chain moves these maps out of its
+/// state while the transaction runs and back afterwards, and applies the coin movements.
+pub struct World {
+    pub accounts: crate::chain::Accounts,
+    pub contracts: Contracts,
+    pub code: Code,
+    pub storage: crate::smt::StorageMap,
     pub height: u64,
-    pub input: Vec<u8>,
-    /// View call: any attempt to change state fails.
     pub read_only: bool,
+    /// coin movements so far, in order (so they can be undone to a checkpoint)
+    ledger: Vec<(Address, i128)>,
+    /// net movement per address
+    totals: BTreeMap<Address, i128>,
+    events: Vec<Event>,
+    /// storage writes of finished calls: (contract, key, value before)
+    undo: Vec<(Address, Vec<u8>, Option<Vec<u8>>)>,
+    stack: Vec<Address>,
+    payouts: usize,
+}
+
+#[derive(Clone, Copy)]
+struct Checkpoint {
+    ledger: usize,
+    events: usize,
+    undo: usize,
+    payouts: usize,
+}
+
+impl World {
+    pub fn new(
+        accounts: crate::chain::Accounts,
+        contracts: Contracts,
+        code: Code,
+        storage: crate::smt::StorageMap,
+        height: u64,
+        read_only: bool,
+    ) -> Box<World> {
+        Box::new(World {
+            accounts,
+            contracts,
+            code,
+            storage,
+            height,
+            read_only,
+            ledger: vec![],
+            totals: BTreeMap::new(),
+            events: vec![],
+            undo: vec![],
+            stack: vec![],
+            payouts: 0,
+        })
+    }
+    /// An address's coins as this transaction has left them so far.
+    pub fn balance(&self, a: &Address) -> u64 {
+        let base = self.accounts.get(a).map(|x| x.balance).unwrap_or(0) as i128;
+        (base + self.totals.get(a).copied().unwrap_or(0)).max(0) as u64
+    }
+    fn mv(&mut self, a: Address, d: i128) {
+        self.ledger.push((a, d));
+        *self.totals.entry(a).or_default() += d;
+    }
+    /// Net coin movement per address (to apply when the transaction succeeds).
+    pub fn deltas(&self) -> &BTreeMap<Address, i128> {
+        &self.totals
+    }
+    pub fn take_events(&mut self) -> Vec<Event> {
+        std::mem::take(&mut self.events)
+    }
+    /// Every storage key the transaction wrote, by contract (for callers that track changes).
+    pub fn written(&self) -> Vec<(Address, Vec<u8>)> {
+        self.undo.iter().map(|(c, k, _)| (*c, k.clone())).collect()
+    }
+    fn checkpoint(&self) -> Checkpoint {
+        Checkpoint {
+            ledger: self.ledger.len(),
+            events: self.events.len(),
+            undo: self.undo.len(),
+            payouts: self.payouts,
+        }
+    }
+    fn rollback(&mut self, cp: Checkpoint) {
+        for (a, d) in self.ledger.drain(cp.ledger..).collect::<Vec<_>>() {
+            *self.totals.get_mut(&a).unwrap() -= d;
+        }
+        self.totals.retain(|_, d| *d != 0);
+        self.events.truncate(cp.events);
+        self.payouts = cp.payouts;
+        let undo: Vec<_> = self.undo.drain(cp.undo..).collect();
+        for (c, k, old) in undo.into_iter().rev() {
+            let mut st = self.storage.take(&c);
+            let m = Arc::make_mut(&mut st);
+            match old {
+                Some(v) => m.insert(k.clone(), v),
+                None => m.remove(&k),
+            };
+            self.storage.put_back(c, st, [&k]);
+        }
+    }
+    /// The maps, to move back into the state.
+    pub fn into_parts(
+        self,
+    ) -> (
+        crate::chain::Accounts,
+        Contracts,
+        Code,
+        crate::smt::StorageMap,
+    ) {
+        (self.accounts, self.contracts, self.code, self.storage)
+    }
+    /// Undo the whole transaction (for a failure found after the contracts ran).
+    pub fn rollback_all(&mut self) {
+        self.rollback(Checkpoint {
+            ledger: 0,
+            events: 0,
+            undo: 0,
+            payouts: 0,
+        });
+    }
 }
 
 pub enum Entry<'a> {
@@ -143,65 +284,52 @@ pub enum Entry<'a> {
     Method(&'a str),
 }
 
-pub struct Outcome {
+/// Result of running one contract call (with everything it called).
+pub struct Frame {
     pub ok: bool,
     pub gas_used: u64,
     pub ret: Vec<u8>,
-    pub events: Vec<Event>,
     pub error: String,
-    /// Coins the contract paid out (successful calls only).
-    pub transfers: Vec<(Address, u64)>,
-    /// The contract's storage, with this call's writes (or without them if it failed).
-    pub storage: Arc<Storage>,
-    /// Undo list for the writes in `storage`: (key, value before), oldest first. Lets the caller
-    /// take back a call that succeeded inside the VM but cannot be applied.
-    pub undo: Vec<(Vec<u8>, Option<Vec<u8>>)>,
-}
-
-impl Outcome {
-    /// Turn a success into a failure: put storage back and drop every effect.
-    pub fn revert(&mut self, error: &str) {
-        rollback(&mut self.storage, std::mem::take(&mut self.undo));
-        self.ok = false;
-        self.ret.clear();
-        self.events.clear();
-        self.transfers.clear();
-        self.error = error.to_string();
-    }
-}
-
-fn rollback(storage: &mut Arc<Storage>, undo: Vec<(Vec<u8>, Option<Vec<u8>>)>) {
-    if undo.is_empty() {
-        return;
-    }
-    let s = Arc::make_mut(storage);
-    for (k, old) in undo.into_iter().rev() {
-        match old {
-            Some(v) => s.insert(k, v),
-            None => s.remove(&k),
-        };
-    }
 }
 
 struct Host {
-    env: Env,
+    /// Taken out while a nested call runs, then put back.
+    world: Option<Box<World>>,
+    me: Address,
+    caller: Address,
+    value: u64,
+    input: Vec<u8>,
+    /// this contract's storage, taken out of the world while it runs
     storage: Arc<Storage>,
     undo: Vec<(Vec<u8>, Option<Vec<u8>>)>,
     written: BTreeSet<Vec<u8>>,
-    spent: u64,
-    transfers: Vec<(Address, u64)>,
-    events: Vec<Event>,
     ret: Vec<u8>,
+    /// return value of the last contract this one called
+    last_return: Vec<u8>,
     /// Why a host function stopped the call (our own message, recorded in the receipt).
     fault: Option<String>,
     limits: StoreLimits,
+}
+
+impl Host {
+    fn world(&mut self) -> &mut World {
+        self.world
+            .as_mut()
+            .expect("world is present outside nested calls")
+    }
 }
 
 fn engine() -> &'static Engine {
     static E: OnceLock<Engine> = OnceLock::new();
     E.get_or_init(|| {
         let mut c = Config::default();
+        let ops = OperatorCost {
+            call: FUEL_CALL,
+            call_indirect: FUEL_CALL_INDIRECT,
+            ..Default::default()
+        };
         c.consume_fuel(true)
+            .operator_cost(ops)
             .compilation_mode(CompilationMode::Eager)
             .floats(false)
             .allow_start_fn(false)
@@ -289,7 +417,7 @@ fn write(c: &mut Caller<'_, Host>, ptr: i32, bytes: &[u8]) -> Result<(), Error> 
 }
 
 fn mutating(c: &mut Caller<'_, Host>) -> Result<(), Error> {
-    if c.data().env.read_only {
+    if c.data_mut().world().read_only {
         return Err(fault(c, "state change in a read-only call"));
     }
     Ok(())
@@ -308,8 +436,16 @@ fn store_value(c: &mut Caller<'_, Host>, key: Vec<u8>, val: Option<Vec<u8>>) -> 
     old
 }
 
+/// Status codes of the host function `call`.
+pub const CALL_OK: i32 = 0;
+pub const CALL_FAILED: i32 = 1;
+pub const CALL_NO_COINS: i32 = 2;
+pub const CALL_REENTRANT: i32 = 3;
+pub const CALL_TOO_DEEP: i32 = 4;
+pub const CALL_NO_CONTRACT: i32 = 5;
+
 /// The host functions a contract may import (all from module "env"). Pointers and lengths are
-/// i32 read as unsigned; amounts and heights are i64 read as unsigned.
+/// i32 read as unsigned; amounts, heights and gas are i64 read as unsigned.
 fn linker() -> &'static Linker<Host> {
     static L: OnceLock<Linker<Host>> = OnceLock::new();
     L.get_or_init(|| {
@@ -319,7 +455,7 @@ fn linker() -> &'static Linker<Host> {
             "input_len",
             |mut c: Caller<'_, Host>| -> Result<i32, Error> {
                 charge(&mut c, GAS_HOST_CALL)?;
-                Ok(c.data().env.input.len() as i32)
+                Ok(c.data().input.len() as i32)
             },
         )
         .unwrap();
@@ -328,7 +464,7 @@ fn linker() -> &'static Linker<Host> {
             "input_read",
             |mut c: Caller<'_, Host>, ptr: i32| -> Result<(), Error> {
                 charge(&mut c, GAS_HOST_CALL)?;
-                let input = c.data().env.input.clone();
+                let input = c.data().input.clone();
                 write(&mut c, ptr, &input)
             },
         )
@@ -338,7 +474,7 @@ fn linker() -> &'static Linker<Host> {
             "caller",
             |mut c: Caller<'_, Host>, ptr: i32| -> Result<(), Error> {
                 charge(&mut c, GAS_HOST_CALL)?;
-                let a = c.data().env.caller;
+                let a = c.data().caller;
                 write(&mut c, ptr, &a)
             },
         )
@@ -348,7 +484,7 @@ fn linker() -> &'static Linker<Host> {
             "self_address",
             |mut c: Caller<'_, Host>, ptr: i32| -> Result<(), Error> {
                 charge(&mut c, GAS_HOST_CALL)?;
-                let a = c.data().env.contract;
+                let a = c.data().me;
                 write(&mut c, ptr, &a)
             },
         )
@@ -358,7 +494,7 @@ fn linker() -> &'static Linker<Host> {
             "value",
             |mut c: Caller<'_, Host>| -> Result<i64, Error> {
                 charge(&mut c, GAS_HOST_CALL)?;
-                Ok(c.data().env.value as i64)
+                Ok(c.data().value as i64)
             },
         )
         .unwrap();
@@ -367,8 +503,9 @@ fn linker() -> &'static Linker<Host> {
             "balance",
             |mut c: Caller<'_, Host>| -> Result<i64, Error> {
                 charge(&mut c, GAS_HOST_CALL)?;
-                let h = c.data();
-                Ok((h.env.balance - h.spent) as i64)
+                let h = c.data_mut();
+                let me = h.me;
+                Ok(h.world().balance(&me) as i64)
             },
         )
         .unwrap();
@@ -377,7 +514,7 @@ fn linker() -> &'static Linker<Host> {
             "height",
             |mut c: Caller<'_, Host>| -> Result<i64, Error> {
                 charge(&mut c, GAS_HOST_CALL)?;
-                Ok(c.data().env.height as i64)
+                Ok(c.data_mut().world().height as i64)
             },
         )
         .unwrap();
@@ -441,15 +578,18 @@ fn linker() -> &'static Linker<Host> {
                 if amount == 0 {
                     return Err(fault(&mut c, "transfer of zero coins"));
                 }
-                if c.data().transfers.len() >= MAX_TRANSFERS {
+                if c.data_mut().world().payouts >= MAX_TRANSFERS {
                     return Err(fault(&mut c, "too many transfers"));
                 }
                 let h = c.data_mut();
-                if h.env.balance - h.spent < amount {
+                let me = h.me;
+                let w = h.world();
+                if w.balance(&me) < amount {
                     return Ok(1);
                 }
-                h.spent += amount;
-                h.transfers.push((to, amount));
+                w.payouts += 1;
+                w.mv(me, -(amount as i128));
+                w.mv(to, amount as i128);
                 Ok(0)
             },
         )
@@ -460,13 +600,19 @@ fn linker() -> &'static Linker<Host> {
             |mut c: Caller<'_, Host>, tp: i32, tl: i32, dp: i32, dl: i32| -> Result<(), Error> {
                 charge(&mut c, GAS_HOST_CALL + GAS_EVENT)?;
                 mutating(&mut c)?;
-                if c.data().events.len() >= MAX_EVENTS {
+                if c.data_mut().world().events.len() >= MAX_EVENTS {
                     return Err(fault(&mut c, "too many events"));
                 }
                 let topic = read(&mut c, tp, tl, MAX_TOPIC_BYTES)?;
                 let data = read(&mut c, dp, dl, MAX_EVENT_DATA_BYTES)?;
                 charge(&mut c, (topic.len() + data.len()) as u64 * GAS_EVENT_BYTE)?;
-                c.data_mut().events.push(Event { topic, data });
+                let h = c.data_mut();
+                let contract = h.me;
+                h.world().events.push(Event {
+                    contract,
+                    topic,
+                    data,
+                });
                 Ok(())
             },
         )
@@ -509,6 +655,97 @@ fn linker() -> &'static Linker<Host> {
             },
         )
         .unwrap();
+        // Call `method` of the contract at `to` with `input`, sending it `amount` of this
+        // contract's coins and at most `gas` gas (0 = all that is left). Returns a CALL_* status;
+        // the callee's return value is then available through return_len / return_read. A failed
+        // callee is undone on its own; this contract keeps running.
+        l.func_wrap(
+            "env",
+            "call",
+            |mut c: Caller<'_, Host>,
+             tp: i32,
+             mp: i32,
+             ml: i32,
+             ip: i32,
+             il: i32,
+             amount: i64,
+             gas: i64|
+             -> Result<i32, Error> {
+                charge(&mut c, GAS_HOST_CALL + GAS_CALL_CONTRACT)?;
+                let to: Address = read(&mut c, tp, 32, 32)?
+                    .try_into()
+                    .map_err(|_| fault(&mut c, "memory access out of bounds"))?;
+                let method = read(&mut c, mp, ml, MAX_METHOD_BYTES)?;
+                let input = read(&mut c, ip, il, MAX_INPUT_BYTES)?;
+                let amount = amount as u64;
+                if amount > 0 {
+                    mutating(&mut c)?;
+                }
+                let Ok(method) = String::from_utf8(method) else {
+                    return Err(fault(&mut c, "method name is not UTF-8"));
+                };
+                c.data_mut().last_return.clear();
+                let me = c.data().me;
+                let status = {
+                    let w = c.data_mut().world();
+                    if w.stack.contains(&to) {
+                        Some(CALL_REENTRANT)
+                    } else if w.stack.len() >= MAX_CALL_DEPTH {
+                        Some(CALL_TOO_DEEP)
+                    } else if !w.contracts.contains_key(&to) {
+                        Some(CALL_NO_CONTRACT)
+                    } else if w.balance(&me) < amount {
+                        Some(CALL_NO_COINS)
+                    } else {
+                        None
+                    }
+                };
+                if let Some(s) = status {
+                    return Ok(s);
+                }
+                let left = c.get_fuel()?;
+                let give = if gas <= 0 || gas as u64 > left {
+                    left
+                } else {
+                    gas as u64
+                };
+                let world = c.data_mut().world.take().unwrap();
+                let entry = if method.is_empty() || method == "init" {
+                    None // never runs `init` again; fails like a missing method
+                } else {
+                    Some(method.as_str())
+                };
+                let (world, f) = run(world, to, me, amount, Some(me), input, give, entry);
+                c.data_mut().world = Some(world);
+                c.set_fuel(left - f.gas_used.min(left))?;
+                if f.ok {
+                    c.data_mut().last_return = f.ret;
+                    Ok(CALL_OK)
+                } else {
+                    Ok(CALL_FAILED)
+                }
+            },
+        )
+        .unwrap();
+        l.func_wrap(
+            "env",
+            "return_len",
+            |mut c: Caller<'_, Host>| -> Result<i32, Error> {
+                charge(&mut c, GAS_HOST_CALL)?;
+                Ok(c.data().last_return.len() as i32)
+            },
+        )
+        .unwrap();
+        l.func_wrap(
+            "env",
+            "return_read",
+            |mut c: Caller<'_, Host>, ptr: i32| -> Result<(), Error> {
+                charge(&mut c, GAS_HOST_CALL)?;
+                let r = c.data().last_return.clone();
+                write(&mut c, ptr, &r)
+            },
+        )
+        .unwrap();
         l
     })
 }
@@ -532,42 +769,111 @@ fn trap_name(e: &Error) -> String {
     }
 }
 
-/// Run a contract. `upfront` is gas charged before any code runs (base cost; deploys add their
-/// code bytes); if `gas` does not cover it, nothing runs and all of `gas` is used.
-pub fn execute(
-    code: &[u8],
-    code_hash: &Hash,
-    storage: Arc<Storage>,
-    env: Env,
+/// Gas a call to `code` costs before it runs.
+pub fn call_upfront(code: &[u8]) -> u64 {
+    GAS_CALL_BASE + code.len() as u64 * GAS_CALL_CODE_BYTE
+}
+
+/// Run contract `me`: `entry` None = a method that cannot be run (fails as "no such method"); for a
+/// deploy pass `deploy_upfront` through `run_entry`. `value` coins go to `me`: taken from `from`
+/// (a contract) or, when `from` is None, already taken from the transaction's sender. Upfront gas
+/// is `call_upfront(code)`. On failure everything this call did, including what it called, is
+/// undone; the world comes back either way.
+#[allow(clippy::too_many_arguments)]
+pub fn run(
+    world: Box<World>,
+    me: Address,
+    caller: Address,
+    value: u64,
+    from: Option<Address>,
+    input: Vec<u8>,
+    gas: u64,
+    entry: Option<&str>,
+) -> (Box<World>, Frame) {
+    let upfront = world
+        .contracts
+        .get(&me)
+        .and_then(|c| world.code.get(&c.code_hash))
+        .map(|c| call_upfront(c))
+        .unwrap_or(GAS_CALL_BASE);
+    match entry {
+        Some(m) => run_entry(
+            world,
+            me,
+            caller,
+            value,
+            from,
+            input,
+            gas,
+            upfront,
+            Entry::Method(m),
+        ),
+        None => run_entry(
+            world,
+            me,
+            caller,
+            value,
+            from,
+            input,
+            gas,
+            upfront,
+            Entry::Method(""),
+        ),
+    }
+}
+
+/// `run` with an explicit entry and upfront gas (deploys: Entry::Init, GAS_DEPLOY_BASE + bytes).
+#[allow(clippy::too_many_arguments)]
+pub fn run_entry(
+    mut world: Box<World>,
+    me: Address,
+    caller: Address,
+    value: u64,
+    from: Option<Address>,
+    input: Vec<u8>,
     gas: u64,
     upfront: u64,
     entry: Entry,
-) -> Outcome {
-    let fail = |storage: Arc<Storage>, gas_used: u64, error: &str| Outcome {
+) -> (Box<World>, Frame) {
+    let fail = |gas_used: u64, error: &str| Frame {
         ok: false,
         gas_used,
         ret: vec![],
-        events: vec![],
         error: error.to_string(),
-        transfers: vec![],
-        storage,
-        undo: vec![],
+    };
+    let Some(code_hash) = world.contracts.get(&me).map(|c| c.code_hash) else {
+        return (
+            world,
+            fail(GAS_CALL_BASE.min(gas), "no contract at this address"),
+        );
     };
     if gas < upfront {
-        return fail(storage, gas, "out of gas");
+        return (world, fail(gas, "out of gas"));
     }
-    let Some(module) = module(code_hash, code) else {
-        return fail(storage, upfront, "invalid code");
+    let code = world.code[&code_hash].clone();
+    let Some(module) = module(&code_hash, &code) else {
+        return (world, fail(upfront, "invalid code"));
     };
+    let cp = world.checkpoint();
+    if value > 0 {
+        if let Some(f) = from {
+            world.mv(f, -(value as i128));
+        }
+        world.mv(me, value as i128);
+    }
+    world.stack.push(me);
+    let storage = world.storage.take(&me);
     let host = Host {
-        env,
+        world: Some(world),
+        me,
+        caller,
+        value,
+        input,
         storage,
         undo: vec![],
         written: BTreeSet::new(),
-        spent: 0,
-        transfers: vec![],
-        events: vec![],
         ret: vec![],
+        last_return: vec![],
         fault: None,
         limits: StoreLimitsBuilder::new()
             .memory_size(MAX_MEMORY_BYTES)
@@ -595,6 +901,9 @@ pub fn execute(
             Entry::Init => "init",
             Entry::Method(m) => m,
         };
+        if name.is_empty() {
+            return Err((None, "no such method"));
+        }
         let f = match inst.get_typed_func::<(), ()>(&store, name) {
             Ok(f) => f,
             Err(_) if matches!(entry, Entry::Init) && inst.get_export(&store, "init").is_none() => {
@@ -606,20 +915,40 @@ pub fn execute(
     })();
     let left = store.get_fuel().unwrap_or(0);
     let mut h = store.into_data();
+    let mut world = h.world.take().expect("world returned by nested calls");
+    world.stack.pop();
     let used = gas - left;
     match result {
-        Ok(()) => Outcome {
-            ok: true,
-            gas_used: used,
-            ret: h.ret,
-            events: h.events,
-            error: String::new(),
-            transfers: h.transfers,
-            storage: h.storage,
-            undo: h.undo,
-        },
+        Ok(()) => {
+            let written: Vec<Vec<u8>> = h.undo.iter().map(|(k, _)| k.clone()).collect();
+            world.storage.put_back(me, h.storage, &written);
+            world
+                .undo
+                .extend(h.undo.into_iter().map(|(k, old)| (me, k, old)));
+            (
+                world,
+                Frame {
+                    ok: true,
+                    gas_used: used,
+                    ret: h.ret,
+                    error: String::new(),
+                },
+            )
+        }
         Err((e, why)) => {
-            rollback(&mut h.storage, std::mem::take(&mut h.undo));
+            // own writes first (newest state), then everything the calls it made did
+            let mut st = h.storage;
+            if !h.undo.is_empty() {
+                let m = Arc::make_mut(&mut st);
+                for (k, old) in h.undo.into_iter().rev() {
+                    match old {
+                        Some(v) => m.insert(k, v),
+                        None => m.remove(&k),
+                    };
+                }
+            }
+            world.storage.put_back(me, st, h.written.iter());
+            world.rollback(cp);
             let out_of_gas = e
                 .as_ref()
                 .is_some_and(|e| e.as_trap_code() == Some(TrapCode::OutOfFuel));
@@ -632,7 +961,7 @@ pub fn execute(
             } else {
                 why.to_string()
             };
-            fail(h.storage, if out_of_gas { gas } else { used }, &error)
+            (world, fail(if out_of_gas { gas } else { used }, &error))
         }
     }
 }

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Live smart contracts (protocol 3) on a 4-validator network: deploy a token, move tokens, read
 # them for free, see a failing call keep only its fee, park real coins in a contract and take them
-# back, and check every node computed the same state (they would stop finalizing otherwise).
+# back, let one contract call another, and check every node computed the same state (they would
+# stop finalizing otherwise).
 set -u
 FAILED=0
 ok() { echo "  PASS: $*"; }
@@ -62,7 +63,19 @@ echo "$r" | grep -q '"ok":' && ok "receipt served" || bad "no receipt"
 v=$(curl -s -X POST http://$(H 0)/api/view -d "{\"contract\":\"$(cat $D/contracts/qtk)\",\"method\":\"total_supply\"}"); echo "$v"
 echo "$v" | grep -q '"return":"40420f0000000000"' && ok "view over HTTP: total supply 1000000" || bad "http view"
 
-hr "6. every validator agrees (same height, same state root)"
+hr "6. contracts calling contracts: a dripper pays out tokens by calling the token"
+$B deploy --dir $D --node $(N 0) --from alice --wasm $W/dripper.wasm --arg addr:$(cat $D/contracts/qtk) --name drip | grep -E "SUCCEEDED|FAILED"
+$B call --dir $D --node $(N 0) --from alice --contract qtk --method transfer --arg addr:$(cat $D/contracts/drip) --arg u64:1000 | grep -E "SUCCEEDED|FAILED"
+o=$($B call --dir $D --node $(N 2) --from bob --contract drip --method drip); echo "$o"
+echo "$o" | grep -q "contract SUCCEEDED" && echo "$o" | grep -q "event Transfer" && echo "$o" | grep -q "event Drip" && ok "dripper called the token (both events)" || bad "drip failed"
+b=$($B view --dir $D --node $(N 1) --contract qtk --method balance_of --arg addr:bob); echo "$b"
+echo "$b" | grep -q "u64: 250100" && ok "bob got 100 QTK from the dripper" || bad "bob's tokens"
+l=$($B view --dir $D --node $(N 3) --contract drip --method left); echo "$l"
+echo "$l" | grep -q "u64: 900" && ok "read-only call through two contracts: 900 left" || bad "dripper balance"
+o=$($B call --dir $D --node $(N 0) --from bob --contract drip --method drip); echo "$o" | grep FAILED
+echo "$o" | grep -q "already dripped" && ok "second drip refused" || bad "dripped twice"
+
+hr "7. every validator agrees (same height, same state root)"
 sleep 3
 for i in 0 1 2 3; do $B status --dir $D --node $(N $i); done | tee $D/st.txt
 [ $(awk '{print $3}' $D/st.txt | sort -u | wc -l) -le 2 ] && ok "all nodes finalizing together" || bad "nodes diverged"

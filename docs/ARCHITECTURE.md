@@ -1,4 +1,4 @@
-# qchain architecture (v0.18.0)
+# qchain architecture (v0.18.1)
 
 ## 1. Source map
 
@@ -7,6 +7,7 @@
 | `src/crypto.rs` | ML-DSA-65 keys and signatures, SHA3-256, signing contexts, bounded decoder (`de`) for untrusted bytes |
 | `src/chain.rs` | Ledger: accounts, transactions, staking/slashing/delegation state machine, block and certificate validation (`validate_proposal`, `check_votes`), vote/proposal/evidence signing bytes |
 | `src/vm.rs` | Smart contracts (protocol 3): wasmi engine configuration, host functions, gas, limits, receipts; `apply_contract_tx` in `chain.rs` applies the results |
+| `src/smt.rs` | Merkle crit-bit tree and `TMap` (a map that keeps its tree up to date as it changes): the protocol-3 state root |
 | `contracts/` | Contract SDK (`qchain-sdk`, no_std Rust), example contracts and their committed `.wasm` builds |
 | `src/consensus.rs` | **Pure** Tendermint-style state machine (`Engine`). No clock, network, disk or signatures; events in, `Action`s out |
 | `src/consensus/tests.rs` | Unit tests + deterministic adversarial simulation of the engine |

@@ -1,4 +1,4 @@
-# Security assumptions and known limitations (v0.18.0)
+# Security assumptions and known limitations (v0.18.1)
 
 qchain is a research prototype. It has **not** been independently audited. Nothing here is a claim of
 production readiness. This file lists what the design assumes and what is known to be missing.
@@ -44,7 +44,7 @@ Consensus
 - **Re-gossip costs bandwidth**: after 6 s without progress every vote of the recent rounds is re-sent.
 - Header time must not go backwards. It is not a validity rule against a real clock, but honest nodes refuse to
   vote for a proposal more than 15 s ahead of their own clock (since v0.15).
-- Blocks are limited to 1,000 transactions (`MAX_BLOCK_TXS`); contract transactions also to 200 M gas and 1 MiB of
+- Blocks are limited to 1,000 transactions (`MAX_BLOCK_TXS`); contract transactions also to 100 M gas and 1 MiB of
   code and input per block (protocol 3). Other transactions have no byte limit beyond the 16 MB frame cap.
   Transaction fees are a flat number chosen by the sender (the mempool requires at least 1; contracts at least
   1 coin per 1,000,000 gas); there is no fee market.
@@ -75,10 +75,12 @@ Economics
 Smart contracts (protocol 3, v0.18)
 - Contract results are consensus: the interpreter (wasmi 2.0.6, pinned) and its fuel costs are part of the
   protocol, so changing them needs every validator to upgrade together.
-- The gas table is a first estimate, not benchmarked against the slowest instructions and host calls.
-- Contract storage is hashed in full into every block's state root: cost grows with total storage (needs a
-  Merkle state root).
-- No calls between contracts, no contract upgrades, no storage rent. Unused gas is not refunded.
+- The gas table is benchmarked on one 2-core machine (worst case about 2 ns per gas); not on other
+  hardware, and not reviewed from outside.
+- The state root is incremental (Merkle trees, v0.18.1), but the state is still copied in full once per
+  block, so very large states make blocks slower.
+- Contracts can call contracts (no re-entrancy, depth 8). No contract upgrades, no storage rent. Unused gas
+  is not refunded.
 - The SDK and example contracts are unaudited; a bug in a contract is the contract author's, and the chain
   will execute it exactly as written.
 
