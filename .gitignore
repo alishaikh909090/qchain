@@ -13,3 +13,12 @@
 /fuzz/corpus/
 /fuzz/artifacts/
 /fuzz/coverage/
+# Windows scripts (windows/): everything they create on the laptop stays local
+/windows/logs/
+/windows/net/
+/windows/pubnet*/
+/windows/secrets/
+/windows/contracts/
+/windows/qchain-v*/
+/windows/*.exe
+/windows/*.tar.gz

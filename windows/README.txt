@@ -1,9 +1,39 @@
-qchain on Windows (local test network, nothing is exposed to the internet)
+qchain v0.19.0 on Windows. Testnet coins have no value. The software is not audited.
 
-1. setup.bat          installs Rust if needed (GNU toolchain, no Visual Studio), builds qchain.exe,
-                      runs all tests. Results: logs\setup.log, logs\tests.log, logs\kat.log, logs\selftest.log
-2. start-testnet.bat  starts 4 validators on 127.0.0.1, sends a test payment alice -> bob,
-                      opens the explorer at http://127.0.0.1:8080/ (wallet: /wallet)
-3. stop-testnet.bat   stops all qchain nodes
+First time on a new PC: setup.bat (installs Rust with the GNU toolchain, no Visual Studio, then runs
+update.bat). Works from a git clone or GitHub "Download ZIP" of the repository: run the scripts in
+this windows\ folder. Everything they create (qchain.exe, logs\, pubnet\, secrets\) stays here
+and is ignored by git.
 
-Testnet coins have no value. The software is unaudited.
+setup.bat          install Rust if needed, then build + test (logs\setup.log)
+upgrade-v0.19.bat  one step from v0.17: build + test v0.19.0, gas benchmark, then a NEW chain with
+                   smart contracts (old chain kept as pubnet-protocol2\). Progress: logs\upgrade.log
+update.bat         build qchain.exe from the repository (or qchain-v0.19.0.tar.gz) and run the tests
+                   (logs\update.log)
+gas-benchmark.bat  how fast contracts run on this laptop (logs\gas-benchmark.log)
+new-chain.bat      start a fresh contracts chain and deploy the demo contracts (logs\contracts.txt)
+testnet-up.bat     start (or restart) the PERSISTENT testnet in pubnet\: 4 validators on ports
+                   9100-9103, explorer + wallet + faucet on port 8080. Keys are encrypted; the
+                   passphrase is in secrets\pass.txt (keep a copy offline, never share it).
+testnet-down.bat   stop it (the chain is kept)
+start-testnet.bat  throwaway local test network (127.0.0.1 only, wiped each time)
+stop-testnet.bat   stop it
+loadtest.bat       100,000 test transfers through the persistent testnet (logs\loadtest.log)
+contracts\         the example contracts (.wasm): token, dripper, piggybank, counter, counter_v2
+
+Demo contracts on the new chain (addresses in logs\contracts.txt):
+ - QTK token: in the wallet's Contracts tab, read "balance_of" with "addr:<your address>".
+ - Dripper: call method "drip" once to get 100 QTK (the dripper pays by calling the token).
+ - Counter: call "increment"; the faucet wallet can upgrade it to contracts\counter_v2.wasm.
+
+Sharing a link (friends, investors): no router settings, only the web page is reachable.
+ 1. install-cloudflared.bat   once (installs Cloudflare's cloudflared with winget)
+ 2. share-web.bat             prints a public https link (also in logs\public-url.txt);
+                              explorer = the link, wallet = the link + /wallet. New link each start.
+ 3. stop-share.bat            closes the link (the testnet keeps running)
+
+Letting other people join as validators:
+ - On the same Wi-Fi: they use http://<this laptop's IP>:8080 (see logs\pubnet-ip.log).
+ - Each joiner runs:  qchain fetch-genesis --dir mynode --http <ip>:8080
+   then keygen, gets coins from the faucet, stakes 10000, and runs a node with --seeds <ip>:9100.
+ - The laptop must stay on and awake for the network to keep producing blocks.

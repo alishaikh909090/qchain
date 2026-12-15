@@ -475,7 +475,8 @@ pub struct State {
     pub delegations: Delegations,
     pub minted: u64,
     pub burned: u64,
-    /// Rule set: 1 = the original rules (chains made up to v0.16), 2 = v0.17 rules. Fixed at genesis.
+    /// Rule set: 1 = the original rules (chains made up to v0.16), 2 = v0.17 rules, 3 = contracts
+    /// (v0.18 and later). Fixed at genesis.
     pub protocol: u32,
     /// Protocol-2 state; empty under protocol 1.
     pub v2: StateV2,

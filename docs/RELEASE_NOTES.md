@@ -1,5 +1,13 @@
 # Release notes
 
+## v0.19.0, repository update (no code or protocol change)
+
+- `windows/`: the scripts used for the laptop testnet are now in the repository (persistent testnet
+  with encrypted keys, new contracts chain with demo contracts, gas benchmark, load test, Cloudflare
+  link with retries). `setup.bat` installs Rust and then runs `update.bat`, which builds from the
+  repository folder (git clone or "Download ZIP") or from the release tarball. The old `rebuild.bat`
+  (v0.13) is replaced by `update.bat`. Everything the scripts create stays out of git.
+
 ## v0.19.0 — contract upgrades
 
 Not audited. **Changes protocol 3** (the `Deploy` encoding and the contract record), before any public

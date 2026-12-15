@@ -1,6 +1,6 @@
 @echo off
 rem qchain on Windows: installs Rust (GNU toolchain, no Visual Studio needed) if missing,
-rem builds qchain and runs the full test suite. Logs go to logs\. Safe to run again.
+rem then builds qchain with update.bat and runs the full test suite. Logs go to logs\. Safe to run again.
 setlocal
 cd /d "%~dp0"
 if not exist logs mkdir logs
@@ -23,24 +23,11 @@ rem the GNU toolchain ships dlltool (needed by windows-sys) but does not put it 
 set PATH=%USERPROFILE%\.rustup\toolchains\%TC%\lib\rustlib\x86_64-pc-windows-gnu\bin\self-contained;%PATH%
 cargo +%TC% --version >> "%LOG%" 2>&1 || (echo RUST INSTALL FAILED >> "%LOG%" & echo Rust install failed, see logs\setup.log & pause & exit /b 1)
 
-if not exist qchain\Cargo.toml (
-  echo extracting source >> "%LOG%"
-  tar -xzf qchain-v13.2.tar.gz >> "%LOG%" 2>&1
-)
-cd qchain
-echo Building qchain ^(release^)... this takes a few minutes
-cargo +%TC% build --release > "%~dp0logs\build.log" 2>&1
-if errorlevel 1 (echo BUILD FAILED >> "%LOG%" & echo Build failed, see logs\build.log & pause & exit /b 1)
-copy /y target\release\qchain.exe "%~dp0qchain.exe" >nul
-echo BUILD OK >> "%LOG%"
-
-echo Running tests...
-cargo +%TC% test --release > "%~dp0logs\tests.log" 2>&1
-if errorlevel 1 (echo TESTS FAILED >> "%LOG%") else (echo TESTS OK >> "%LOG%")
-cargo +%TC% test --release kat -- --nocapture > "%~dp0logs\kat.log" 2>&1
-"%~dp0qchain.exe" selftest > "%~dp0logs\selftest.log" 2>&1
-if errorlevel 1 (echo SELFTEST FAILED >> "%LOG%") else (echo SELFTEST OK >> "%LOG%")
+echo Building and testing qchain ^(release^)... this takes 10-20 minutes
+call "%~dp0update.bat"
+findstr /C:"BUILD OK" "%~dp0logs\update.log" >nul || (echo BUILD FAILED >> "%LOG%" & echo Build failed, see logs\update.log & pause & exit /b 1)
+type "%~dp0logs\update.log" >> "%LOG%"
 echo [%date% %time%] setup done >> "%LOG%"
 echo.
-echo Done. Results are in logs\setup.log. Next: double-click start-testnet.bat
+echo Done. Results: logs\setup.log. Next: testnet-up.bat (persistent testnet) or start-testnet.bat (throwaway)
 timeout /t 15

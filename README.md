@@ -101,6 +101,7 @@ script sets `RUSTC_BOOTSTRAP=1`).
 - spv.rs: Bitcoin confirmation proofs (txid, BIP37 merkle proof, header chain, proof-of-work)
 - node.rs: validator adapter (signing, persistence before voting, timers, gossip), mempool, sync, disk storage
 - client.rs: wallet/ops CLI + hostile-client attack suite
+- windows/: scripts for running a node and testnet on Windows (setup, update, persistent testnet, demo contracts, gas benchmark, load test, Cloudflare link); see windows/README.txt
 
 ## Known gaps (next steps)
 Full internal pre-audit review, fixed and open findings: docs/AUDIT_PREP.md

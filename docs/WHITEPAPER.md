@@ -51,7 +51,7 @@ revealed once; later transactions omit it and save about 1.9 KB). A transaction 
 the chain id must match.
 
 Transaction kinds: `Transfer`, `Stake`, `Unstake`, `Unjail`, `Delegate`, `Undelegate`, `SetCommission`,
-`Evidence`, `ProposalEvidence`, `ClaimRewards` (protocol 2), and `Deploy` and `Call` (protocol 3, §3.1).
+`Evidence`, `ProposalEvidence`, `ClaimRewards` (protocol 2), and `Deploy`, `Call`, `Upgrade` and `SetAdmin` (protocol 3, §3.1).
 
 Block rules beyond execution: at most `MAX_BLOCK_TXS` = 1,000 transactions (honest leaders propose at most
 300), and header time may not be earlier than the parent's.
