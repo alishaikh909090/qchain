@@ -205,6 +205,65 @@ enum Cmd {
         #[arg(long)]
         validator: String,
     },
+    /// Contracts (protocol 3): deploy a WebAssembly contract (see contracts/README.md)
+    Deploy {
+        #[arg(long, default_value = "net")]
+        dir: PathBuf,
+        #[arg(long)]
+        node: String,
+        #[arg(long)]
+        from: String,
+        /// the contract's .wasm file
+        #[arg(long)]
+        wasm: PathBuf,
+        /// input for the contract's `init`: u64:N, addr:<hex|wallet>, str:TEXT or hex:BYTES (repeatable, concatenated)
+        #[arg(long = "arg")]
+        args: Vec<String>,
+        /// gas to buy (fee = gas / 1,000,000, rounded up)
+        #[arg(long, default_value_t = 2_000_000)]
+        gas: u64,
+        /// remember the address as <dir>/contracts/<NAME> (then use --contract NAME)
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Contracts: call a method (changes state; costs gas)
+    Call {
+        #[arg(long, default_value = "net")]
+        dir: PathBuf,
+        #[arg(long)]
+        node: String,
+        #[arg(long)]
+        from: String,
+        /// contract address (hex) or a name saved by `deploy --name`
+        #[arg(long)]
+        contract: String,
+        #[arg(long)]
+        method: String,
+        /// u64:N, addr:<hex|wallet>, str:TEXT or hex:BYTES (repeatable, concatenated)
+        #[arg(long = "arg")]
+        args: Vec<String>,
+        /// coins to send with the call
+        #[arg(long, default_value_t = 0)]
+        amount: u64,
+        #[arg(long, default_value_t = 2_000_000)]
+        gas: u64,
+    },
+    /// Contracts: read-only call (free, nothing changes)
+    View {
+        #[arg(long, default_value = "net")]
+        dir: PathBuf,
+        #[arg(long)]
+        node: String,
+        #[arg(long)]
+        contract: String,
+        #[arg(long)]
+        method: String,
+        #[arg(long = "arg")]
+        args: Vec<String>,
+        /// address the contract sees as the caller (wallet name or hex; default all zeros)
+        #[arg(long)]
+        caller: Option<String>,
+    },
     /// Validators: set your commission in basis points (1000 = 10%, max 5000)
     Commission {
         #[arg(long, default_value = "net")]
@@ -449,6 +508,33 @@ fn main() {
             from,
             validator,
         } => client::claim(&dir, &node, &from, &validator),
+        Cmd::Deploy {
+            dir,
+            node,
+            from,
+            wasm,
+            args,
+            gas,
+            name,
+        } => client::deploy(&dir, &node, &from, &wasm, &args, gas, name.as_deref()),
+        Cmd::Call {
+            dir,
+            node,
+            from,
+            contract,
+            method,
+            args,
+            amount,
+            gas,
+        } => client::call(&dir, &node, &from, &contract, &method, &args, amount, gas),
+        Cmd::View {
+            dir,
+            node,
+            contract,
+            method,
+            args,
+            caller,
+        } => client::view(&dir, &node, &contract, &method, &args, caller.as_deref()),
         Cmd::Sizes => demo::sizes(),
         Cmd::Selftest => demo::selftest(),
     }

@@ -1,0 +1,11 @@
+# Contracts compile to WebAssembly (target wasm32-unknown-unknown); see README.md here.
+[workspace]
+resolver = "3"
+members = ["sdk", "examples/counter", "examples/token", "examples/piggybank"]
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

@@ -54,6 +54,17 @@ pub enum ApiReq {
     },
     /// signed transaction submitted by a wallet
     Tx(Tx),
+    /// result of a contract transaction
+    Receipt(Hash),
+    /// a contract: code, deployer, balance, storage
+    Contract(Address),
+    /// read-only contract call (nothing is changed or broadcast)
+    View {
+        contract: Address,
+        method: String,
+        input: Vec<u8>,
+        caller: Address,
+    },
 }
 
 pub struct ApiReply {
@@ -111,6 +122,28 @@ pub fn tx_json(t: &Tx) -> serde_json::Value {
         TxKind::ClaimRewards { validator } => {
             serde_json::json!({"type": "claim_rewards", "to": hex::encode(validator)})
         }
+        TxKind::Deploy { code, input, gas } => serde_json::json!({
+            "type": "deploy",
+            "to": hex::encode(crate::vm::contract_address(&t.body.from, t.body.nonce)),
+            "code_bytes": code.len(),
+            "code_hash": hex::encode(crate::crypto::sha3(code)),
+            "input": hex::encode(input),
+            "gas": gas,
+        }),
+        TxKind::Call {
+            contract,
+            method,
+            input,
+            amount,
+            gas,
+        } => serde_json::json!({
+            "type": "call",
+            "to": hex::encode(contract),
+            "method": method,
+            "input": hex::encode(input),
+            "amount": amount,
+            "gas": gas,
+        }),
     };
     serde_json::json!({
         "id": hex::encode(t.id()),
@@ -128,6 +161,30 @@ pub fn tx_row(b: &Block, t: &Tx) -> serde_json::Value {
     v["height"] = serde_json::json!(b.header.height);
     v["time"] = serde_json::json!(b.header.time);
     v
+}
+
+pub fn receipt_json(r: &crate::vm::Receipt, height: u64) -> serde_json::Value {
+    serde_json::json!({
+        "tx": hex::encode(r.tx),
+        "height": height,
+        "ok": r.ok,
+        "gas_used": r.gas_used,
+        "return": hex::encode(&r.ret),
+        "return_text": printable(&r.ret),
+        "events": r.events.iter().map(|e| serde_json::json!({
+            "topic": hex::encode(&e.topic),
+            "topic_text": printable(&e.topic),
+            "data": hex::encode(&e.data),
+        })).collect::<Vec<_>>(),
+        "error": r.error,
+        "contract": r.contract.map(hex::encode),
+    })
+}
+
+/// The bytes as text if they are short printable UTF-8 (names, messages), else null.
+pub fn printable(b: &[u8]) -> Option<String> {
+    let s = std::str::from_utf8(b).ok()?;
+    (!s.is_empty() && s.len() <= 256 && s.chars().all(|c| !c.is_control())).then(|| s.to_string())
 }
 
 pub fn block_summary(b: &Block) -> serde_json::Value {
@@ -204,6 +261,38 @@ fn route(
             Ok(ApiReq::RecentTxs { limit })
         }
         (Get, ["api", "genesis"]) => Ok(ApiReq::Genesis),
+        (Get, ["api", "receipt", id]) => parse_addr(id)
+            .map(ApiReq::Receipt)
+            .ok_or_else(|| err(400, "bad transaction id (64 hex chars)")),
+        (Get, ["api", "contract", a]) => parse_addr(a)
+            .map(ApiReq::Contract)
+            .ok_or_else(|| err(400, "bad address (64 hex chars)")),
+        (Post, ["api", "view"]) => {
+            let v: serde_json::Value = serde_json::from_str(&body).map_err(|_| {
+                err(
+                    400,
+                    "body must be JSON: {contract, method, input?, caller?}",
+                )
+            })?;
+            let field = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("");
+            let contract =
+                parse_addr(field("contract")).ok_or_else(|| err(400, "bad contract address"))?;
+            let input = hex::decode(field("input")).map_err(|_| err(400, "input must be hex"))?;
+            if input.len() > crate::vm::MAX_INPUT_BYTES {
+                return Err(err(400, "input too long"));
+            }
+            let caller = if field("caller").is_empty() {
+                [0; 32]
+            } else {
+                parse_addr(field("caller")).ok_or_else(|| err(400, "bad caller address"))?
+            };
+            Ok(ApiReq::View {
+                contract,
+                method: field("method").to_string(),
+                input,
+                caller,
+            })
+        }
         (Post, ["api", "faucet"]) => {
             let raw = serde_json::from_str::<serde_json::Value>(&body)
                 .ok()
@@ -231,6 +320,8 @@ fn route(
 /// Requests per second allowed per client IP (loopback exempt), with a burst of API_BURST. The node
 /// answers API calls on its consensus thread, so one client must not be able to keep it busy.
 const API_RATE: f64 = 20.0;
+/// Largest request body read.
+const MAX_POST_BYTES: u64 = 256 * 1024;
 const API_BURST: f64 = 60.0;
 const API_THREADS: usize = 4;
 
@@ -339,8 +430,9 @@ fn handle(mut rq: tiny_http::Request, limit: &RateLimit, ev: &Sender<Ev>) -> Res
         }
     } else {
         let mut body = String::new();
+        // a contract deploy carries up to 64 KiB of code (128 KiB as hex) plus key and signature
         let _ = std::io::Read::read_to_string(
-            &mut std::io::Read::take(rq.as_reader(), 16384),
+            &mut std::io::Read::take(rq.as_reader(), MAX_POST_BYTES),
             &mut body,
         );
         let ip = peer.map(|a| a.to_string()).unwrap_or_default();

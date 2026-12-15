@@ -68,6 +68,8 @@ const MAX_INBOUND: usize = 128;
 const MAX_INBOUND_PER_IP: usize = 8;
 /// Longest list the HTTP API returns (account history, recent transactions).
 const API_LIST_MAX: usize = 100;
+/// Contract receipts a node keeps for its API (the chain itself only keeps the newest block's).
+const MAX_RECEIPTS: usize = 200_000;
 /// Inbound handshakes allowed per IP: a burst of HS_BURST, then one per HS_REFILL. The responder
 /// does an ML-KEM encapsulation and an ML-DSA signature (~0.3 ms) for every valid first message, so
 /// without a rate one host could keep a node busy signing. Loopback is exempt.
@@ -339,6 +341,9 @@ struct Node {
     recent_txs: std::collections::VecDeque<(u64, u32)>,
     block_index: HashMap<Hash, u64>,
     total_txs: u64,
+    /// receipts of contract transactions: tx id -> (height, receipt); the newest MAX_RECEIPTS kept
+    receipts: HashMap<Hash, (u64, crate::vm::Receipt)>,
+    receipt_order: VecDeque<Hash>,
     /// pending transactions per sender (kept in step with `mempool`; avoids an O(mempool) scan per tx)
     pending_by: HashMap<Address, usize>,
     eng: Engine,
@@ -474,6 +479,18 @@ impl Node {
         self.broadcast(Msg::Tx(tx.clone()), None);
         tx
     }
+    fn index_receipts(&mut self, height: u64, rs: &[crate::vm::Receipt]) {
+        for r in rs {
+            if self.receipts.insert(r.tx, (height, r.clone())).is_none() {
+                self.receipt_order.push_back(r.tx);
+            }
+            if self.receipt_order.len() > MAX_RECEIPTS
+                && let Some(old) = self.receipt_order.pop_front()
+            {
+                self.receipts.remove(&old);
+            }
+        }
+    }
     fn index_block(&mut self, b: &Block) {
         self.block_index.insert(b.header.hash(), b.header.height);
         for (i, t) in b.txs.iter().enumerate() {
@@ -487,6 +504,10 @@ impl Node {
                 | TxKind::ClaimRewards { validator } => who.push(*validator),
                 TxKind::Evidence(e) => who.push(e.offender),
                 TxKind::ProposalEvidence(e) => who.push(e.offender),
+                TxKind::Call { contract, .. } => who.push(*contract),
+                TxKind::Deploy { .. } => {
+                    who.push(crate::vm::contract_address(&t.body.from, t.body.nonce))
+                }
                 _ => {}
             }
             who.dedup();
@@ -694,6 +715,8 @@ impl Node {
             return false;
         }
         self.index_block(&b);
+        let rs = self.chain.state.v3.receipts.clone();
+        self.index_receipts(b.header.height, &rs);
         // disk layout: blocks.bin = finalized blocks WITHOUT their votes (certificate is in the next block),
         // tip.bin = the newest block with its own votes. Order matters for crash safety.
         let n = self.chain.blocks.len();
@@ -746,7 +769,7 @@ impl Node {
         let h = self.next_height();
         for (id, t) in pool {
             // signature was verified when the tx entered the mempool (admit_tx / own txs)
-            match apply_tx_sig_checked(&mut sim, &t, self.chain.chain_id, &[0; 32], h) {
+            match apply_tx_envelope(&mut sim, &t, self.chain.chain_id, &[0; 32], h) {
                 Ok(()) => self.mempool.push((id, t)),
                 Err(Reject::BadNonce { expected, got }) if got > expected => {
                     self.mempool.push((id, t))
@@ -1173,7 +1196,8 @@ impl Node {
         // runs for validly-signed, non-transfer txs)
         let dry = if why.is_none() && !matches!(tx.body.kind, TxKind::Transfer { .. }) {
             let mut sim = self.chain.state.clone();
-            match apply_tx(
+            // signature checked above; contract code is not run (it cannot make a tx invalid)
+            match apply_tx_envelope(
                 &mut sim,
                 &tx,
                 self.chain.chain_id,
@@ -1416,7 +1440,42 @@ impl Node {
                 };
                 self.send(pid, m)
             }
-            Msg::Account { .. } | Msg::Status { .. } | Msg::Validators { .. } | Msg::Ack(_) => {}
+            Msg::GetReceipt(id) => {
+                let r = self.receipts.get(&id).cloned();
+                self.send(pid, Msg::Receipt(r));
+            }
+            Msg::View {
+                contract,
+                method,
+                input,
+                caller,
+            } => {
+                let height = self.chain.height();
+                let m =
+                    match view_call(&self.chain.state, &contract, &method, input, caller, height) {
+                        Ok(o) => Msg::ViewResult {
+                            ok: o.ok,
+                            ret: o.ret,
+                            gas_used: o.gas_used,
+                            error: o.error,
+                            height,
+                        },
+                        Err(e) => Msg::ViewResult {
+                            ok: false,
+                            ret: vec![],
+                            gas_used: 0,
+                            error: e.to_string(),
+                            height,
+                        },
+                    };
+                self.send(pid, m);
+            }
+            Msg::Account { .. }
+            | Msg::Status { .. }
+            | Msg::Validators { .. }
+            | Msg::Ack(_)
+            | Msg::Receipt(_)
+            | Msg::ViewResult { .. } => {}
         }
     }
 
@@ -1485,6 +1544,9 @@ impl Node {
                     v["bytes"] =
                         serde_json::json!(crate::codec::to_vec(t).map(|x| x.len()).unwrap_or(0));
                     v["carries_pubkey"] = serde_json::json!(t.pk.is_some());
+                    if let Some((rh, r)) = self.receipts.get(&id) {
+                        v["receipt"] = crate::api::receipt_json(r, *rh);
+                    }
                     ok_json(v)
                 }
                 None if self.mempool_ids.contains(&id) => {
@@ -1611,6 +1673,61 @@ impl Node {
                     "height": self.chain.height(),
                 }))
             }
+            ApiReq::Receipt(id) => match self.receipts.get(&id) {
+                Some((h, r)) => ok_json(crate::api::receipt_json(r, *h)),
+                None if self.mempool_ids.contains(&id) => err(404, "transaction is still pending"),
+                None => err(
+                    404,
+                    "no receipt for that transaction (not a contract transaction, or not kept)",
+                ),
+            },
+            ApiReq::Contract(a) => {
+                let s = &self.chain.state;
+                let Some(info) = s.v3.contracts.get(&a) else {
+                    return err(404, "no contract at this address");
+                };
+                let st = s.v3.storage.get(&a).cloned().unwrap_or_default();
+                let code = s.v3.code.get(&info.code_hash).map(|c| c.len()).unwrap_or(0);
+                ok_json(serde_json::json!({
+                    "address": hex::encode(a),
+                    "code_hash": hex::encode(info.code_hash),
+                    "code_bytes": code,
+                    "deployer": hex::encode(info.deployer),
+                    "deployed_at": info.height,
+                    "balance": s.acct(&a).balance,
+                    "storage_entries": st.len(),
+                    "storage_bytes": st.iter().map(|(k, v)| k.len() + v.len()).sum::<usize>(),
+                    "storage": st.iter().take(API_LIST_MAX).map(|(k, v)| serde_json::json!({
+                        "key": hex::encode(k),
+                        "key_text": crate::api::printable(k),
+                        "value": hex::encode(v),
+                    })).collect::<Vec<_>>(),
+                    "height": self.chain.height(),
+                }))
+            }
+            ApiReq::View {
+                contract,
+                method,
+                input,
+                caller,
+            } => match view_call(
+                &self.chain.state,
+                &contract,
+                &method,
+                input,
+                caller,
+                self.chain.height(),
+            ) {
+                Ok(o) => ok_json(serde_json::json!({
+                    "ok": o.ok,
+                    "return": hex::encode(&o.ret),
+                    "return_text": crate::api::printable(&o.ret),
+                    "gas_used": o.gas_used,
+                    "error": o.error,
+                    "height": self.chain.height(),
+                })),
+                Err(w) => err(400, w),
+            },
             ApiReq::Tx(tx) => match self.admit_tx(tx, None) {
                 Ok(m) => ok_json(serde_json::json!({"ok": true, "message": m})),
                 Err(w) => err(400, &w),
@@ -1754,9 +1871,14 @@ pub fn run(dir: &Path, o: NodeOpts) {
     for i in 0..seq.len().saturating_sub(1) {
         seq[i].votes = seq[i + 1].last_commit.clone();
     }
+    let mut replay_receipts: Vec<(u64, Vec<crate::vm::Receipt>)> = vec![];
     for b in seq {
+        let h = b.header.height;
         if chain.commit(b).is_err() {
             break;
+        }
+        if !chain.state.v3.receipts.is_empty() {
+            replay_receipts.push((h, chain.state.v3.receipts.clone()));
         }
     }
     // normalize disk to what the chain accepted
@@ -1919,6 +2041,8 @@ pub fn run(dir: &Path, o: NodeOpts) {
         tx_index: HashMap::new(),
         acct_index: HashMap::new(),
         recent_txs: std::collections::VecDeque::new(),
+        receipts: HashMap::new(),
+        receipt_order: VecDeque::new(),
         block_index: HashMap::new(),
         total_txs: 0,
         pending_by: HashMap::new(),
@@ -1944,6 +2068,9 @@ pub fn run(dir: &Path, o: NodeOpts) {
     for i in 0..n.chain.blocks.len() {
         let b = n.chain.blocks[i].clone();
         n.index_block(&b);
+    }
+    for (h, rs) in replay_receipts {
+        n.index_receipts(h, &rs);
     }
     n.new_height(true);
     loop {

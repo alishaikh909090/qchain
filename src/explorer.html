@@ -184,7 +184,7 @@ const addr = (a, label, n = 8, m = 6) => `<a${label ? '' : ' class="mono"'} href
 const blk = (h) => `<a href="#/block/${h}">${fmt(h)}</a>`;
 const txl = (id, full, n = 10, m = 6) => `<a class="mono" href="#/tx/${esc(id)}" title="${esc(id)}">${esc(full ? id : short(id, n, m))}</a>`;
 const finalBadge = (extra) => `<span class="badge final" title="Signed by validators holding more than 2/3 of the stake; cannot be reversed">✓ Final${extra ? ', ' + extra : ''}</span>`;
-const TYPES = {transfer:'Transfer', stake:'Stake', unstake:'Unstake', unjail:'Unjail', delegate:'Delegate', undelegate:'Undelegate', set_commission:'Set commission', evidence:'Double-sign evidence', proposal_evidence:'Double-proposal evidence'};
+const TYPES = {transfer:'Transfer', stake:'Stake', unstake:'Unstake', unjail:'Unjail', delegate:'Delegate', undelegate:'Undelegate', set_commission:'Set commission', evidence:'Double-sign evidence', proposal_evidence:'Double-proposal evidence', claim_rewards:'Claim rewards', deploy:'Contract deploy', call:'Contract call'};
 const typeName = (k) => TYPES[k.type] || k.type;
 const amountOf = (k) => k.amount !== undefined && k.type !== 'set_commission' ? k.amount : null;
 const toOf = (k) => k.to || k.offender || null;
@@ -350,27 +350,27 @@ const pages = {
       <dt>Nonce</dt><dd>${t.nonce}</dd>
       <dt>Signature</dt><dd>ML-DSA-65, ${fmt(t.sig_bytes)} bytes${t.carries_pubkey ? ' <span class="muted">(this transaction also reveals the sender\'s public key)</span>' : ''}</dd>
       ${t.bytes ? `<dt>Size</dt><dd>${fmt(t.bytes)} bytes</dd>` : ''}
-    </dl></section>`;
+    </dl></section>${contractTx(t)}`;
   },
 
   async address(q, a) {
-    const [acc, txs] = await Promise.all([api('/api/account/' + a), api('/api/account/' + a + '/txs')]);
+    const [acc, txs, con] = await Promise.all([api('/api/account/' + a), api('/api/account/' + a + '/txs'), api('/api/contract/' + a).catch(() => null)]);
     const delegated = acc.delegations.reduce((x, d) => x + d.amount, 0), unb = acc.unbonding.reduce((x, u) => x + u.amount, 0);
     const total = acc.balance + acc.stake + delegated + unb;
-    return `<div class="head"><h1>${names[a] ? esc(names[a]) : 'Address'}</h1><span class="sub mono">${esc(a)}</span></div>
+    return `<div class="head"><h1>${names[a] ? esc(names[a]) : con ? 'Contract' : 'Address'}</h1><span class="sub mono">${esc(a)}</span></div>
     <div class="two">
       <section class="card"><h2>Overview</h2><dl class="kv">
         <dt>Balance</dt><dd class="big">${fmt(acc.balance)} <span class="muted" style="font-size:15px">coins</span></dd>
         <dt>Total incl. staked</dt><dd>${fmt(total)} coins</dd>
         <dt>Transactions sent</dt><dd>${fmt(acc.nonce)}${acc.pending ? ` <span class="badge pending">${acc.pending} pending</span>` : ''}</dd>
-        <dt>Public key</dt><dd>${acc.has_pubkey ? 'revealed on chain (ML-DSA-65)' : '<span class="muted">not revealed yet: it appears with the first outgoing transaction</span>'}</dd>
+        <dt>Public key</dt><dd>${con ? '<span class="muted">none: a contract has no key; only its code can move its coins</span>' : acc.has_pubkey ? 'revealed on chain (ML-DSA-65)' : '<span class="muted">not revealed yet: it appears with the first outgoing transaction</span>'}</dd>
       </dl></section>
       <section class="card"><h2>Staking</h2><dl class="kv">
         <dt>Validator</dt><dd>${acc.validator_status ? statusBadge(acc.validator_status) + ` <span class="muted">stake ${fmt(acc.stake)}</span>` : '<span class="muted">not a validator</span>'}</dd>
         <dt>Delegations</dt><dd>${acc.delegations.length ? acc.delegations.map((d) => `${fmt(d.amount)} to ${who(d.validator)}`).join('<br>') : '<span class="muted">none</span>'}</dd>
         <dt>Unbonding</dt><dd>${acc.unbonding.length ? acc.unbonding.map((u) => `${fmt(u.amount)} released at block ${blk(u.release)}`).join('<br>') : '<span class="muted">none</span>'}</dd>
       </dl></section>
-    </div>
+    </div>${con ? contractCard(con) : ''}
     <section class="card"><h2>Transactions <span class="muted" style="font-weight:400;font-size:13px">${txs.length >= 100 ? 'latest 100' : txs.length}</span></h2>
       <div class="scroll"><table>${txTable(txs, a)}</table></div></section>`;
   },
@@ -382,6 +382,48 @@ const pages = {
     <p class="muted">No address yet? <a href="/wallet">Create one in the wallet</a>. The key is made in your browser and never leaves it.</p>`;
   },
 };
+
+/* ---------- contracts (protocol 3) ---------- */
+const showBytes = (h, text) => !h ? '<span class="muted">nothing</span>'
+  : `<span class="mono">0x${esc(h)}</span>${h.length === 16 ? ` <span class="muted">= ${fmt(Number(BigInt.asUintN(64, BigInt('0x' + h.match(/../g).reverse().join('')))))} as a number</span>` : ''}${text ? ` <span class="muted">= "${esc(text)}"</span>` : ''}`;
+function contractTx(t) {
+  const k = t.kind;
+  if (k.type !== 'deploy' && k.type !== 'call') return '';
+  const r = t.receipt;
+  const result = !r ? (t.pending ? '<span class="badge pending">Not run yet</span>' : '<span class="muted">receipt not kept by this node</span>')
+    : r.ok ? '<span class="badge final">Succeeded</span>' : `<span class="badge bad">Failed</span> ${esc(r.error)} <span class="muted">(nothing changed except the fee)</span>`;
+  return `<section class="card"><h2>Contract</h2><dl class="kv">
+    <dt>Result</dt><dd>${result}</dd>
+    ${k.type === 'call' ? `<dt>Method</dt><dd class="mono">${esc(k.method)}</dd>` : `<dt>Code</dt><dd>${fmt(k.code_bytes)} bytes of WebAssembly <span class="muted mono">sha3 ${esc(k.code_hash)}</span></dd>`}
+    ${r && r.contract ? `<dt>Created contract</dt><dd>${addr(r.contract, null, 12, 8)}</dd>` : ''}
+    <dt>Input</dt><dd>${showBytes(k.input)}</dd>
+    <dt>Gas</dt><dd>${r ? fmt(r.gas_used) + ' used of ' : ''}${fmt(k.gas)} bought</dd>
+    ${r && r.ok ? `<dt>Returned</dt><dd>${showBytes(r.return, r.return_text)}</dd>` : ''}
+    ${r && r.events.length ? `<dt>Events</dt><dd>${r.events.map((e) => `<div><b>${esc(e.topic_text || e.topic)}</b> <span class="mono muted">0x${esc(e.data)}</span></div>`).join('')}</dd>` : ''}
+  </dl></section>`;
+}
+function contractCard(c) {
+  setTimeout(() => {
+    const f = document.getElementById('cv');
+    if (!f) return;
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      const out = document.getElementById('cv-out');
+      try {
+        const r = await api('/api/view', {method: 'POST', body: JSON.stringify({contract: c.address, method: document.getElementById('cv-m').value.trim(), input: document.getElementById('cv-i').value.trim().replace(/^0x/, '')})});
+        out.innerHTML = r.ok ? 'Result: ' + showBytes(r.return, r.return_text) + ` <span class="muted">(${fmt(r.gas_used)} gas, free)</span>` : `<span class="bad">Failed: ${esc(r.error)}</span>`;
+      } catch (err) { out.innerHTML = `<span class="bad">${esc(err.message)}</span>`; }
+    };
+  }, 0);
+  return `<section class="card"><h2>Contract</h2><dl class="kv">
+    <dt>Deployed by</dt><dd>${who(c.deployer)} at block ${blk(c.deployed_at)}</dd>
+    <dt>Code</dt><dd>${fmt(c.code_bytes)} bytes of WebAssembly <span class="muted mono">sha3 ${esc(c.code_hash)}</span></dd>
+    <dt>Storage</dt><dd>${fmt(c.storage_entries)} ${c.storage_entries === 1 ? 'entry' : 'entries'}, ${fmt(c.storage_bytes)} bytes</dd>
+    ${c.storage.length ? `<dt>Entries</dt><dd>${c.storage.slice(0, 20).map((x) => `<div class="mono" style="font-size:12px">${esc(x.key_text || x.key)} = ${esc(x.value)}</div>`).join('')}${c.storage_entries > 20 ? '<div class="muted">…</div>' : ''}</dd>` : ''}
+  </dl>
+  <form class="form" id="cv" style="margin-top:12px"><input id="cv-m" placeholder="Method to read (e.g. name, count)" spellcheck="false" aria-label="Method"><input id="cv-i" placeholder="Input as hex (optional)" spellcheck="false" aria-label="Input"><button>Read (free)</button></form>
+  <div class="out" id="cv-out"></div></section>`;
+}
 
 function statusBadge(s) {
   if (s === 'active') return '<span class="badge final">Active</span>';

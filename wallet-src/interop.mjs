@@ -34,3 +34,20 @@ console.log('tampered ->', JSON.stringify(await api('/api/tx', { method: 'POST',
 const v = await W.sealSeed(seed, 'pw123');
 console.log('vault ok', W.hex(await W.openSeed(v, 'pw123')) === W.hex(seed));
 try { await W.openSeed(v, 'nope'); } catch (e) { console.log('wrong pw ->', e.message); }
+// contracts (protocol 3): deploy the example counter from JavaScript, call it, read it
+if (st.protocol >= 3 || (await api('/api/account/' + k.address)).j.protocol >= 3) {
+  const { readFileSync } = await import('node:fs');
+  const code = new Uint8Array(readFileSync(new URL('../contracts/build/counter.wasm', import.meta.url)));
+  for (let i = 0; i < 15; i++) { await wait(1000); a = (await api('/api/account/' + k.address)).j; if (a.pending === 0) break; }
+  const gas = 2000000, n0 = a.nonce;
+  const dep = W.buildTx(seed, { type: 'deploy', code, input: '', gas }, { fee: W.gasFee(gas), nonce: n0, chainId: st.chain_id, includePk: false });
+  console.log('deploy ->', JSON.stringify((await api('/api/tx', { method: 'POST', body: JSON.stringify({ tx: dep.hex }) })).j));
+  const c = W.contractAddress(k.address, n0);
+  const call = W.buildTx(seed, { type: 'call', contract: c, method: 'increment', input: '', amount: 0, gas }, { fee: W.gasFee(gas), nonce: n0 + 1, chainId: st.chain_id, includePk: false });
+  console.log('call ->', JSON.stringify((await api('/api/tx', { method: 'POST', body: JSON.stringify({ tx: call.hex }) })).j));
+  let r; for (let i = 0; i < 20; i++) { await wait(1000); r = await api('/api/receipt/' + call.id); if (r.s === 200) break; }
+  console.log('deploy receipt', JSON.stringify((await api('/api/receipt/' + dep.id)).j));
+  console.log('call receipt', JSON.stringify(r.j));
+  const view = await api('/api/view', { method: 'POST', body: JSON.stringify({ contract: c, method: 'count' }) });
+  console.log('view count ->', JSON.stringify(view.j), view.j.return === '0100000000000000' ? 'CONTRACTS OK' : 'CONTRACTS WRONG');
+}

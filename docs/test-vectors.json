@@ -6,6 +6,49 @@
     "height": 30,
     "payload": "514348320135295e000000000000001edd2df45ddff56b9e699fc7551afdf5afb5524d54b85c99a6284eab0693b082d1"
   },
+  "contracts": {
+    "call": {
+      "amount": 5,
+      "contract": "1111111111111111111111111111111111111111111111111111111111111111",
+      "gas": 1500000,
+      "input": "010203",
+      "kind_encoding": "0b000000111111111111111111111111111111111111111111111111111111111111111108000000000000007472616e736665720300000000000000010203050000000000000060e3160000000000",
+      "method": "transfer"
+    },
+    "contract_address": {
+      "address": "ea7630ba1672ec5717bdc991df10c0abb8fe653b7613bcccebfcdbad9458d6c0",
+      "deployer_seed_byte": 1,
+      "nonce": 7
+    },
+    "deploy": {
+      "code": "0061736d01000000",
+      "gas": 2000000,
+      "input": "6869",
+      "kind_encoding": "0a00000008000000000000000061736d010000000200000000000000686980841e0000000000"
+    },
+    "gas_fee": [
+      [
+        1,
+        1
+      ],
+      [
+        999999,
+        1
+      ],
+      [
+        1000000,
+        1
+      ],
+      [
+        1000001,
+        2
+      ],
+      [
+        20000000,
+        20
+      ]
+    ]
+  },
   "genesis": {
     "alloc": [
       {
@@ -29,6 +72,11 @@
       "genesis_bin_sha3": "78990554579da5153ce671c3210d5cab484da692430380c38592a31d8e5953ec",
       "genesis_block_hash": "4bc1ff4396fbc6b817ae1d380fbe95a599838b749f2d064bed8e48e4ae231095",
       "state_root": "74da7fbe0256b5c0315e67fb026533653f2ba616e1cc305c624de08129c17cd7"
+    },
+    "protocol_3": {
+      "genesis_bin_sha3": "bde597cae987ce2aa7d7b813473aae30d264139f1b2f94a49f3e67fa53a70c2e",
+      "genesis_block_hash": "53f74f9a1ce3bccc8c8bd845a2c7c55a82a3411e42a38d0ac7c08e5fcc93434e",
+      "state_root": "9b7113f3984d4e9cbfa8c907c508c242ba1aac6c113aee47941a7d27edb4a5e5"
     },
     "validators": [
       {

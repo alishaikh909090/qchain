@@ -1,4 +1,4 @@
-# qchain architecture (v0.17.2)
+# qchain architecture (v0.18.0)
 
 ## 1. Source map
 
@@ -6,6 +6,8 @@
 |---|---|
 | `src/crypto.rs` | ML-DSA-65 keys and signatures, SHA3-256, signing contexts, bounded decoder (`de`) for untrusted bytes |
 | `src/chain.rs` | Ledger: accounts, transactions, staking/slashing/delegation state machine, block and certificate validation (`validate_proposal`, `check_votes`), vote/proposal/evidence signing bytes |
+| `src/vm.rs` | Smart contracts (protocol 3): wasmi engine configuration, host functions, gas, limits, receipts; `apply_contract_tx` in `chain.rs` applies the results |
+| `contracts/` | Contract SDK (`qchain-sdk`, no_std Rust), example contracts and their committed `.wasm` builds |
 | `src/consensus.rs` | **Pure** Tendermint-style state machine (`Engine`). No clock, network, disk or signatures; events in, `Action`s out |
 | `src/consensus/tests.rs` | Unit tests + deterministic adversarial simulation of the engine |
 | `src/node.rs` | Node: the adapter around the engine (signing, persistence, timers, gossip), mempool, sync, peer management, storage, HTTP API bridge |
@@ -14,6 +16,7 @@
 | `src/api.rs`, `explorer.html`, `wallet.html`, `wallet.js` | HTTP API, block explorer, browser wallet (`wallet-src/` is its JS source) |
 | `src/client.rs` | Wallet/ops CLI, hostile-client demos (`attack`, `equivocate`, `flood`) |
 | `src/demo.rs` | Offline scenario suite (`qchain selftest`) and the integration-style `cargo test` cases |
+| `src/contract_tests.rs` | Contracts end to end through blocks, hostile WebAssembly, limits, pinned gas costs |
 
 ## 2. Why the consensus engine is a separate pure module
 

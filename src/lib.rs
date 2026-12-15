@@ -8,6 +8,8 @@ pub mod chain;
 pub mod client;
 pub mod codec;
 pub mod consensus;
+#[cfg(test)]
+mod contract_tests;
 pub mod crypto;
 pub mod demo;
 #[cfg(test)]
@@ -18,3 +20,4 @@ pub mod p2p;
 pub mod spv;
 #[cfg(test)]
 mod vectors;
+pub mod vm;

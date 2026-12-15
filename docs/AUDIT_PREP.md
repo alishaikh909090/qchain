@@ -1,11 +1,12 @@
-# Pre-audit review (v0.15.0 – v0.17.2)
+# Pre-audit review (v0.15.0 – v0.18.0)
 
 An internal review done before engaging an external auditor. It is **not an audit**: it was done by the
 same team that wrote the code, in one pass, and it will have missed things. Its purpose is to remove the
 cheap findings so an auditor's time goes to the hard ones, and to list honestly what is still open.
 
-Scope: all Rust in `src/` (consensus, state transition, transport, storage, HTTP API, anchoring, SPV), the
-browser wallet (`wallet-src/`), and dependencies (`cargo audit`).
+Scope: all Rust in `src/` (consensus, state transition, smart contracts, transport, storage, HTTP API,
+anchoring, SPV), the contract SDK and examples (`contracts/`), the browser wallet (`wallet-src/`), and
+dependencies (`cargo audit`).
 
 ## Fixed in v0.15.0
 
@@ -68,6 +69,36 @@ and jailing counts 10 consecutive misses (Medium; needs a consensus change), R6 
 a newly active validator, R7 leader selection seeded by the previous block hash, R8 nodes dial private
 addresses gossiped by peers.
 
+## Added in v0.18.0 (protocol 3: smart contracts)
+
+New attack surface: WebAssembly contracts run by every validator (`src/vm.rs`, `apply_contract_tx` in
+`src/chain.rs`, spec §16). A contract result that differs between two validators stops finality (they
+compute different state roots); a contract that crashes the node process stops every validator at once.
+Design choices made for that:
+
+- **Interpreter as a consensus dependency.** wasmi 2.0.6, pinned with `=`. Fuel = gas, so its fuel
+  table is part of the protocol; `gas_costs_are_pinned` fails if any cost moves. Upgrading wasmi is a
+  protocol change.
+- **Determinism.** Eager compilation (lazy compilation charges translation fuel to the first caller, so
+  cost would depend on history); no floats (NaN bit patterns can differ between CPUs), no SIMD, threads,
+  64-bit or multiple memories, tail calls or start functions; errors in receipts are our own fixed
+  strings, not engine messages; receipts are in the state root.
+- **Bounded work.** Gas per transaction (20 M) and per block (200 M, counted from gas limits before
+  anything runs), code 64 KiB, input 16 KiB, contract bytes per block 1 MiB, memory 1 MiB, call depth
+  256, events, payouts and return values capped. The mempool does not run contracts (validity does not
+  depend on what the code does), so pending transactions cost no VM time; a failing contract still pays.
+- **Isolation.** A contract sees only its own storage and balance. No calls between contracts, so no
+  re-entrancy in this version.
+- **All-or-nothing failure.** Storage writes are journaled and undone, payouts are applied only after
+  success, coins sent with a failed call go back. Checked by unit tests and the `contract_exec` fuzz target.
+
+| # | Area | Finding | Fix | Test |
+|---|------|---------|-----|------|
+| F23 | Contracts | **A contract could crash every node.** wasmi's default instruction dispatch chains handlers as tail calls and relies on the optimizer to turn them into jumps. In a debug build a contract running a plain loop overflowed the native stack and aborted the process (found by our own hostile-module test during development, before any release). Whether a release build is affected depends on what the optimizer does on that target; safety must not depend on it | wasmi built with `portable-dispatch` (an interpreter loop), in every build | `hostile_modules_fail_cleanly` (endless loop, deep recursion, memory abuse, bad pointers, …) passes in debug and release builds; `contract_exec` fuzz target |
+
+Not done for contracts (see also O11–O14): an outside review of the gas table against worst-case host
+function and instruction costs, a benchmark of the slowest valid block, and a long fuzzing run.
+
 ## Fuzzing (v0.16.1)
 
 Coverage-guided fuzzing with libFuzzer (`cargo fuzz`, AddressSanitizer, overflow checks on) of every place
@@ -95,7 +126,13 @@ downtime window. 0 crashes, 0 timeouts, 0 out-of-memory:
 | `spv_verify` | 80,956,135 | 698 |
 | `anchor_parse` | about 97.6 million (stopped after 18 of its 25 minutes by the session's time limit) | 652 |
 
-About 187 million executions in total. Still short of what an auditor would run (days), and
+**Contracts (v0.18.0):** `contract_exec` deploys arbitrary WebAssembly (seeded with the three example
+contracts) and runs random call sequences against the examples; it checks no panic, refused
+transactions change nothing, the supply identity, that a failed contract changes only the sender's fee
+and nonce, and that running a transaction twice from the same state gives the same state root. First
+run: 9,169 executions in 5 minutes (each runs contracts with up to 12.8 M gas, twice), 0 crashes.
+
+About 187 million executions in total before v0.18. Still short of what an auditor would run (days), and
 `state_machine` remains the slowest target (every step re-encodes the state to check that refused
 transactions change nothing).
 
@@ -120,6 +157,10 @@ multi-round consensus; consensus is covered by the unit tests and the live Byzan
 | O8 | — | Cryptography | `fips203`, `fips204` and `@noble/post-quantum` match NIST's ACVP vectors (see CRYPTO_PROOF.md) but are not audited libraries, and their timing side channels have not been assessed. |
 | O9 | Low | Privacy | The responder's long-term identity key is sent before the initiator authenticates. |
 | O10 | — | Long-range | A new node without a checkpoint file can still be fed a long-range fork (weak subjectivity). Bitcoin anchoring narrows this only for nodes that load checkpoints. SPV proofs show work, not that headers are Bitcoin's best chain. |
+| O11 | Medium | Contracts | The gas table is a first estimate. Host functions are priced by hand and instructions use wasmi's default fuel costs; neither has been benchmarked against the slowest inputs, so a block of 200 M gas may take longer than intended on slow validators. |
+| O12 | Medium | Contracts / scale | Contract storage and receipts are hashed in full into every block's state root, so the cost of each block grows with total contract storage (copies of the state share contract storage until it changes). A Merkle (incremental) state root is the fix; it would be protocol 4. |
+| O13 | Low | Contracts | `OutOfSystemMemory` is the one engine trap that depends on the machine, not the code. With memory capped at 1 MiB per call it should not occur, but a node that ran out of host memory mid-call would compute a different result. |
+| O14 | Low | Contracts / HTTP API | Read-only calls (`POST /api/view`, P2P `View`) run on the node's main thread with up to 5 M gas, limited only by the per-IP and per-peer rate limits. Run public APIs on non-validator nodes. |
 
 ## What was checked and found sound (to the reviewer's reading)
 

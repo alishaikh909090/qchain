@@ -1,4 +1,4 @@
-# Security assumptions and known limitations (v0.17.2)
+# Security assumptions and known limitations (v0.18.0)
 
 qchain is a research prototype. It has **not** been independently audited. Nothing here is a claim of
 production readiness. This file lists what the design assumes and what is known to be missing.
@@ -44,8 +44,10 @@ Consensus
 - **Re-gossip costs bandwidth**: after 6 s without progress every vote of the recent rounds is re-sent.
 - Header time must not go backwards. It is not a validity rule against a real clock, but honest nodes refuse to
   vote for a proposal more than 15 s ahead of their own clock (since v0.15).
-- Blocks are limited to 1,000 transactions (`MAX_BLOCK_TXS`) but there is no gas or byte limit beyond that and
-  the 16 MB frame cap. Transaction fees are a flat number chosen by the sender (the mempool requires at least 1); there is no fee market.
+- Blocks are limited to 1,000 transactions (`MAX_BLOCK_TXS`); contract transactions also to 200 M gas and 1 MiB of
+  code and input per block (protocol 3). Other transactions have no byte limit beyond the 16 MB frame cap.
+  Transaction fees are a flat number chosen by the sender (the mempool requires at least 1; contracts at least
+  1 coin per 1,000,000 gas); there is no fee market.
 - Round 0's leader is a stake-weighted pick seeded by the previous block hash; later rounds rotate through the
   validator set (round-robin), so the order of fallback leaders is predictable.
 - Leader choice uses the previous block hash as randomness. The previous leader and a coalition of validators can
@@ -66,9 +68,19 @@ Cryptography
 Economics
 - Rewards are a flat 1,000 per block to the proposer's pool; no inflation schedule, no fee burning design,
   no minimum unbonding period tuned to a real attack cost (20 blocks is a testnet value).
-- Reward payout iterates over the proposer's delegators every block (O(delegators)); needs a reward-index
-  design at scale.
+- Protocol 1 chains pay every delegator of the proposer each block (O(delegators)); protocol 2 and later use a
+  reward index instead.
 - Slashing percentages are testnet placeholders and have not been analysed game-theoretically.
+
+Smart contracts (protocol 3, v0.18)
+- Contract results are consensus: the interpreter (wasmi 2.0.6, pinned) and its fuel costs are part of the
+  protocol, so changing them needs every validator to upgrade together.
+- The gas table is a first estimate, not benchmarked against the slowest instructions and host calls.
+- Contract storage is hashed in full into every block's state root: cost grows with total storage (needs a
+  Merkle state root).
+- No calls between contracts, no contract upgrades, no storage rent. Unused gas is not refunded.
+- The SDK and example contracts are unaudited; a bug in a contract is the contract author's, and the chain
+  will execute it exactly as written.
 
 Anchoring
 - No automated publication. One checkpoint has been published on Bitcoin testnet4 (tx `fff94e32…348c`, see

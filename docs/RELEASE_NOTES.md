@@ -1,5 +1,38 @@
 # Release notes
 
+## v0.18.0 — protocol 3: smart contracts
+
+Not audited. **Consensus change for new chains only.** `qchain init` now creates protocol-3 networks
+(`--protocol 1|2` for the older rule sets); existing protocol-1 and protocol-2 chains replay and run
+unchanged, without contracts. All validators of a protocol-3 network must run v0.18.
+
+- **Contracts**: WebAssembly modules deployed with `Deploy` and run with `Call` (transaction kinds 10
+  and 11), executed by every validator in the wasmi interpreter (pinned to 2.0.6) with fuel metering.
+  Each contract has its own storage and coin balance; it sees its caller, the coins sent, the block
+  height, and can pay out its own coins, return bytes and emit events. No calls between contracts yet.
+- **Gas**: the fee must be at least 1 coin per 1,000,000 gas; at most 20 M gas per transaction and
+  200 M per block (checked before anything runs), plus 1 MiB of contract code and input per block. A
+  failing contract keeps the fee and undoes everything else, including the coins sent with the call.
+- **Determinism**: eager compilation, no floating point or other non-deterministic features, 1 MiB
+  memory, call depth 256, fixed error strings, and receipts (success, gas, return value, events, error)
+  in the state root. The gas used by the example counter is pinned by a test.
+- **Tools**: `qchain deploy / call / view`; HTTP `/api/contract/<addr>`, `/api/receipt/<tx>`,
+  `POST /api/view`; P2P `GetReceipt` and `View`; explorer pages for contracts and receipts; a
+  Contracts tab in the browser wallet (read, call, deploy a `.wasm` file); `qchain selftest` runs a
+  token, a failing call and an endless loop.
+- **SDK**: `contracts/` (no_std Rust) with three examples: counter, token, piggy bank.
+- **Security**: a contract could crash a node through wasmi's tail-call dispatch (native stack
+  overflow in a debug build, found by our own test before release); wasmi now uses its portable
+  interpreter loop in every build (AUDIT_PREP F23). New open items O11–O14 (gas table not benchmarked,
+  storage hashed in full per block, host out-of-memory, view calls on the node thread).
+- **Tests**: 10 new unit tests (end to end through blocks, hostile modules, limits, envelope check,
+  receipts in the root), a new fuzz target `contract_exec` (0 crashes in its first run),
+  `testnet-contracts.sh` (live, 4 validators), contract encodings in `docs/test-vectors.json` (checked
+  in JavaScript too: 46 checks), and the browser wallet deploys and calls a contract against a live node
+  (`wallet-src/interop.mjs`).
+- Also: `Chain::replay_verify` replays under the chain's own protocol (it assumed protocol 1); HTTP
+  request bodies may be 256 KiB (a deploy carries up to 64 KiB of code).
+
 ## v0.17.2 — `qchain loadtest`
 
 No consensus or node change. New command `qchain loadtest --from <wallet> --txs N`: creates fresh

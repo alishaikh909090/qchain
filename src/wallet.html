@@ -148,7 +148,7 @@ select{flex:1;min-width:0;background:var(--bg);color:var(--text);border:1px soli
   </div>
 
   <div class="card">
-    <div class="tabs" id="tabs"><button data-t="send" class="on">Send</button><button data-t="stake">Stake</button><button data-t="deleg">Delegate</button></div>
+    <div class="tabs" id="tabs"><button data-t="send" class="on">Send</button><button data-t="stake">Stake</button><button data-t="deleg">Delegate</button><button data-t="contract">Contracts</button></div>
 
     <div class="stack" id="t-send">
       <label>To (64-character address)<input id="s-to" spellcheck="false" placeholder="address"></label>
@@ -169,8 +169,21 @@ select{flex:1;min-width:0;background:var(--bg);color:var(--text);border:1px soli
       <div class="btns"><button id="b-deleg">Delegate</button><button class="sec" id="b-undeleg">Undelegate</button>
 <button class="sec" id="b-claim">Claim rewards</button></div>
     </div>
+    <div class="stack hide" id="t-contract">
+      <p>Use a smart contract: read it for free, or call it (the fee buys gas: 1 coin per 1,000,000). Arguments one per line: <code>u64:100</code>, <code>addr:…</code>, <code>str:text</code> or <code>hex:…</code>.</p>
+      <label>Contract address<input id="c-addr" spellcheck="false" placeholder="64-character address"></label>
+      <label>Method<input id="c-meth" spellcheck="false" placeholder="e.g. transfer, balance_of, count"></label>
+      <label>Arguments<textarea id="c-args" rows="2" spellcheck="false" placeholder="addr:… &#10;u64:250"></textarea></label>
+      <div class="row" style="gap:10px"><label style="flex:1">Coins to send<input id="c-amt" inputmode="numeric" placeholder="0"></label><label style="flex:1">Gas<input id="c-gas" inputmode="numeric" value="2000000"></label></div>
+      <div class="btns"><button class="sec" id="b-view">Read (free)</button><button id="b-call">Call</button></div>
+      <details><summary class="sub" style="cursor:pointer">Deploy a new contract</summary>
+        <label>WebAssembly file<input id="c-wasm" type="file" accept=".wasm"></label>
+        <p class="muted">The arguments above go to its <code>init</code>. Example contracts are in the repository under contracts/build.</p>
+        <div class="btns"><button id="b-deploy">Deploy</button></div>
+      </details>
+    </div>
     <div class="msg" id="m-act"></div>
-    <div class="sub">Network fee 1 coin per transaction</div>
+    <div class="sub">Network fee 1 coin per transaction (contracts: 1 coin per 1,000,000 gas)</div>
   </div>
 
   <div class="card">
@@ -207,7 +220,7 @@ $('b-copy').onclick=()=>{navigator.clipboard&&navigator.clipboard.writeText(keys
 $('b-phrase').onclick=async()=>{const pw=prompt('Enter your password to show the recovery phrase');if(!pw)return;try{const s=await Q.openSeed(vault(),pw);$('m-top').className='msg';$('m-top').textContent=Q.seedToWords(s);}catch(e){$('m-top').textContent=e.message}};
 $('b-faucet').onclick=async()=>{try{const r=await api('/api/faucet',{method:'POST',body:JSON.stringify({address:keys.address})});$('m-top').className='msg ok';$('m-top').textContent='faucet sent '+fmt(r.amount)+' coins';addHist('faucet +'+fmt(r.amount),r.tx);}catch(e){$('m-top').className='msg bad';$('m-top').textContent=e.message}};
 
-document.querySelectorAll('#tabs button').forEach(b=>b.onclick=()=>{document.querySelectorAll('#tabs button').forEach(x=>x.classList.toggle('on',x===b));for(const t of ['send','stake','deleg'])$('t-'+t).classList.toggle('hide',t!==b.dataset.t);$('m-act').textContent='';});
+document.querySelectorAll('#tabs button').forEach(b=>b.onclick=()=>{document.querySelectorAll('#tabs button').forEach(x=>x.classList.toggle('on',x===b));for(const t of ['send','stake','deleg','contract'])$('t-'+t).classList.toggle('hide',t!==b.dataset.t);$('m-act').textContent='';});
 function addHist(label,id){const h=hist();h.unshift({label,id,t:Date.now()});LS.set('qchain.hist.'+keys.address,JSON.stringify(h.slice(0,20)));renderHist();}
 async function renderHist(){
   try{const h=await api('/api/account/'+keys.address+'/txs');const me=keys.address;
@@ -218,13 +231,24 @@ async function renderHist(){
       else label=k.type+(k.amount!=null?' '+fmt(k.amount):'')+(to?' → '+sh(to):'');
       return `<div><span class="${cls}">${label}</span><span class="muted">block #${t.height} · ${t.time?new Date(t.time).toLocaleTimeString():''}</span></div>`}).join(''):'<span class="muted">no transactions yet</span>'}catch{}}
 const whole=s=>{const n=Number(String(s).replace(/[, ]/g,''));if(!Number.isSafeInteger(n)||n<=0)throw new Error('enter a whole number of coins');return n};
-async function send(kind,label){const m=$('m-act');m.className='msg';try{m.textContent='signing…';await refresh();const tx=Q.buildTx(seed,kind,{fee:FEE,nonce:acct.nonce+acct.pending,chainId,includePk:!acct.has_pubkey});const r=await api('/api/tx',{method:'POST',body:JSON.stringify({tx:tx.hex})});m.className='msg ok';m.textContent='submitted — '+label+' · '+tx.id.slice(0,12)+' (final in about a second)';addHist(label,tx.id);setTimeout(refresh,1500);setTimeout(refresh,3500);}catch(e){m.className='msg bad';m.textContent=e.message}}
+async function send(kind,label,fee=FEE){const m=$('m-act');m.className='msg';try{m.textContent='signing…';await refresh();const nonce=acct.nonce+acct.pending;const tx=Q.buildTx(seed,kind,{fee,nonce,chainId,includePk:!acct.has_pubkey});const r=await api('/api/tx',{method:'POST',body:JSON.stringify({tx:tx.hex})});m.className='msg ok';m.textContent='submitted — '+label+' · '+tx.id.slice(0,12)+' (final in about a second)';addHist(label,tx.id);setTimeout(refresh,1500);setTimeout(refresh,3500);return {id:tx.id,nonce};}catch(e){m.className='msg bad';m.textContent=e.message}}
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const showRet=(h,t)=>!h?'nothing':'0x'+h+(h.length===16?' = '+BigInt.asUintN(64,BigInt('0x'+h.match(/../g).reverse().join(''))).toString()+' as a number':'')+(t?' = "'+t+'"':'');
+async function receipt(id,label){const m=$('m-act');for(let i=0;i<20;i++){await new Promise(r=>setTimeout(r,1000));try{const r=await api('/api/receipt/'+id);m.className='msg '+(r.ok?'ok':'bad');m.innerHTML=esc(label)+': '+(r.ok?'succeeded'+(r.contract?' — contract address '+r.contract:'')+(r.return?' — returned '+esc(showRet(r.return,r.return_text)):''):'failed: '+esc(r.error)+' (only the fee was paid)')+(r.events.length?'<br>events: '+r.events.map(e=>esc(e.topic_text||e.topic)).join(', '):'');return;}catch{}}m.textContent=label+': no result yet, check the explorer';}
+const cAddr=()=>{const a=$('c-addr').value.trim().toLowerCase();if(!/^[0-9a-f]{64}$/.test(a))throw new Error('contract address must be 64 hex characters');return a};
+const cArgs=()=>Q.encodeArgs($('c-args').value.split('\n'));
+const cGas=()=>{const g=Number($('c-gas').value.replace(/[, ]/g,''));if(!Number.isSafeInteger(g)||g<=0||g>Q.MAX_TX_GAS)throw new Error('gas must be 1 to '+fmt(Q.MAX_TX_GAS));return g};
+const toHex=b=>Array.from(b,x=>x.toString(16).padStart(2,'0')).join('');
 $('b-send').onclick=()=>{try{const to=$('s-to').value.trim().toLowerCase(),a=whole($('s-amt').value);send({type:'transfer',to,amount:a},'send '+fmt(a)+' → '+sh(to));}catch(e){$('m-act').className='msg bad';$('m-act').textContent=e.message}};
 $('b-stake').onclick=()=>{try{const a=whole($('k-amt').value);send({type:'stake',amount:a},'stake '+fmt(a));}catch(e){$('m-act').className='msg bad';$('m-act').textContent=e.message}};
 $('b-unstake').onclick=()=>{try{const a=whole($('k-amt').value);send({type:'unstake',amount:a},'unstake '+fmt(a));}catch(e){$('m-act').className='msg bad';$('m-act').textContent=e.message}};
 $('b-deleg').onclick=()=>{try{const a=whole($('d-amt').value),v=$('d-val').value;send({type:'delegate',validator:v,amount:a},'delegate '+fmt(a)+' → '+sh(v));}catch(e){$('m-act').className='msg bad';$('m-act').textContent=e.message}};
 $('b-undeleg').onclick=()=>{try{const a=whole($('d-amt').value),v=$('d-val').value;send({type:'undelegate',validator:v,amount:a},'undelegate '+fmt(a)+' ← '+sh(v));}catch(e){$('m-act').className='msg bad';$('m-act').textContent=e.message}};
 $('b-claim').onclick=()=>{try{const v=$('d-val').value;send({type:'claim',validator:v},'claim rewards from '+sh(v));}catch(e){$('m-act').className='msg bad';$('m-act').textContent=e.message}};
+
+$('b-view').onclick=async()=>{const m=$('m-act');try{const r=await api('/api/view',{method:'POST',body:JSON.stringify({contract:cAddr(),method:$('c-meth').value.trim(),input:toHex(cArgs()),caller:keys.address})});m.className='msg '+(r.ok?'ok':'bad');m.textContent=r.ok?'result: '+showRet(r.return,r.return_text)+' (free read)':'failed: '+r.error;}catch(e){m.className='msg bad';m.textContent=e.message}};
+$('b-call').onclick=async()=>{try{const c=cAddr(),meth=$('c-meth').value.trim(),g=cGas(),a=Number(($('c-amt').value||'0').replace(/[, ]/g,''));if(!Number.isSafeInteger(a)||a<0)throw new Error('coins to send must be a whole number');const label='call '+meth+' on '+sh(c);const t=await send({type:'call',contract:c,method:meth,input:cArgs(),amount:a,gas:g},label,Q.gasFee(g));if(t)receipt(t.id,label);}catch(e){$('m-act').className='msg bad';$('m-act').textContent=e.message}};
+$('b-deploy').onclick=async()=>{try{const f=$('c-wasm').files[0];if(!f)throw new Error('choose a .wasm file');const code=new Uint8Array(await f.arrayBuffer());if(code.length>65536)throw new Error('contract code is limited to 64 KiB');const g=cGas();const label='deploy '+f.name;const t=await send({type:'deploy',code,input:cArgs(),gas:g},label,Q.gasFee(g));if(t){$('c-addr').value=Q.contractAddress(keys.address,t.nonce);receipt(t.id,label);}}catch(e){$('m-act').className='msg bad';$('m-act').textContent=e.message}};
 
 async function refresh(){try{acct=await api('/api/account/'+keys.address);$('bal').textContent=fmt(acct.balance);$('st').textContent=fmt(acct.stake);$('dg').textContent=fmt(acct.delegations.reduce((s,d)=>s+d.amount,0));$('ub').textContent=fmt(acct.unbonding.reduce((s,d)=>s+d.amount,0));renderHist();}catch(e){$('m-top').textContent='cannot reach node: '+e.message}}
 async function loadVals(){try{const v=await api('/api/validators');$('d-val').innerHTML=v.validators.filter(x=>x.status==='active').map(x=>`<option value="${x.address}">${sh(x.address)} · ${fmt(x.stake)} staked · ${x.commission_bps/100}% commission${x.pending_commission?' (rising to '+x.pending_commission.bps/100+'% at block '+x.pending_commission.from_height+')':''}</option>`).join('');}catch{}}

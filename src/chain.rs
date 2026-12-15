@@ -33,8 +33,9 @@ pub const DOWNTIME_WINDOW: u32 = 100;
 pub const DOWNTIME_MAX_MISSED: u32 = 50;
 /// Fixed-point scale of the protocol-2 reward index (coins per bonded coin, times 2^64).
 pub const REWARD_SCALE_BITS: u32 = 64;
-/// Newest protocol; `init` creates networks with it. Protocol 1 = the rules up to v0.16.
-pub const LATEST_PROTOCOL: u32 = 2;
+/// Newest protocol; `init` creates networks with it. Protocol 1 = the rules up to v0.16,
+/// 2 = v0.17 (reward index, downtime window), 3 = v0.18 (smart contracts, src/vm.rs).
+pub const LATEST_PROTOCOL: u32 = 3;
 pub const REPORTER_REWARD_PCT: u64 = 10;
 /// Upper bound for the initial supply: keeps all u64 sums (and 3x/2x quorum products) far from overflow.
 pub const MAX_GENESIS_SUPPLY: u64 = 1 << 60;
@@ -123,6 +124,21 @@ pub enum TxKind {
     ClaimRewards {
         validator: Address,
     },
+    /// Protocol 3: create a contract from WebAssembly `code` and run its `init` export (if any)
+    /// with `input`. The contract's address is `vm::contract_address(sender, nonce)`.
+    Deploy {
+        code: Vec<u8>,
+        input: Vec<u8>,
+        gas: u64,
+    },
+    /// Protocol 3: run `method` of `contract` with `input`, sending it `amount` coins.
+    Call {
+        contract: Address,
+        method: String,
+        input: Vec<u8>,
+        amount: u64,
+        gas: u64,
+    },
 }
 
 /// Proof of leader equivocation: two DIFFERENT signed proposals (block hash and/or proof-of-lock
@@ -199,7 +215,8 @@ impl TxBody {
         let base = match &self.kind {
             TxKind::Transfer { amount, .. }
             | TxKind::Stake { amount }
-            | TxKind::Delegate { amount, .. } => *amount,
+            | TxKind::Delegate { amount, .. }
+            | TxKind::Call { amount, .. } => *amount,
             _ => 0,
         };
         base.checked_add(self.fee)
@@ -423,6 +440,21 @@ pub struct State {
     pub protocol: u32,
     /// Protocol-2 state; empty under protocol 1.
     pub v2: StateV2,
+    /// Protocol-3 state (contracts); empty under protocols 1 and 2.
+    pub v3: StateV3,
+}
+
+/// Protocol-3 additions to the state. Contract balances live in `accounts` like any other.
+/// The maps behind `Arc` are shared between copies of the state until one copy changes them, so
+/// copying the state does not copy every contract's code and storage.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct StateV3 {
+    pub contracts: BTreeMap<Address, crate::vm::ContractInfo>,
+    /// code hash (SHA3-256 of the code) -> code
+    pub code: BTreeMap<Hash, std::sync::Arc<Vec<u8>>>,
+    pub storage: BTreeMap<Address, std::sync::Arc<crate::vm::Storage>>,
+    /// Receipts of the contract transactions in the current block, in block order.
+    pub receipts: Vec<crate::vm::Receipt>,
 }
 
 /// Protocol-2 additions to the state.
@@ -574,6 +606,14 @@ pub fn state_root(s: &State) -> Hash {
         // protocol 1 roots are unchanged, so chains made by earlier versions still verify
         h.update(crate::codec::to_vec(&(s.protocol, &s.v2)).unwrap());
     }
+    if s.protocol >= 3 {
+        // code is committed by its hash (the key of `code`), storage and receipts in full
+        let code_hashes: Vec<&Hash> = s.v3.code.keys().collect();
+        h.update(
+            crate::codec::to_vec(&(&s.v3.contracts, code_hashes, &s.v3.storage, &s.v3.receipts))
+                .unwrap(),
+        );
+    }
     h.finalize().into()
 }
 
@@ -657,6 +697,14 @@ pub enum Reject {
     DelegationTooSmall,
     /// Transaction kind not available under this chain's protocol.
     NotSupported,
+    /// Contract transaction asks for more than vm::MAX_TX_GAS, or a block for more than vm::MAX_BLOCK_GAS.
+    GasLimit,
+    /// Fee does not pay for the gas asked for (vm::gas_fee).
+    FeeTooLow,
+    /// Contract code, input or method name over its size limit, or a block over vm::MAX_BLOCK_CONTRACT_BYTES.
+    TooLarge,
+    /// Method name empty or `init` (only a deploy runs `init`).
+    BadMethod,
 }
 
 /// Slash everything an equivocating validator has bonded (own + delegated + still unbonding),
@@ -695,7 +743,7 @@ pub fn apply_tx(
     proposer: &Address,
     height: u64,
 ) -> Result<(), Reject> {
-    apply_tx_impl(s, tx, chain_id, proposer, height, true)
+    apply_tx_impl(s, tx, chain_id, proposer, height, true, true)
 }
 
 /// Same as `apply_tx` but skips the ML-DSA signature check. ONLY for re-checking mempool entries
@@ -709,7 +757,21 @@ pub fn apply_tx_sig_checked(
     proposer: &Address,
     height: u64,
 ) -> Result<(), Reject> {
-    apply_tx_impl(s, tx, chain_id, proposer, height, false)
+    apply_tx_impl(s, tx, chain_id, proposer, height, false, true)
+}
+
+/// Mempool check: like `apply_tx_sig_checked`, but contract code is not run. A contract
+/// transaction is valid or not before it runs (a failing contract still pays its fee), so this
+/// decides validity the same way; the resulting state takes the fee and the coins sent but has
+/// none of the contract's effects. For deciding what to keep pending only, never for blocks.
+pub fn apply_tx_envelope(
+    s: &mut State,
+    tx: &Tx,
+    chain_id: u32,
+    proposer: &Address,
+    height: u64,
+) -> Result<(), Reject> {
+    apply_tx_impl(s, tx, chain_id, proposer, height, false, false)
 }
 
 fn apply_tx_impl(
@@ -719,6 +781,7 @@ fn apply_tx_impl(
     proposer: &Address,
     height: u64,
     verify_sig: bool,
+    exec: bool,
 ) -> Result<(), Reject> {
     if tx.body.chain_id != chain_id {
         return Err(Reject::WrongChain);
@@ -743,6 +806,9 @@ fn apply_tx_impl(
     let cost = tx.body.cost().ok_or(Reject::Overflow)?;
     if acct.balance < cost {
         return Err(Reject::InsufficientFunds);
+    }
+    if matches!(tx.body.kind, TxKind::Deploy { .. } | TxKind::Call { .. }) {
+        return apply_contract_tx(s, tx, from, sender_pk, cost, proposer, height, exec);
     }
 
     // Fast path for plain transfers: touches at most three accounts, so mutate in place and undo on
@@ -778,6 +844,25 @@ fn apply_tx_impl(
         }
         return r;
     }
+    // Staking-type transactions never touch contracts: set the contract state aside so the
+    // copy below does not include it.
+    let v3 = std::mem::take(&mut s.v3);
+    let r = apply_general(s, tx, chain_id, proposer, height, from, sender_pk, cost);
+    s.v3 = v3;
+    r
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_general(
+    s: &mut State,
+    tx: &Tx,
+    chain_id: u32,
+    proposer: &Address,
+    height: u64,
+    from: Address,
+    sender_pk: Vec<u8>,
+    cost: u64,
+) -> Result<(), Reject> {
     let mut t = s.clone();
     let a = t.accounts.entry(from).or_default();
     a.balance -= cost;
@@ -971,9 +1056,273 @@ fn apply_tx_impl(
             }
             slash_tombstone(&mut t, &e.offender, &from)?;
         }
+        TxKind::Deploy { .. } | TxKind::Call { .. } => unreachable!("handled by apply_contract_tx"),
     }
     *s = t;
     Ok(())
+}
+
+/// Gas and bytes a transaction adds to its block's contract budget (vm::MAX_BLOCK_GAS,
+/// vm::MAX_BLOCK_CONTRACT_BYTES). Zero for everything that is not a contract transaction.
+pub fn contract_load(tx: &Tx) -> (u64, usize) {
+    match &tx.body.kind {
+        TxKind::Deploy { code, input, gas } => (*gas, code.len() + input.len()),
+        TxKind::Call {
+            method, input, gas, ..
+        } => (*gas, method.len() + input.len()),
+        _ => (0, 0),
+    }
+}
+
+/// Credit a contract the coins sent to it, then make its payouts. All or nothing.
+fn settle_contract(
+    s: &mut State,
+    contract: &Address,
+    value: u64,
+    transfers: &[(Address, u64)],
+) -> Result<(), Reject> {
+    let mut bal: BTreeMap<Address, u64> = BTreeMap::new();
+    let get = |s: &State, bal: &BTreeMap<Address, u64>, a: &Address| {
+        bal.get(a).copied().unwrap_or_else(|| s.acct(a).balance)
+    };
+    let c = get(s, &bal, contract)
+        .checked_add(value)
+        .ok_or(Reject::Overflow)?;
+    bal.insert(*contract, c);
+    for (to, amt) in transfers {
+        let c = get(s, &bal, contract)
+            .checked_sub(*amt)
+            .ok_or(Reject::InsufficientFunds)?;
+        bal.insert(*contract, c);
+        let t = get(s, &bal, to).checked_add(*amt).ok_or(Reject::Overflow)?;
+        bal.insert(*to, t);
+    }
+    for (a, b) in bal {
+        s.accounts.entry(a).or_default().balance = b;
+    }
+    Ok(())
+}
+
+/// Protocol 3: Deploy and Call. Err = invalid transaction (not included, state untouched). Ok =
+/// included: the fee and the nonce are always taken; whether the contract ran successfully is in
+/// the receipt (`state.v3.receipts`). A failed contract keeps nothing but the fee.
+#[allow(clippy::too_many_arguments)]
+fn apply_contract_tx(
+    s: &mut State,
+    tx: &Tx,
+    from: Address,
+    sender_pk: Vec<u8>,
+    cost: u64,
+    proposer: &Address,
+    height: u64,
+    exec: bool,
+) -> Result<(), Reject> {
+    use crate::vm;
+    if s.protocol < 3 {
+        return Err(Reject::NotSupported);
+    }
+    let (gas, amount) = match &tx.body.kind {
+        TxKind::Deploy { code, input, gas } => {
+            if code.len() > vm::MAX_CODE_BYTES || input.len() > vm::MAX_INPUT_BYTES {
+                return Err(Reject::TooLarge);
+            }
+            (*gas, 0)
+        }
+        TxKind::Call {
+            method,
+            input,
+            gas,
+            amount,
+            ..
+        } => {
+            if method.len() > vm::MAX_METHOD_BYTES || input.len() > vm::MAX_INPUT_BYTES {
+                return Err(Reject::TooLarge);
+            }
+            if method.is_empty() || method == "init" {
+                return Err(Reject::BadMethod);
+            }
+            (*gas, *amount)
+        }
+        _ => unreachable!(),
+    };
+    if gas > vm::MAX_TX_GAS {
+        return Err(Reject::GasLimit);
+    }
+    if tx.body.fee < vm::gas_fee(gas) {
+        return Err(Reject::FeeTooLow);
+    }
+    // the proposer's credit is the only step below that could fail: check it before changing anything
+    if from != *proposer {
+        s.acct(proposer)
+            .balance
+            .checked_add(tx.body.fee)
+            .ok_or(Reject::Overflow)?;
+    }
+    let nonce = tx.body.nonce;
+    let a = s.accounts.entry(from).or_default();
+    a.balance -= cost;
+    a.nonce += 1;
+    if a.pk.is_none() {
+        a.pk = Some(sender_pk);
+    }
+    s.credit(*proposer, tx.body.fee)?;
+    if !exec {
+        return Ok(());
+    }
+
+    let mut new_contract = None;
+    let out = match &tx.body.kind {
+        TxKind::Deploy { code, input, gas } => {
+            let addr = vm::contract_address(&from, nonce);
+            let code_hash = sha3(code);
+            let upfront = vm::GAS_DEPLOY_BASE + code.len() as u64 * vm::GAS_DEPLOY_BYTE;
+            let env = vm::Env {
+                caller: from,
+                contract: addr,
+                value: 0,
+                balance: s.acct(&addr).balance,
+                height,
+                input: input.clone(),
+                read_only: false,
+            };
+            let mut out = vm::execute(
+                code,
+                &code_hash,
+                Default::default(),
+                env,
+                *gas,
+                upfront,
+                vm::Entry::Init,
+            );
+            if out.ok && s.v3.contracts.contains_key(&addr) {
+                out.revert("address in use"); // needs a SHA3 collision
+            }
+            if out.ok && settle_contract(s, &addr, 0, &out.transfers).is_err() {
+                out.revert("balance overflow");
+            }
+            if out.ok {
+                s.v3.contracts.insert(
+                    addr,
+                    vm::ContractInfo {
+                        code_hash,
+                        deployer: from,
+                        height,
+                    },
+                );
+                s.v3.code
+                    .entry(code_hash)
+                    .or_insert_with(|| std::sync::Arc::new(code.clone()));
+                s.v3.storage.insert(addr, std::mem::take(&mut out.storage));
+                new_contract = Some(addr);
+            }
+            out
+        }
+        TxKind::Call {
+            contract,
+            method,
+            input,
+            gas,
+            ..
+        } => match s.v3.contracts.get(contract).map(|c| c.code_hash) {
+            None => vm::Outcome {
+                ok: false,
+                gas_used: vm::GAS_CALL_BASE.min(*gas),
+                ret: vec![],
+                events: vec![],
+                error: "no contract at this address".into(),
+                transfers: vec![],
+                storage: Default::default(),
+                undo: vec![],
+            },
+            Some(code_hash) => {
+                let code = s.v3.code[&code_hash].clone();
+                let storage = s.v3.storage.remove(contract).unwrap_or_default();
+                let env = vm::Env {
+                    caller: from,
+                    contract: *contract,
+                    value: amount,
+                    balance: s.acct(contract).balance.saturating_add(amount),
+                    height,
+                    input: input.clone(),
+                    read_only: false,
+                };
+                let mut out = vm::execute(
+                    &code,
+                    &code_hash,
+                    storage,
+                    env,
+                    *gas,
+                    vm::GAS_CALL_BASE,
+                    vm::Entry::Method(method),
+                );
+                if out.ok && settle_contract(s, contract, amount, &out.transfers).is_err() {
+                    out.revert("balance overflow");
+                }
+                s.v3.storage
+                    .insert(*contract, std::mem::take(&mut out.storage));
+                out
+            }
+        },
+        _ => unreachable!(),
+    };
+    if !out.ok && amount > 0 {
+        s.credit(from, amount)?; // give back the coins sent with a failed call
+    }
+    s.v3.receipts.push(vm::Receipt {
+        tx: tx.id(),
+        ok: out.ok,
+        gas_used: out.gas_used,
+        ret: out.ret,
+        events: out.events,
+        error: out.error,
+        contract: new_contract,
+    });
+    Ok(())
+}
+
+/// Run a contract method read-only against `s` (nothing is changed). For APIs and tools; the
+/// result is not part of consensus. `height` is what the contract sees as the block height.
+pub fn view_call(
+    s: &State,
+    contract: &Address,
+    method: &str,
+    input: Vec<u8>,
+    caller: Address,
+    height: u64,
+) -> Result<crate::vm::Outcome, &'static str> {
+    use crate::vm;
+    if s.protocol < 3 {
+        return Err("this chain has no contracts (protocol 3 needed)");
+    }
+    let info =
+        s.v3.contracts
+            .get(contract)
+            .ok_or("no contract at this address")?;
+    if method.is_empty() || method == "init" || method.len() > vm::MAX_METHOD_BYTES {
+        return Err("bad method name");
+    }
+    if input.len() > vm::MAX_INPUT_BYTES {
+        return Err("input too long");
+    }
+    let code = s.v3.code.get(&info.code_hash).ok_or("code missing")?;
+    let env = vm::Env {
+        caller,
+        contract: *contract,
+        value: 0,
+        balance: s.acct(contract).balance,
+        height,
+        input,
+        read_only: true,
+    };
+    Ok(vm::execute(
+        code,
+        &info.code_hash,
+        s.v3.storage.get(contract).cloned().unwrap_or_default(),
+        env,
+        vm::VIEW_GAS,
+        vm::GAS_CALL_BASE,
+        vm::Entry::Method(method),
+    ))
 }
 
 /// Protocol 2 downtime penalty: DOWNTIME_SLASH_BPS of own stake and of every delegation, then
@@ -1005,6 +1354,8 @@ pub fn begin_block(
     voters: &[(Address, u64)],
     proposer: &Address,
 ) -> Result<(), Reject> {
+    // 0. receipts are per block
+    s.v3.receipts.clear();
     // 1. release matured unbonding
     let mut matured = vec![];
     s.unbonding.retain(|u| {
@@ -1253,9 +1604,30 @@ impl Chain {
             .expect("begin_block");
         let mut txs = vec![];
         let mut dropped = vec![];
+        // contract budget of this block; a sender whose transaction does not fit waits for the
+        // next block with everything after it (keeps its nonces in order)
+        let (mut gas, mut bytes) = (0u64, 0usize);
+        let mut held: BTreeSet<Address> = BTreeSet::new();
         for tx in mempool {
+            if held.contains(&tx.sender()) {
+                continue;
+            }
+            let (g, b) = contract_load(tx);
+            let fits_alone = g <= crate::vm::MAX_TX_GAS
+                && b <= crate::vm::MAX_CODE_BYTES + crate::vm::MAX_INPUT_BYTES;
+            if fits_alone
+                && (gas + g > crate::vm::MAX_BLOCK_GAS
+                    || bytes + b > crate::vm::MAX_BLOCK_CONTRACT_BYTES)
+            {
+                held.insert(tx.sender());
+                continue;
+            }
             match apply_tx(&mut s, tx, self.chain_id, &proposer, height) {
-                Ok(()) => txs.push(tx.clone()),
+                Ok(()) => {
+                    gas += g;
+                    bytes += b;
+                    txs.push(tx.clone())
+                }
                 Err(e) => dropped.push((tx.id(), e)),
             }
         }
@@ -1305,6 +1677,19 @@ impl Chain {
         }
         if b.txs.len() > MAX_BLOCK_TXS {
             return Err(Reject::TooManyTxs);
+        }
+        let (gas, bytes) = b
+            .txs
+            .iter()
+            .map(contract_load)
+            .fold((0u64, 0usize), |a, l| {
+                (a.0.saturating_add(l.0), a.1.saturating_add(l.1))
+            });
+        if gas > crate::vm::MAX_BLOCK_GAS {
+            return Err(Reject::GasLimit);
+        }
+        if bytes > crate::vm::MAX_BLOCK_CONTRACT_BYTES {
+            return Err(Reject::TooLarge);
         }
         if h.time < self.tip().header.time {
             return Err(Reject::BadTime);
@@ -1495,7 +1880,7 @@ impl Chain {
 
     /// Re-verify the entire chain from genesis (what a fresh node does on sync).
     pub fn replay_verify(&self, g: &Genesis) -> Result<(), (u64, Reject)> {
-        let mut c = Chain::from_genesis(g);
+        let mut c = Chain::from_genesis_protocol(g, self.state.protocol);
         for b in &self.full_blocks()[1..] {
             c.commit(b.clone()).map_err(|e| (b.header.height, e))?;
         }

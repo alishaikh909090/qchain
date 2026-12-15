@@ -16,5 +16,5 @@ run() {
 echo "qchain fuzzing — $(date -u '+%Y-%m-%d %H:%M UTC') — ${SECS}s per target, 2 in parallel"
 run codec_decode & run spv_verify & wait
 run state_machine "-max_len=512" & run anchor_parse & wait
-run p2p_handshake
+run p2p_handshake & run contract_exec "-max_len=8192" & wait
 echo "ALL FUZZ TARGETS FINISHED"

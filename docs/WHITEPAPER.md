@@ -1,4 +1,4 @@
-# qchain technical whitepaper (v0.17.2)
+# qchain technical whitepaper (v0.18.0)
 
 Status: research prototype. Not audited, not production-ready, no real value should ever depend on it.
 This document describes what the code in this repository does; anything not implemented is listed in
@@ -51,7 +51,7 @@ revealed once; later transactions omit it and save about 1.9 KB). A transaction 
 the chain id must match.
 
 Transaction kinds: `Transfer`, `Stake`, `Unstake`, `Unjail`, `Delegate`, `Undelegate`, `SetCommission`,
-`Evidence`, `ProposalEvidence`.
+`Evidence`, `ProposalEvidence`, `ClaimRewards` (protocol 2), and `Deploy` and `Call` (protocol 3, §3.1).
 
 Block rules beyond execution: at most `MAX_BLOCK_TXS` = 1,000 transactions (honest leaders propose at most
 300), and header time may not be earlier than the parent's.
@@ -64,6 +64,28 @@ address commits to it. This made the root 35x cheaper (2 ms instead of 72 ms at 
 All arithmetic on amounts is checked (`checked_add`) or widened to `u128` before multiplying; the genesis
 supply is capped at 2^60 so sums and the `3x`/`2x` quorum products cannot overflow; release builds also
 enable `overflow-checks`.
+
+### 3.1 Smart contracts (protocol 3, v0.18)
+
+Contracts are WebAssembly modules, written in Rust with the `qchain-sdk` crate (`contracts/`), deployed
+with a `Deploy` transaction and run with `Call`. Every validator runs them in the wasmi interpreter with
+fuel metering: the transaction buys gas (fee ≥ 1 coin per 1,000,000 gas, at most 20 M per transaction and
+200 M per block) and the contract stops when it runs out. A contract has its own key-value storage and
+coin balance, sees its caller, the coins sent and the block height, can pay out its own coins, return
+bytes and record events. It cannot see other contracts or accounts, and there are no calls between
+contracts in this version.
+
+What keeps validators in agreement: the interpreter is pinned to one version (its fuel costs are the
+gas schedule), modules are compiled eagerly so cost never depends on history, floating point and other
+non-deterministic features are refused at deploy, memory is capped at 1 MiB and call depth at 256, and
+each transaction's receipt (success, gas used, return value, events, error) is part of the state root.
+A failing call keeps its fee and undoes everything else. Contract addresses are
+`SHA3("qchain/contract/v1" ‖ deployer ‖ nonce)`, so no key controls one. Full rules: PROTOCOL_SPEC §16.
+
+Example contracts: a counter, a fixed-supply token and a piggy bank that holds real coins. On a local
+4-validator network a token transfer used 84,272 gas and finalized in about one second; a call that
+overspent its tokens was refused by the contract and cost the sender only the 2-coin fee
+(`testnet-contracts.sh`).
 
 ## 4. Consensus
 

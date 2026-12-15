@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# Live smart contracts (protocol 3) on a 4-validator network: deploy a token, move tokens, read
+# them for free, see a failing call keep only its fee, park real coins in a contract and take them
+# back, and check every node computed the same state (they would stop finalizing otherwise).
+set -u
+FAILED=0
+ok() { echo "  PASS: $*"; }
+bad() { echo "  FAIL: $*"; FAILED=1; }
+cd "$(dirname "$0")"
+cargo build --release -q || exit 1
+B=./target/release/qchain; D=net
+W=contracts/build
+rm -rf $D; pkill -f "qchain node" 2>/dev/null; sleep 0.5
+hr() { echo; echo "=== $* ==="; }
+N() { echo 127.0.0.1:$((9100+$1)); }
+H() { echo 127.0.0.1:$((8080+$1)); }
+$B init --plaintext --dir $D --validators 4 --wallets alice,bob >/dev/null
+$B node --dir $D --key val0 --listen $(N 0) --http $(H 0) > $D/log0.txt 2>&1 &
+for i in 1 2 3; do $B node --dir $D --key val$i --listen $(N $i) --seeds $(N 0) > $D/log$i.txt 2>&1 & done
+sleep 6
+bal() { $B balance --dir $D --node $(N 0) --who $1 | sed -n 's/.*balance=\([0-9]*\).*/\1/p'; }
+
+hr "1. alice deploys a token: 1,000,000 QTK, all hers"
+o=$($B deploy --dir $D --node $(N 1) --from alice --wasm $W/token.wasm --arg u64:1000000 --arg str:QTK --name qtk); echo "$o"
+echo "$o" | grep -q "contract SUCCEEDED" && [ -f $D/contracts/qtk ] && ok "deployed at $(cat $D/contracts/qtk)" || bad "deploy failed"
+o=$($B view --dir $D --node $(N 2) --contract qtk --method name); echo "$o"
+echo "$o" | grep -q '"QTK"' && ok "any node answers a free read" || bad "view name"
+
+hr "2. alice sends bob 250,000 QTK"
+o=$($B call --dir $D --node $(N 0) --from alice --contract qtk --method transfer --arg addr:bob --arg u64:250000); echo "$o"
+echo "$o" | grep -q "event Transfer" && ok "transfer event" || bad "no transfer event"
+a=$($B view --dir $D --node $(N 3) --contract qtk --method balance_of --arg addr:alice)
+b=$($B view --dir $D --node $(N 1) --contract qtk --method balance_of --arg addr:bob)
+echo "$a"; echo "$b"
+echo "$a" | grep -q "u64: 750000" && echo "$b" | grep -q "u64: 250000" && ok "balances 750000 / 250000 on two other nodes" || bad "token balances"
+
+hr "3. bob tries to send 300,000 (he has 250,000): the call fails, only the fee is paid"
+b1=$(bal bob)
+o=$($B call --dir $D --node $(N 0) --from bob --contract qtk --method transfer --arg addr:alice --arg u64:300000); echo "$o"
+b2=$(bal bob)
+echo "$o" | grep -q "FAILED: abort: insufficient token balance" && ok "refused by the contract" || bad "overdraft not refused"
+[ $((b1 - b2)) = 2 ] && ok "bob paid exactly the fee (2 coins for 2,000,000 gas)" || bad "bob paid $((b1 - b2))"
+b=$($B view --dir $D --node $(N 0) --contract qtk --method balance_of --arg addr:bob); echo "$b"
+echo "$b" | grep -q "u64: 250000" && ok "token balance unchanged" || bad "failed call changed state"
+
+hr "4. a contract holding real coins: bob deposits 5,000 into a piggy bank, takes 2,000 back"
+$B deploy --dir $D --node $(N 0) --from alice --wasm $W/piggybank.wasm --name piggy | grep -E "SUCCEEDED|FAILED"
+b1=$(bal bob)
+$B call --dir $D --node $(N 0) --from bob --contract piggy --method deposit --amount 5000 | grep -E "SUCCEEDED|FAILED|event"
+$B call --dir $D --node $(N 0) --from bob --contract piggy --method withdraw --arg u64:2000 | grep -E "SUCCEEDED|FAILED|event"
+b2=$(bal bob)
+pb=$(curl -s http://$(H 0)/api/contract/$(cat $D/contracts/piggy)); echo "$pb"
+echo "$pb" | grep -q '"balance":3000' && ok "contract holds 3000 coins" || bad "contract balance"
+[ $((b1 - b2)) = $((3000 + 4)) ] && ok "bob: -5000 +2000 -4 fees" || bad "bob changed by $((b1 - b2))"
+o=$($B call --dir $D --node $(N 0) --from alice --contract piggy --method withdraw --arg u64:1); echo "$o" | grep -E "FAILED"
+echo "$o" | grep -q "FAILED" && ok "alice cannot take bob's coins" || bad "alice took bob's coins"
+
+hr "5. receipts and contract data through the HTTP API"
+id=$(curl -s "http://$(H 0)/api/account/$(cat $D/contracts/qtk)/txs" | grep -o '"id":"[0-9a-f]*"' | head -1 | cut -d'"' -f4)
+r=$(curl -s http://$(H 0)/api/receipt/$id); echo "$r"
+echo "$r" | grep -q '"ok":' && ok "receipt served" || bad "no receipt"
+v=$(curl -s -X POST http://$(H 0)/api/view -d "{\"contract\":\"$(cat $D/contracts/qtk)\",\"method\":\"total_supply\"}"); echo "$v"
+echo "$v" | grep -q '"return":"40420f0000000000"' && ok "view over HTTP: total supply 1000000" || bad "http view"
+
+hr "6. every validator agrees (same height, same state root)"
+sleep 3
+for i in 0 1 2 3; do $B status --dir $D --node $(N $i); done | tee $D/st.txt
+[ $(awk '{print $3}' $D/st.txt | sort -u | wc -l) -le 2 ] && ok "all nodes finalizing together" || bad "nodes diverged"
+grep -h "REJECT block\|BadStateRoot" $D/log*.txt && bad "a node rejected a block" || ok "no node rejected a block"
+pkill -f "qchain node"
+[ $FAILED = 0 ] && echo "ALL CHECKS PASSED" || { echo "SOME CHECKS FAILED"; exit 1; }

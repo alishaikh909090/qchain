@@ -4,7 +4,7 @@
 import { readFileSync } from 'node:fs';
 import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
 import { sha3_256 } from '@noble/hashes/sha3.js';
-import { keysFromSeed, hex, unhex } from './core.mjs';
+import { keysFromSeed, hex, unhex, kindBytes, contractAddress, gasFee } from './core.mjs';
 
 const V = JSON.parse(readFileSync(new URL('../docs/test-vectors.json', import.meta.url)));
 const enc = new TextEncoder();
@@ -85,6 +85,24 @@ let r = new DataView(seed.buffer, seed.byteOffset).getBigUint64(0, true) % total
 for (let i = 0; i < vals.length; i++) { if (r < BigInt(vals[i].stake)) { start = i; break; } r -= BigInt(vals[i].stake); }
 check('leader of height 1, round 0', hex(vals[start].a), g.protocol_1.leader_height_1_round_0);
 check('leader of height 1, round 1', hex(vals[(start + 1) % vals.length].a), g.protocol_1.leader_height_1_round_1);
+
+// protocol 3 (contracts): genesis, state root, transaction kinds, contract addresses, gas fee
+check('genesis.bin protocol 3 (sha3) = protocol-1 bytes || u32 3', hex(sha3_256(cat(gv1, u32(3)))), g.protocol_3.genesis_bin_sha3);
+const v3empty = cat(u64(0), u64(0), u64(0), u64(0)); // contracts, code hashes, storage, receipts
+const root3 = sha3_256(cat(enc.encode('qchain-state-root-v2'), u64(accts.length), ...accts.map((x) => cat(x.a, u64(x.bal), u64(0), Uint8Array.of(0))), rest, u32(3), v2empty, v3empty));
+check('state root, protocol 3 (+ encode((3, v2)) + encode(empty contract state))', hex(root3), g.protocol_3.state_root);
+check('genesis block hash, protocol 3', hex(sha3_256(header(root3))), g.protocol_3.genesis_block_hash);
+const C = V.contracts, vecb = (b) => cat(u64(b.length), b);
+const dep = C.deploy, cl = C.call;
+check('Deploy kind = u32 10 || vec(code) || vec(input) || u64 gas', hex(cat(u32(10), vecb(unhex(dep.code)), vecb(unhex(dep.input)), u64(dep.gas))), dep.kind_encoding);
+check('Deploy kind (wallet encoder)', hex(kindBytes({ type: 'deploy', code: dep.code, input: dep.input, gas: dep.gas })), dep.kind_encoding);
+check('Call kind = u32 11 || contract || string(method) || vec(input) || u64 amount || u64 gas',
+  hex(cat(u32(11), unhex(cl.contract), vecb(enc.encode(cl.method)), vecb(unhex(cl.input)), u64(cl.amount), u64(cl.gas))), cl.kind_encoding);
+check('Call kind (wallet encoder)', hex(kindBytes({ type: 'call', contract: cl.contract, method: cl.method, input: cl.input, amount: cl.amount, gas: cl.gas })), cl.kind_encoding);
+const ca = C.contract_address;
+check('contract address = SHA3("qchain/contract/v1" || deployer || u64 nonce)', hex(sha3_256(cat(enc.encode('qchain/contract/v1'), unhex(kp(ca.deployer_seed_byte).address), u64(ca.nonce)))), ca.address);
+check('contract address (wallet)', contractAddress(kp(ca.deployer_seed_byte).address, ca.nonce), ca.address);
+for (const [gas, fee] of C.gas_fee) check(`gas fee of ${gas} = ceil(gas / 1,000,000)`, String(gasFee(gas)), String(fee));
 
 console.log(bad ? `VECTORS: ${bad} MISMATCH(ES)` : 'VECTORS: ALL MATCH (independent JavaScript implementation)');
 process.exit(bad ? 1 : 0);

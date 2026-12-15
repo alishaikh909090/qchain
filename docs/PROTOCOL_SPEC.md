@@ -1,6 +1,6 @@
-# qchain protocol specification (v0.17.0)
+# qchain protocol specification (v0.18.0)
 
-Status: describes what qchain v0.17.0 does, so that an auditor can check the code against it and another
+Status: describes what qchain v0.18.0 does, so that an auditor can check the code against it and another
 team could write a compatible client. Not audited. Where this document and the code disagree, the code
 is what runs today and the disagreement is a bug to report.
 
@@ -10,7 +10,8 @@ changes. Rust names in `code` point to the implementation.
 
 Contents: 1 Encoding · 2 Cryptography · 3 Transactions · 4 State · 5 Transaction rules · 6 Block-level
 rules · 7 Blocks and validity · 8 Consensus · 9 Genesis and protocols · 10 Networking · 11 Storage and
-sync · 12 Bitcoin anchoring · 13 Node policy (not consensus) · 14 Constants · 15 Test vectors
+sync · 12 Bitcoin anchoring · 13 Node policy (not consensus) · 14 Constants · 15 Test vectors ·
+16 Smart contracts (protocol 3)
 
 ---
 
@@ -88,7 +89,9 @@ cannot change a transaction's id by adding or removing the key.
 | [6] `SetCommission` | `bps: u64` | validator's cut of its delegators' rewards |
 | [7] `Evidence` | `Evidence` | two conflicting votes (§5) |
 | [8] `ProposalEvidence` | `ProposalEvidence` | two conflicting proposals (§5) |
-| [9] `ClaimRewards` | `validator: Address` | protocol 2 only: collect delegation rewards |
+| [9] `ClaimRewards` | `validator: Address` | protocol 2 and later: collect delegation rewards |
+| [10] `Deploy` | `code: Vec<u8>, input: Vec<u8>, gas: u64` | protocol 3: create a contract (§16) |
+| [11] `Call` | `contract: Address, method: String, input: Vec<u8>, amount: u64, gas: u64` | protocol 3: run a contract method, sending it `amount` (§16) |
 
 ```
 Evidence { offender: Address, kind: VoteKind, height: u64, round: u32,
@@ -111,10 +114,12 @@ ValInfo   { pk, stake: u64 /* own + delegated */, delegated: u64, commission_bps
 Unbond    { owner: Address, from: Address /* validator */, amount: u64, release: u64 }
 State     { accounts: Map<Address, Account>, validators: Map<Address, ValInfo>,
             unbonding: Vec<Unbond>, delegations: Map<(validator, delegator), u64>,
-            minted: u64, burned: u64, protocol: u32, v2: StateV2 }
+            minted: u64, burned: u64, protocol: u32, v2: StateV2, v3: StateV3 }
 StateV2   { reward_index: Map<Address, u128>, deleg_index: Map<(validator, delegator), u128>,
             reward_pool: u64, signing: Map<Address, SignWindow> }
 SignWindow{ missed_bits: u128, blocks: u32 }
+StateV3   { contracts: Map<Address, ContractInfo>, code: Map<Hash, Vec<u8>>,
+            storage: Map<Address, Map<Vec<u8>, Vec<u8>>>, receipts: Vec<Receipt> }   // §16
 ```
 
 **Eligible validator**: not tombstoned, not jailed, `stake ≥ MIN_STAKE` and
@@ -136,10 +141,13 @@ SHA3( "qchain-state-root-v2"
     ‖ u64 LE number of accounts
     ‖ for each account in address order: address ‖ balance (u64 LE) ‖ nonce (u64 LE) ‖ u8 (pk is set)
     ‖ encode((validators, unbonding, delegations, minted, burned))
-    ‖ [protocol ≥ 2 only] encode((protocol, v2)) )
+    ‖ [protocol ≥ 2 only] encode((protocol, v2))
+    ‖ [protocol ≥ 3 only] encode((contracts, code hashes as Vec<Hash> in order, storage, receipts)) )
 ```
 
-Under protocol 1 the root is exactly what v0.16 and earlier computed.
+Under protocol 1 the root is exactly what v0.16 and earlier computed. Contract code is committed by its
+hash (the key of `code`, which is `SHA3(code)`); storage and the current block's receipts in full.
+Contract balances are ordinary accounts and are part of the supply.
 
 ## 5. Transaction rules (`apply_tx`)
 
@@ -151,8 +159,10 @@ Checks, in order (any failure rejects):
 3. The signature verifies: `scheme = 1`, the key (carried, else stored) hashes to `from`, and ML-DSA
    verification of `encode(body)` with context `qchain/tx/v1` succeeds.
 4. `nonce` equals the account's nonce.
-5. `cost` = `fee` + (`amount` for Transfer, Stake and Delegate; else 0), with overflow rejected, and the
-   balance covers it.
+5. `cost` = `fee` + (`amount` for Transfer, Stake, Delegate and Call; else 0), with overflow rejected,
+   and the balance covers it.
+
+Deploy and Call follow §16 from here on.
 
 Then: the balance drops by `cost`, the nonce rises by 1, the key is stored if it was not, and the
 proposer is credited `fee`. Every credit rejects on `u64` overflow. Then, per kind:
@@ -199,6 +209,7 @@ Inputs: the state, the block height `h`, the block's `last_commit` (precommits f
 **voters** (the active set before block `h − 1` was applied, i.e. the set that signed it) and the
 proposer.
 
+0. **Receipts**: `v3.receipts` is emptied (receipts are per block).
 1. **Unbonding**: every entry with `release ≤ h` is removed and credited to its owner.
 2. **Commission**: every `pending_commission` with `from_height ≤ h` takes effect.
 3. **Downtime** (only if `h > 1`). Let `signed` = validators in `last_commit`.
@@ -240,7 +251,9 @@ Block  { header: Header, txs: Vec<Tx>, last_commit: Vec<Vote>, votes: Vec<Vote> 
 1. `chain_id` matches; `height = h`.
 2. If a trusted checkpoint exists for `h`, the block hash equals it.
 3. `prev` = hash of the tip; `proposer = pick_proposer(active set, prev, h, round)`.
-4. At most `MAX_BLOCK_TXS` transactions; `time ≥` the tip's `time`.
+4. At most `MAX_BLOCK_TXS` transactions; `time ≥` the tip's `time`. The contract transactions' `gas`
+   fields sum to at most `MAX_BLOCK_GAS` (else `GasLimit`), and their code, input and method name
+   bytes to at most `MAX_BLOCK_CONTRACT_BYTES` (else `TooLarge`). Both are checked before anything runs.
 5. `tx_root` and `last_commit_root` match the contents; at height 1 `last_commit` is empty.
 6. Every `last_commit` vote: same round as the first one, a distinct validator, a member of the voters,
    and a valid precommit signature over `vote_bytes(chain_id, Precommit, h − 1, round, tip hash)`. For
@@ -298,7 +311,8 @@ Genesis { chain_id: u32, validators: Vec<(public key, stake: u64)>, alloc: Vec<(
 
 `genesis.bin`:
 - **Protocol 1**: `encode(Genesis)` (the format of every version up to v0.16).
-- **Protocol 2**: `encode((chain_id, validators, alloc, protocol: u32))` with `protocol = 2`.
+- **Protocol 2 and 3**: `encode((chain_id, validators, alloc, protocol: u32))` with `protocol` = 2 or 3.
+  `qchain init` makes protocol-3 networks; `--protocol 1|2` makes the older ones.
 
 A reader first tries the protocol-2 form, then the protocol-1 form; strict decoding makes the two
 unambiguous. Unknown protocol numbers are rejected. The protocol is fixed for the life of the chain and
@@ -369,7 +383,11 @@ Mempool: minimum fee 1 (evidence and unjail exempt), 10,000 transactions, 64 per
 proposes at most 300 transactions. A node does not vote for a proposal timed more than 15 s ahead of its
 clock. Peers: 128 inbound connections (8 per IP), 16 outbound dials, handshakes 6 per IP then one per 2 s
 and 32 in progress at most, message rate limits per peer. HTTP API: 20 requests per second per IP,
-cross-site POSTs refused.
+cross-site POSTs refused, request bodies up to 256 KiB. Mempool checks of contract transactions do not
+run the contract (`apply_tx_envelope`): validity does not depend on what the contract does. A leader
+leaves a contract transaction that does not fit the block's gas or byte budget, and that sender's later
+transactions, for the next block. Read-only calls (`view_call`, `POST /api/view`, P2P `View`) run with
+`VIEW_GAS` and are not part of consensus. A node keeps the newest 200,000 receipts for its API.
 
 ## 14. Constants (`src/chain.rs` unless noted)
 
@@ -391,15 +409,38 @@ cross-site POSTs refused.
 | `MAX_GENESIS_SUPPLY` | 2^60 |
 | `REWARD_SCALE_BITS` | 64 |
 | `MAX_ROUND` (node.rs) | 100,000 |
+| `LATEST_PROTOCOL` | 3 |
+
+Contracts (`src/vm.rs`):
+
+| Name | Value |
+|---|---|
+| `MAX_CODE_BYTES` / `MAX_INPUT_BYTES` / `MAX_METHOD_BYTES` | 65,536 / 16,384 / 64 |
+| `MAX_TX_GAS` / `MAX_BLOCK_GAS` | 20,000,000 / 200,000,000 |
+| `MAX_BLOCK_CONTRACT_BYTES` | 1,048,576 |
+| `GAS_PER_COIN` | 1,000,000 |
+| `GAS_CALL_BASE` / `GAS_DEPLOY_BASE` / `GAS_DEPLOY_BYTE` | 20,000 / 100,000 / 100 |
+| `GAS_HOST_CALL` / `GAS_BYTE` | 100 / 1 |
+| `GAS_STORAGE_READ` / `GAS_STORAGE_WRITE` / `GAS_STORAGE_BYTE` | 2,000 / 20,000 / 100 |
+| `GAS_EVENT` / `GAS_EVENT_BYTE` / `GAS_TRANSFER` | 5,000 / 10 / 20,000 |
+| `GAS_SHA3` / `GAS_SHA3_BYTE` | 1,000 / 3 |
+| `MAX_KEY_BYTES` / `MAX_VALUE_BYTES` / `MAX_RETURN_BYTES` | 128 / 16,384 / 16,384 |
+| `MAX_EVENTS` / `MAX_TOPIC_BYTES` / `MAX_EVENT_DATA_BYTES` | 32 / 64 / 1,024 |
+| `MAX_TRANSFERS` / `MAX_ABORT_BYTES` | 64 / 256 |
+| `MAX_MEMORY_BYTES` / `MAX_RECURSION_DEPTH` | 1,048,576 / 256 |
+| `VIEW_GAS` (node policy) | 5,000,000 |
 
 ## 15. Test vectors
 
 - **`docs/test-vectors.json`**: keys and addresses from fixed seeds, a transaction (body encoding,
   signature, encoding, id, root), a precommit and a nil prevote (`vote_bytes`, signature, root),
-  `proposal_bytes`, `genesis.bin` for both protocols with their state roots, genesis block hashes and
-  first leaders, transport session keys, and a Bitcoin anchor payload. The Rust code reproduces it
+  `proposal_bytes`, `genesis.bin` for protocols 1 to 3 with their state roots and genesis block hashes,
+  first leaders, transport session keys, a Bitcoin anchor payload, and for contracts the encodings of
+  `Deploy` and `Call`, a contract address and gas fees. The Rust code reproduces it
   (`cargo test --lib vectors`), and `wallet-src/vectors_check.mjs` recomputes every value a second
-  time from the rules in this document with independent JavaScript libraries (33 checks, all match).
+  time from the rules in this document with independent JavaScript libraries (46 checks, all match).
+- Contracts: `src/contract_tests.rs` (end to end through blocks, hostile modules, limits, and the gas
+  used by the example counter, pinned so a change in the interpreter's costs cannot go unnoticed).
 - Encoding: golden byte strings recorded from bincode for every encoding shape and for qchain types
   (`src/codec/tests.rs`).
 - A real chain: `tests/fixtures/chain-v0.15.1` (protocol 1; genesis, 31 stored blocks and the tip). It
@@ -410,3 +451,90 @@ cross-site POSTs refused.
   `wallet-src/wallet_kat.mjs`).
 - Browser wallet: builds transactions with an independent JavaScript encoder; `wallet-src/interop.mjs`
   checks that the node accepts them and computes the same ids.
+
+## 16. Smart contracts (protocol 3, `src/vm.rs`)
+
+A contract is a WebAssembly module executed by the wasmi interpreter, version **2.0.6 exactly**, with
+fuel metering on and eager compilation. Its fuel is the transaction's gas; wasmi's per-instruction fuel
+costs are therefore consensus rules, and changing the interpreter version is a protocol change.
+
+```
+ContractInfo { code_hash: Hash, deployer: Address, height: u64 }
+Event        { topic: Vec<u8>, data: Vec<u8> }
+Receipt      { tx: Hash, ok: bool, gas_used: u64, ret: Vec<u8>, events: Vec<Event>,
+               error: String, contract: Option<Address> }
+```
+
+**Contract address** = `SHA3("qchain/contract/v1" ‖ deployer ‖ deployer's nonce as u64 LE)`, using the
+nonce of the deploy transaction. Account addresses are `SHA3(0x01 ‖ public key)`, so no key can control
+a contract address.
+
+**Validity** (checked after §5 checks 1 to 5; any failure rejects the transaction):
+
+1. The chain's protocol is at least 3 (else `NotSupported`).
+2. Deploy: `|code| ≤ MAX_CODE_BYTES`, `|input| ≤ MAX_INPUT_BYTES`. Call: `|method| ≤ MAX_METHOD_BYTES`,
+   `|input| ≤ MAX_INPUT_BYTES` (else `TooLarge`); `method` is not empty and not `init` (else `BadMethod`).
+3. `gas ≤ MAX_TX_GAS` (else `GasLimit`) and `fee ≥ ceil(gas / GAS_PER_COIN)` (else `FeeTooLow`).
+4. Crediting the proposer `fee` does not overflow.
+
+Whether the code is valid, the contract exists or the call succeeds does not affect validity.
+
+**Effects of a valid transaction**: the sender pays `cost` (fee + amount), its nonce rises, its key is
+stored if new, the proposer gets `fee`. Then the contract runs and a receipt is appended to
+`v3.receipts`:
+
+- **Deploy**: upfront gas `GAS_DEPLOY_BASE + |code| · GAS_DEPLOY_BYTE`. The module is compiled and
+  instantiated with empty storage; if it exports `init` (type `() → ()`), `init` runs with `input`,
+  caller = sender, value 0, and the contract's balance as it is (an address can receive coins before
+  its contract exists). On success the contract is recorded (`ContractInfo`, code under its hash, stored
+  once however many contracts share it, storage), payouts are applied, and `receipt.contract` is the
+  address.
+- **Call**: if no contract is at `contract`, the call fails with `no contract at this address` and
+  `gas_used = min(GAS_CALL_BASE, gas)`. Otherwise upfront gas is `GAS_CALL_BASE`; the export `method`
+  (type `() → ()`) runs with `input`, caller = sender, value = `amount`, and balance = the contract's
+  balance + `amount`. On success the contract is credited `amount` and its payouts are applied.
+- **Failure** (gas below the upfront cost, code that does not compile or instantiate, missing method,
+  trap, out of gas, `abort`, a host-function error): storage writes are undone, nothing is paid out,
+  events and return value are dropped, `amount` is credited back to the sender. Only the fee and the
+  nonce remain. `gas_used` is all of `gas` when gas ran out, else what was used.
+- **Payouts** are applied in order after a successful run: the contract is debited, the recipient
+  credited; if any credit would overflow, the call fails as above with `balance overflow`.
+
+**Compilation rules**: floating-point types and instructions, SIMD, threads, 64-bit memory, more than
+one memory, tail calls, wide arithmetic, custom page sizes and a `start` function are refused;
+custom sections are ignored; wasmi's strict module limits apply. At run time: at most
+`MAX_MEMORY_BYTES` of linear memory (`memory.grow` beyond it returns −1), 1 memory, 4 tables of at most
+10,000 elements, 1 instance, call depth `MAX_RECURSION_DEPTH`.
+
+**Host functions** (module `env`; pointers and lengths are `i32` read as unsigned, amounts `i64` read
+as unsigned; every call costs `GAS_HOST_CALL`, every byte copied `GAS_BYTE`; a pointer outside memory
+or an over-long argument fails the call):
+
+| Function | Signature | Does |
+|---|---|---|
+| `input_len` / `input_read` | `() → i32` / `(ptr)` | length of / copy the input |
+| `caller` / `self_address` | `(ptr)` | write 32 bytes |
+| `value` / `balance` / `height` | `() → i64` | coins sent; own balance minus payouts so far; block height |
+| `storage_read` | `(kp, kl, vp, cap) → i32` | `GAS_STORAGE_READ`; value length or −1; copies ≤ `cap` bytes |
+| `storage_write` | `(kp, kl, vp, vl)` | `GAS_STORAGE_WRITE + (kl + vl) · GAS_STORAGE_BYTE` |
+| `storage_remove` | `(kp, kl) → i32` | `GAS_STORAGE_WRITE`; 1 if the key was set |
+| `transfer` | `(to_ptr, amount) → i32` | `GAS_TRANSFER`; 0 = queued, 1 = not enough coins; amount 0 fails the call |
+| `emit` | `(tp, tl, dp, dl)` | `GAS_EVENT + (tl + dl) · GAS_EVENT_BYTE` |
+| `set_return` | `(p, n)` | set the return value |
+| `abort` | `(p, n)` | fail with `abort: <message>` (cut to 256 bytes, control characters as spaces) |
+| `sha3` | `(p, n, out)` | `GAS_SHA3 + n · GAS_SHA3_BYTE`; write SHA3-256 |
+
+Keys are at most `MAX_KEY_BYTES`, values `MAX_VALUE_BYTES`, return values `MAX_RETURN_BYTES`; at most
+`MAX_EVENTS` events (topic ≤ `MAX_TOPIC_BYTES`, data ≤ `MAX_EVENT_DATA_BYTES`) and `MAX_TRANSFERS`
+payouts per call. A contract reads and writes only its own storage. There are no calls between
+contracts. In a read-only call `storage_write`, `storage_remove`, `transfer` and `emit` fail.
+
+**Receipt errors** are fixed strings: `out of gas`, `invalid code`, `cannot instantiate (imports or
+memory)`, `no such method`, `no contract at this address`, `address in use`, `balance overflow`,
+`trap: <unreachable | memory out of bounds | table out of bounds | call to null | division by zero |
+integer overflow | bad conversion | call stack exhausted | indirect call type mismatch | growth
+limited | other>`, the host messages `contract exports no memory`, `memory access out of bounds`,
+`argument too long`, `transfer of zero coins`, `too many transfers`, `too many events`, `state change in
+a read-only call`, `host error`, and `abort: …`. An `init` export of another type than `() → ()`
+fails the deploy with `no such method`.
+

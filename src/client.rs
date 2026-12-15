@@ -336,6 +336,18 @@ fn names(dir: &Path) -> HashMap<Address, String> {
 
 /// Sign, submit, and wait until the tx is final (sender nonce advances).
 fn submit(dir: &Path, node: &str, from: &str, kind: TxKind, fee: u64, label: &str) -> bool {
+    submit_tx(dir, node, from, kind, fee, label).is_some()
+}
+
+/// `submit`, returning the finalized transaction's id and the open connection.
+fn submit_tx(
+    dir: &Path,
+    node: &str,
+    from: &str,
+    kind: TxKind,
+    fee: u64,
+    label: &str,
+) -> Option<(Hash, Conn)> {
     let g = load_genesis(dir);
     let k = wallet(dir, from);
     let mut c = Conn::open(node, &Keypair::generate(), g.chain_id).expect("connect");
@@ -345,10 +357,11 @@ fn submit(dir: &Path, node: &str, from: &str, kind: TxKind, fee: u64, label: &st
         tx = tx.without_pk(); // chain already knows our key
     }
     let t = Instant::now();
+    let id = tx.id();
     let r = c.ack(Msg::Tx(tx));
     println!("{label}: {r}");
     if !r.starts_with("accepted") {
-        return false;
+        return None;
     }
     while t.elapsed() < Duration::from_secs(25) {
         std::thread::sleep(Duration::from_millis(200));
@@ -358,11 +371,225 @@ fn submit(dir: &Path, node: &str, from: &str, kind: TxKind, fee: u64, label: &st
                 "  FINALIZED in block #{h} after {} ms (irreversible)",
                 t.elapsed().as_millis()
             );
-            return true;
+            return Some((id, c));
         }
     }
     println!("  NOT finalized after 25 s (no quorum?) - tx stays pending");
-    false
+    None
+}
+
+/// Contract input from `--arg` values, concatenated: `u64:N` (8 bytes little-endian),
+/// `addr:<64 hex | wallet name>` (32 bytes), `str:TEXT` (UTF-8) or `hex:BYTES`.
+pub fn encode_args(dir: &Path, args: &[String]) -> Vec<u8> {
+    let mut out = vec![];
+    for a in args {
+        let Some((kind, v)) = a.split_once(':') else {
+            eprintln!("bad --arg {a:?}: use u64:N, addr:X, str:TEXT or hex:BYTES");
+            std::process::exit(2);
+        };
+        match kind {
+            "u64" => out.extend(
+                v.parse::<u64>()
+                    .unwrap_or_else(|_| {
+                        eprintln!("bad number in --arg {a:?}");
+                        std::process::exit(2)
+                    })
+                    .to_le_bytes(),
+            ),
+            "addr" => out.extend(resolve(dir, v)),
+            "str" => out.extend(v.as_bytes()),
+            "hex" => out.extend(hex_arg(v)),
+            _ => {
+                eprintln!("bad --arg {a:?}: use u64:N, addr:X, str:TEXT or hex:BYTES");
+                std::process::exit(2);
+            }
+        }
+    }
+    out
+}
+
+/// A contract address: a name saved by `deploy --name`, or 64 hex characters.
+fn resolve_contract(dir: &Path, c: &str) -> Address {
+    let saved = dir.join("contracts").join(c);
+    let text = if saved.is_file() {
+        fs::read_to_string(&saved).unwrap_or_default()
+    } else {
+        c.to_string()
+    };
+    hex::decode(text.trim())
+        .ok()
+        .and_then(|v| v.try_into().ok())
+        .unwrap_or_else(|| {
+            eprintln!(
+                "unknown contract {c:?}: give its address (64 hex) or a name saved by deploy --name"
+            );
+            std::process::exit(2)
+        })
+}
+
+/// How a contract's returned bytes read: hex, plus a number or text when they look like one.
+fn show_bytes(b: &[u8]) -> String {
+    let mut s = format!("0x{}", hex::encode(b));
+    if b.len() == 8 {
+        s += &format!("  (u64: {})", u64::from_le_bytes(b.try_into().unwrap()));
+    } else if let Some(t) = crate::api::printable(b) {
+        s += &format!("  (text: {t:?})");
+    }
+    s
+}
+
+fn print_receipt(c: &mut Conn, id: Hash) -> bool {
+    let Msg::Receipt(r) = c.ask(Msg::GetReceipt(id), |m| matches!(m, Msg::Receipt(_))) else {
+        unreachable!()
+    };
+    let Some((h, r)) = r else {
+        println!("  (the node has no receipt for it)");
+        return false;
+    };
+    if r.ok {
+        println!("  contract SUCCEEDED (block #{h}, gas used {})", r.gas_used);
+    } else {
+        println!(
+            "  contract FAILED: {} (block #{h}, gas used {}; only the fee was kept)",
+            r.error, r.gas_used
+        );
+    }
+    if !r.ret.is_empty() {
+        println!("  returned {}", show_bytes(&r.ret));
+    }
+    for e in &r.events {
+        let topic = crate::api::printable(&e.topic).unwrap_or_else(|| hex::encode(&e.topic));
+        println!("  event {topic}: 0x{}", hex::encode(&e.data));
+    }
+    r.ok
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn deploy(
+    dir: &Path,
+    node: &str,
+    from: &str,
+    wasm: &Path,
+    args: &[String],
+    gas: u64,
+    name: Option<&str>,
+) {
+    let code = fs::read(wasm).unwrap_or_else(|e| {
+        eprintln!("cannot read {}: {e}", wasm.display());
+        std::process::exit(2)
+    });
+    if !crate::vm::validate_code(&code) {
+        eprintln!(
+            "{} is not a valid qchain contract (WebAssembly without floats or a start function, at most {} bytes)",
+            wasm.display(),
+            crate::vm::MAX_CODE_BYTES
+        );
+        std::process::exit(2);
+    }
+    let g = load_genesis(dir);
+    let k = wallet(dir, from);
+    let nonce = Conn::open(node, &Keypair::generate(), g.chain_id)
+        .expect("connect")
+        .account(k.address())
+        .0
+        .nonce;
+    let addr = crate::vm::contract_address(&k.address(), nonce);
+    let input = encode_args(dir, args);
+    let Some((id, mut c)) = submit_tx(
+        dir,
+        node,
+        from,
+        TxKind::Deploy { code, input, gas },
+        crate::vm::gas_fee(gas),
+        &format!("deploy {} from {from}", wasm.display()),
+    ) else {
+        std::process::exit(1)
+    };
+    if !print_receipt(&mut c, id) {
+        std::process::exit(1);
+    }
+    println!("  contract address {}", hex::encode(addr));
+    if let Some(n) = name {
+        fs::create_dir_all(dir.join("contracts")).unwrap();
+        fs::write(dir.join("contracts").join(n), hex::encode(addr)).unwrap();
+        println!("  saved as {n} (use --contract {n})");
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn call(
+    dir: &Path,
+    node: &str,
+    from: &str,
+    contract: &str,
+    method: &str,
+    args: &[String],
+    amount: u64,
+    gas: u64,
+) {
+    let addr = resolve_contract(dir, contract);
+    let input = encode_args(dir, args);
+    let Some((id, mut c)) = submit_tx(
+        dir,
+        node,
+        from,
+        TxKind::Call {
+            contract: addr,
+            method: method.into(),
+            input,
+            amount,
+            gas,
+        },
+        crate::vm::gas_fee(gas),
+        &format!("call {contract}.{method} from {from}"),
+    ) else {
+        std::process::exit(1)
+    };
+    if !print_receipt(&mut c, id) {
+        std::process::exit(1);
+    }
+}
+
+pub fn view(
+    dir: &Path,
+    node: &str,
+    contract: &str,
+    method: &str,
+    args: &[String],
+    caller: Option<&str>,
+) {
+    let g = load_genesis(dir);
+    let addr = resolve_contract(dir, contract);
+    let caller = caller.map(|c| resolve(dir, c)).unwrap_or([0; 32]);
+    let mut c = Conn::open(node, &Keypair::generate(), g.chain_id).expect("connect");
+    let m = c.ask(
+        Msg::View {
+            contract: addr,
+            method: method.into(),
+            input: encode_args(dir, args),
+            caller,
+        },
+        |m| matches!(m, Msg::ViewResult { .. }),
+    );
+    let Msg::ViewResult {
+        ok,
+        ret,
+        gas_used,
+        error,
+        height,
+    } = m
+    else {
+        unreachable!()
+    };
+    if ok {
+        println!(
+            "{contract}.{method} = {}  (height {height}, gas {gas_used})",
+            show_bytes(&ret)
+        );
+    } else {
+        println!("{contract}.{method} FAILED: {error}");
+        std::process::exit(1);
+    }
 }
 
 pub fn send(dir: &Path, node: &str, from: &str, to: &str, amount: u64, fee: u64) {

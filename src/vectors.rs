@@ -61,6 +61,23 @@ fn compute(tx_sig: &[u8], vote_sig: &[u8]) -> Value {
     let g = genesis();
     let c1 = Chain::from_genesis_protocol(&g, 1);
     let c2 = Chain::from_genesis_protocol(&g, 2);
+    let c3 = Chain::from_genesis_protocol(&g, 3);
+    let deploy = TxKind::Deploy {
+        code: b"\0asm\x01\0\0\0".to_vec(),
+        input: b"hi".to_vec(),
+        gas: 2_000_000,
+    };
+    let gas_fees: Vec<Value> = [1u64, 999_999, 1_000_000, 1_000_001, 20_000_000]
+        .iter()
+        .map(|g| json!([g, crate::vm::gas_fee(*g)]))
+        .collect();
+    let call = TxKind::Call {
+        contract: [0x11; 32],
+        method: "transfer".into(),
+        input: vec![1, 2, 3],
+        amount: 5,
+        gas: 1_500_000,
+    };
     let (i2r, r2i) = crate::p2p::session_keys(&[1; 32], &[2; 32], &[3; 32]);
     json!({
         "about": "qchain conformance vectors; see docs/PROTOCOL_SPEC.md. Keys come from 32-byte seeds: key i = ML-DSA-65 KeyGen(seed = 32 bytes of value i).",
@@ -110,6 +127,20 @@ fn compute(tx_sig: &[u8], vote_sig: &[u8]) -> Value {
                 "state_root": h(&state_root(&c2.state)),
                 "genesis_block_hash": h(&c2.tip().header.hash()),
             },
+            "protocol_3": {
+                "genesis_bin_sha3": h(&sha3(&genesis_to_bytes(&g, 3))),
+                "state_root": h(&state_root(&c3.state)),
+                "genesis_block_hash": h(&c3.tip().header.hash()),
+            },
+        },
+        "contracts": {
+            "deploy": {"code": "0061736d01000000", "input": h(b"hi"), "gas": 2_000_000,
+                       "kind_encoding": h(&crate::codec::to_vec(&deploy).unwrap())},
+            "call": {"contract": h(&[0x11; 32]), "method": "transfer", "input": "010203", "amount": 5, "gas": 1_500_000,
+                     "kind_encoding": h(&crate::codec::to_vec(&call).unwrap())},
+            "contract_address": {"deployer_seed_byte": 1, "nonce": 7,
+                                 "address": h(&crate::vm::contract_address(&key(1).address(), 7))},
+            "gas_fee": gas_fees,
         },
         "transport_keys": {
             "inputs": {"kem_secret": h(&[1; 32]), "x25519_secret": h(&[2; 32]), "transcript_t2": h(&[3; 32])},
@@ -144,10 +175,18 @@ fn test_vectors_match_the_code() {
 #[test]
 #[ignore]
 fn write_test_vectors() {
+    // keep the stored signatures (ML-DSA signing is randomized); make new ones only for a new file
+    let old: Option<Value> = std::fs::read_to_string(path())
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok());
+    let stored = |p: &str| {
+        old.as_ref()
+            .and_then(|f| f.pointer(p)?.as_str().map(|s| hex::decode(s).unwrap()))
+    };
     let body = crate::codec::to_vec(&tx_body()).unwrap();
-    let tx_sig = key(1).sign(&body, CTX_TX);
+    let tx_sig = stored("/tx/signature").unwrap_or_else(|| key(1).sign(&body, CTX_TX));
     let vb = vote_bytes(4242, VoteKind::Precommit, 9, 2, Some([0xab; 32]));
-    let vote_sig = key(3).sign(&vb, CTX_VOTE);
+    let vote_sig = stored("/vote/signature").unwrap_or_else(|| key(3).sign(&vb, CTX_VOTE));
     let v = compute(&tx_sig, &vote_sig);
     std::fs::write(path(), serde_json::to_string_pretty(&v).unwrap() + "\n").unwrap();
 }

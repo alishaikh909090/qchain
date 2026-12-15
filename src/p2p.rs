@@ -75,6 +75,23 @@ pub enum Msg {
         burned: u64,
     },
     Ack(String),
+    /// Receipt of a contract transaction, if the node still has it.
+    GetReceipt(Hash),
+    Receipt(Option<(u64, crate::vm::Receipt)>),
+    /// Read-only contract call (protocol 3); nothing is changed or broadcast.
+    View {
+        contract: Address,
+        method: String,
+        input: Vec<u8>,
+        caller: Address,
+    },
+    ViewResult {
+        ok: bool,
+        ret: Vec<u8>,
+        gas_used: u64,
+        error: String,
+        height: u64,
+    },
 }
 
 #[derive(Serialize, Deserialize)]

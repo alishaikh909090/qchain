@@ -1,6 +1,6 @@
 [package]
 name = "qchain"
-version = "0.17.2"
+version = "0.18.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/alishaikh909090/qchain"
@@ -14,11 +14,16 @@ fips203 = "0.5.0"
 fips204 = "0.5.0"
 hex = "0.4.3"
 rand_core = { version = "0.6", features = ["getrandom"] }
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.229", features = ["derive", "rc"] }
 serde_json = "1.0.154"
 sha2 = "0.10"
 sha3 = "0.12.0"
 tiny_http = "0.12.0"
+# Contract VM. Pinned exactly: its fuel costs are consensus rules (see src/vm.rs).
+# portable-dispatch: an interpreter loop. The default dispatch chains instructions as tail calls and
+# relies on the optimizer to turn them into jumps; where it does not (debug builds, some targets),
+# a long-running contract overflows the native stack and crashes the node.
+wasmi = { version = "=2.0.6", default-features = false, features = ["std", "validate", "portable-dispatch"] }
 x25519-dalek = { version = "3", features = ["static_secrets"] }
 
 [profile.release]
@@ -29,3 +34,6 @@ overflow-checks = true
 opt-level = 3
 [profile.dev.package.blake2]
 opt-level = 3
+
+[dev-dependencies]
+wat = "1.264.0"

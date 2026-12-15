@@ -5,10 +5,10 @@ use crate::consensus::VoteKind;
 use crate::crypto::*;
 use std::time::Instant;
 
-const CID: u32 = 7777;
+pub(crate) const CID: u32 = 7777;
 
 /// A round-`round` precommit certificate entry for block `hh` at `height`.
-fn precommit(k: &Keypair, height: u64, round: u32, hh: Hash) -> Vote {
+pub(crate) fn precommit(k: &Keypair, height: u64, round: u32, hh: Hash) -> Vote {
     Vote {
         validator: k.address(),
         round,
@@ -36,7 +36,7 @@ fn double_sign(k: &Keypair, height: u64) -> Evidence {
     }
 }
 
-fn finalize(vals: &[Keypair], mut b: Block, voters: &[usize]) -> Block {
+pub(crate) fn finalize(vals: &[Keypair], mut b: Block, voters: &[usize]) -> Block {
     let hh = b.header.hash();
     for &i in voters {
         b.votes.push(precommit(&vals[i], b.header.height, 0, hh));
@@ -45,7 +45,12 @@ fn finalize(vals: &[Keypair], mut b: Block, voters: &[usize]) -> Block {
 }
 
 /// Build the next block from the current leader with full votes from `voters`.
-fn next(c: &Chain, vals: &[Keypair], txs: &[Tx], voters: &[usize]) -> (Block, Vec<(Hash, Reject)>) {
+pub(crate) fn next(
+    c: &Chain,
+    vals: &[Keypair],
+    txs: &[Tx],
+    voters: &[usize],
+) -> (Block, Vec<(Hash, Reject)>) {
     let leader = c.proposer_for(c.height() + 1, 0);
     let lc = c.tip().votes.clone();
     let (b, d) = c.propose(leader, 0, txs, lc, c.height() + 1);
@@ -327,7 +332,121 @@ pub fn selftest() {
     anchor_test();
     delegation_test();
     pubkey_test();
+    contracts_test();
     println!("ALL CHECKS PASSED");
+}
+
+/// Protocol 3: a token contract through real blocks, a failing call that keeps only its fee, and a
+/// contract that never stops, stopped by gas.
+fn contracts_test() {
+    println!("\nsmart contracts (protocol 3, WebAssembly):");
+    let vals: Vec<Keypair> = (0..4).map(|_| Keypair::generate()).collect();
+    let (alice, bob) = (Keypair::generate(), Keypair::generate());
+    let g = Genesis {
+        chain_id: CID,
+        validators: vals.iter().map(|v| (v.pk.clone(), 100_000)).collect(),
+        alloc: vec![(alice.address(), 1_000_000), (bob.address(), 1_000_000)],
+    };
+    let supply = 400_000 + 2_000_000;
+    let mut c = Chain::from_genesis_protocol(&g, 3);
+    let gas = 2_000_000;
+    let fee = crate::vm::gas_fee(gas);
+    let run = |c: &mut Chain, k: &Keypair, kind: TxKind| -> crate::vm::Receipt {
+        let tx = Tx::build(k, kind, fee, c.state.acct(&k.address()).nonce, CID);
+        let (b, d) = next(c, &vals, std::slice::from_ref(&tx), &[0, 1, 2, 3]);
+        assert!(d.is_empty(), "dropped {d:?}");
+        c.commit(b).expect("commit");
+        invariants(c, supply);
+        c.state.v3.receipts[0].clone()
+    };
+    let token = include_bytes!("../contracts/build/token.wasm");
+    let mut init = 1_000_000u64.to_le_bytes().to_vec();
+    init.extend_from_slice(b"QTK");
+    let addr = crate::vm::contract_address(&alice.address(), 0);
+    let r = run(
+        &mut c,
+        &alice,
+        TxKind::Deploy {
+            code: token.to_vec(),
+            input: init,
+            gas,
+        },
+    );
+    assert!(r.ok);
+    println!(
+        "  token deployed: {} bytes of WebAssembly at {}, gas {}",
+        token.len(),
+        short(&addr),
+        r.gas_used
+    );
+    let mut arg = bob.address().to_vec();
+    arg.extend(250_000u64.to_le_bytes());
+    let call = |input: Vec<u8>| TxKind::Call {
+        contract: addr,
+        method: "transfer".into(),
+        input,
+        amount: 0,
+        gas,
+    };
+    let r = run(&mut c, &alice, call(arg));
+    assert!(r.ok);
+    let bal = |c: &Chain, a: &Keypair| {
+        let o = view_call(
+            &c.state,
+            &addr,
+            "balance_of",
+            a.address().to_vec(),
+            [0; 32],
+            0,
+        )
+        .unwrap();
+        u64::from_le_bytes(o.ret.try_into().unwrap())
+    };
+    println!(
+        "  alice -> bob 250,000 QTK: balances {} / {} (gas {})",
+        bal(&c, &alice),
+        bal(&c, &bob),
+        r.gas_used
+    );
+    assert_eq!((bal(&c, &alice), bal(&c, &bob)), (750_000, 250_000));
+    let before = c.state.acct(&bob.address()).balance;
+    let mut arg = alice.address().to_vec();
+    arg.extend(300_000u64.to_le_bytes());
+    let r = run(&mut c, &bob, call(arg));
+    assert!(!r.ok && bal(&c, &bob) == 250_000);
+    assert_eq!(c.state.acct(&bob.address()).balance, before - fee);
+    println!(
+        "  bob overspends: {:?}; tokens unchanged, he paid only the {fee}-coin fee",
+        r.error
+    );
+    let spin = b"\0asm\x01\0\0\0\x01\x04\x01\x60\0\0\x03\x02\x01\0\x07\x08\x01\x04spin\0\0\x0a\x09\x01\x07\0\x03\x40\x0c\0\x0b\x0b";
+    let r = run(
+        &mut c,
+        &bob,
+        TxKind::Deploy {
+            code: spin.to_vec(),
+            input: vec![],
+            gas,
+        },
+    );
+    assert!(r.ok);
+    let looper = crate::vm::contract_address(&bob.address(), 1);
+    let r = run(
+        &mut c,
+        &bob,
+        TxKind::Call {
+            contract: looper,
+            method: "spin".into(),
+            input: vec![],
+            amount: 0,
+            gas,
+        },
+    );
+    assert_eq!(
+        (r.ok, r.error.as_str(), r.gas_used),
+        (false, "out of gas", gas)
+    );
+    println!("  endless loop: stopped at its gas limit ({gas}), every validator agreed");
 }
 
 /// Long-range attack: all genesis validators (who later unstaked) secretly sign a different
@@ -411,7 +530,7 @@ fn anchor_test() {
     );
 }
 
-fn invariants(c: &Chain, g_supply: u64) {
+pub(crate) fn invariants(c: &Chain, g_supply: u64) {
     let s = &c.state;
     for (a, v) in &s.validators {
         let sum: u64 = s

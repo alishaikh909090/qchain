@@ -1,4 +1,4 @@
-# qchain: post-quantum proof-of-stake L1 prototype (v0.17.2)
+# qchain: post-quantum proof-of-stake L1 prototype (v0.18.0)
 
 > Research prototype. **Not audited, not production-ready.** Read `docs/SECURITY.md` for assumptions and known limitations before relying on anything here.
 
@@ -14,6 +14,15 @@ Docs: [`docs/WHITEPAPER.md`](docs/WHITEPAPER.md) (design) · [`docs/ARCHITECTURE
 | P2P encryption | ChaCha20-Poly1305 | 256-bit key, tamper-evident |
 | Consensus | Tendermint-style BFT (propose / prevote / precommit, locking, rounds); >2/3 of staked coins = final | no reorgs; halts instead of forking while <1/3 of stake is faulty. Tested by simulation + live multi-process runs, not audited |
 | Sybil resistance | Proof-of-stake, stake-weighted voting and leader choice | attacking costs real coins |
+
+## Smart contracts (v0.18, protocol 3)
+Programs that live on the chain, written in Rust and compiled to WebAssembly. Every validator runs them
+in the same metered interpreter, so their results are final like any transfer.
+- Write: `contracts/` has the SDK and three examples (counter, token, a piggy bank that holds real coins); guide in `contracts/README.md`
+- Use: `qchain deploy`, `qchain call`, `qchain view` (free read), the wallet's Contracts tab, or the HTTP API (`/api/contract`, `/api/receipt`, `/api/view`); the explorer shows each contract's code, storage and calls
+- Gas: fee ≥ 1 coin per 1,000,000 gas, at most 20 M per transaction and 200 M per block; a failing call pays its fee and changes nothing else
+- Deterministic by construction: pinned interpreter (wasmi 2.0.6), eager compilation, no floating point, 1 MiB memory, receipts in the state root (rules in `docs/PROTOCOL_SPEC.md` §16)
+- `./testnet-contracts.sh` runs it live on 4 validators. Not yet: calls between contracts, upgrades, a Merkle state root
 
 ## Public testnet features (since v0.5)
 - Peer discovery: give a node one `--seeds` address; it learns and dials the rest, and remembers peers across restarts
@@ -48,6 +57,7 @@ Closes the long-range attack: old validators who unstaked could secretly sign a 
     cargo fmt --check && cargo check && cargo test          # unit, simulation and scenario tests
     ./testnet.sh                      # full live scenario on localhost
     ./testnet-byzantine.sh            # 4 independent processes: kill, halt, restart, late joiner, double-sign
+    ./testnet-contracts.sh            # smart contracts live: token, failing call, coins held by a contract
     ./target/release/qchain selftest  # offline consensus/attack test
     QCHAIN_FUZZ_SEEDS=5000 cargo test --release sim_fuzz   # longer consensus fuzz
 
@@ -72,15 +82,16 @@ Manual:
 
 ## Fuzzing
 
-Five libFuzzer targets in `fuzz/` attack everything the node reads from outside: block/transaction/message
-decoding, Bitcoin SPV proofs, anchor parsing, the state machine (supply and staking invariants) and the
-encrypted P2P handshake. About 57 million executions, 0 crashes (Dec 2026; details and limits in
-docs/AUDIT_PREP.md). Run them with `fuzz/run-all.sh` (needs `cargo install cargo-fuzz`; on stable Rust the
+Six libFuzzer targets in `fuzz/` attack everything the node reads from outside: block/transaction/message
+decoding, Bitcoin SPV proofs, anchor parsing, the state machine (supply and staking invariants), the
+encrypted P2P handshake, and smart contracts (arbitrary WebAssembly and call sequences). About 187 million
+executions, 0 crashes (Dec 2026; details and limits in docs/AUDIT_PREP.md). Run them with `fuzz/run-all.sh` (needs `cargo install cargo-fuzz`; on stable Rust the
 script sets `RUSTC_BOOTSTRAP=1`).
 
 ## Files
 - crypto.rs: ML-DSA keys, SHA3, bounded decoder for untrusted bytes
 - chain.rs: accounts, txs, blocks, validation, finality certificates
+- vm.rs: smart contracts (WebAssembly interpreter setup, host functions, gas, receipts)
 - p2p.rs: PQ handshake + encrypted framed transport, wire messages
 - consensus.rs: pure Tendermint-style state machine (rules, locking, rounds); consensus/tests.rs: adversarial simulation
 - anchor.rs: Bitcoin checkpoint payload, tx parser, checkpoint file loader
@@ -91,8 +102,9 @@ script sets `RUSTC_BOOTSTRAP=1`).
 ## Known gaps (next steps)
 Full internal pre-audit review, fixed and open findings: docs/AUDIT_PREP.md
 - `init --validators N` generates every genesis key on one machine (testnet only); use `init --pubkeys` so each operator keeps their own key
-- Validator set capped at 100; reward payout loops over a validator's delegators each block (fine for a testnet, needs a reward-index design at scale)
-- Anchors are published manually; none has been published on a public Bitcoin network yet. Confirmation is checked by SPV proof (see above), not by a full Bitcoin node
+- Validator set capped at 100; protocol-1 chains still pay delegators one by one each block (protocol 2 and later use a reward index)
+- Anchors are published manually; one is on Bitcoin testnet4, none on mainnet. Confirmation is checked by SPV proof (see above), not by a full Bitcoin node
+- Contracts (protocol 3): the gas table is not benchmarked yet, contract storage is hashed in full every block (needs a Merkle state root), no calls between contracts
 - Consensus: lock violations (amnesia) are not slashable; large validator sets need vote aggregation (full list in docs/SECURITY.md)
 - Blocks are capped at 1,000 txs by consensus (honest leaders propose at most 300). Load tests so far are one 2-core machine; see docs/WHITEPAPER.md section 9
 - Signatures are still 3.3 KB each; see COMPRESSION.md (votes now stored once; next ML-DSA-44, Falcon, then STARK aggregation)

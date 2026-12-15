@@ -43,6 +43,32 @@ class W {
 }
 const addr32 = (h) => { const b = unhex(h); if (b.length !== 32) throw new Error('address must be 64 hex characters'); return b; };
 const amt = (n) => { if (!Number.isSafeInteger(n) || n <= 0) throw new Error('amount must be a positive whole number'); return n; };
+const amt0 = (n) => { if (!Number.isSafeInteger(n) || n < 0) throw new Error('amount must be a whole number'); return n; };
+const bytes = (b) => b instanceof Uint8Array ? b : unhex(b || '');
+const gasOf = (g) => { if (!Number.isSafeInteger(g) || g <= 0 || g > MAX_TX_GAS) throw new Error('gas must be 1 to ' + MAX_TX_GAS); return g; };
+
+// ---- contracts (protocol 3) ----
+export const MAX_TX_GAS = 20000000, GAS_PER_COIN = 1000000;
+/** Smallest fee that buys `gas` (the chain refuses less). */
+export const gasFee = (gas) => Math.ceil(gas / GAS_PER_COIN);
+/** Address of the contract `deployer` (hex) creates with its transaction number `nonce`. */
+export function contractAddress(deployer, nonce) {
+  return hex(sha3_256(new W().raw(enc.encode('qchain/contract/v1')).raw(addr32(deployer)).u64(nonce).done()));
+}
+/** Contract input from argument lines, as the CLI's --arg: u64:N, addr:HEX, str:TEXT or hex:BYTES. */
+export function encodeArgs(lines) {
+  const w = new W();
+  for (const raw of lines.map((l) => l.trim()).filter(Boolean)) {
+    const i = raw.indexOf(':'), kind = raw.slice(0, i), v = raw.slice(i + 1);
+    if (i < 0) throw new Error('argument "' + raw + '": use u64:N, addr:HEX, str:TEXT or hex:BYTES');
+    if (kind === 'u64') { if (!/^[0-9]+$/.test(v) || BigInt(v) >= 2n ** 64n) throw new Error('bad number in "' + raw + '"'); w.u64(BigInt(v)); }
+    else if (kind === 'addr') w.raw(addr32(v));
+    else if (kind === 'str') w.raw(enc.encode(v));
+    else if (kind === 'hex') w.raw(unhex(v.replace(/^0x/, '')));
+    else throw new Error('argument "' + raw + '": use u64:N, addr:HEX, str:TEXT or hex:BYTES');
+  }
+  return w.done();
+}
 
 function writeKind(w, k) {
   switch (k.type) {
@@ -54,9 +80,14 @@ function writeKind(w, k) {
     case 'undelegate': return w.u32(5).raw(addr32(k.validator)).u64(amt(k.amount));
     case 'commission': return w.u32(6).u64(k.bps);
     case 'claim': return w.u32(9).raw(addr32(k.validator));
+    case 'deploy': return w.u32(10).vec(bytes(k.code)).vec(bytes(k.input)).u64(gasOf(k.gas));
+    case 'call': return w.u32(11).raw(addr32(k.contract)).vec(enc.encode(k.method)).vec(bytes(k.input)).u64(amt0(k.amount || 0)).u64(gasOf(k.gas));
     default: throw new Error('unknown transaction type');
   }
 }
+
+/** Encoding of a transaction kind alone (for conformance checks). */
+export function kindBytes(k) { const w = new W(); writeKind(w, k); return w.done(); }
 
 /** Build + sign a transaction. Returns { hex, id }. First spend of an account must carry the public key. */
 export function buildTx(seed, kind, { fee, nonce, chainId, includePk }) {
