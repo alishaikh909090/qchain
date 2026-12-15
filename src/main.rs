@@ -410,7 +410,7 @@ fn main() {
             protocol,
         } => {
             if !(1..=qchain::chain::LATEST_PROTOCOL).contains(&protocol) {
-                eprintln!("--protocol must be 1 or {}", qchain::chain::LATEST_PROTOCOL);
+                eprintln!("--protocol must be 1 to {}", qchain::chain::LATEST_PROTOCOL);
                 std::process::exit(2)
             }
             client::init(
