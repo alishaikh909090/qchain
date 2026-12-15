@@ -91,8 +91,9 @@ pub const MAX_ABORT_BYTES: usize = 256;
 pub const MAX_MEMORY_BYTES: usize = 1 << 20;
 pub const MAX_RECURSION_DEPTH: usize = 256;
 
-/// A contract's key-value storage.
-pub type Storage = BTreeMap<Vec<u8>, Vec<u8>>;
+/// A contract's key-value storage. Persistent (structure-sharing), so the copy made when a contract
+/// first writes in a block costs O(log n), not the whole storage. Encodes as a `BTreeMap`.
+pub type Storage = imbl::OrdMap<Vec<u8>, Vec<u8>>;
 
 /// Smallest fee that buys `gas`.
 pub fn gas_fee(gas: u64) -> u64 {

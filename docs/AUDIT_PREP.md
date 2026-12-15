@@ -1,4 +1,4 @@
-# Pre-audit review (v0.15.0 – v0.18.1)
+# Pre-audit review (v0.15.0 – v0.18.2)
 
 An internal review done before engaging an external auditor. It is **not an audit**: it was done by the
 same team that wrote the code, in one pass, and it will have missed things. Its purpose is to remove the
@@ -171,9 +171,9 @@ multi-round consensus; consensus is covered by the unit tests and the live Byzan
 | O9 | Low | Privacy | The responder's long-term identity key is sent before the initiator authenticates. |
 | O10 | — | Long-range | A new node without a checkpoint file can still be fed a long-range fork (weak subjectivity). Bitcoin anchoring narrows this only for nodes that load checkpoints. SPV proofs show work, not that headers are Bitcoin's best chain. |
 | O11 | Low | Contracts | (Mostly addressed in v0.18.1.) `gas_benchmark` measures the slowest instruction loops, host calls, instantiation and uncached compilation; the worst case is about 2 ns per gas on a 2-core cloud machine (indirect calls), so a full 100 M-gas block costs a validator about 0.2 s. Not covered: other machines (ARM, slow laptops), adversarial modules searched for slow paths in the interpreter, and an outside review of the table. |
-| O12 | Low | Scale | (Root fixed in v0.18.1: protocol 3 state roots are incremental Merkle roots.) The state is still copied once per block (`validate_proposal`, the mempool re-check) and for every read-only contract call, which is O(accounts); a persistent (structure-sharing) map would make copies O(1). |
+| O12 | — | Scale | Addressed: protocol 3 state roots are incremental Merkle roots (v0.18.1), and the state's maps and contract storage are persistent maps whose copies are O(1) (v0.18.2; 1,000,000 accounts: copy under 1 µs instead of 38 ms). Protocol 1 and 2 chains still hash the whole state for every root. New dependency: `imbl` 7.1 (holds consensus state, so a bug in it would be a consensus bug; its encoding is pinned by the codec golden tests). |
 | O13 | Low | Contracts | `OutOfSystemMemory` is the one engine trap that depends on the machine, not the code. With memory capped at 1 MiB per call it should not occur, but a node that ran out of host memory mid-call would compute a different result. |
-| O14 | Low | Contracts / HTTP API | Read-only calls (`POST /api/view`, P2P `View`) run on the node's main thread with up to 5 M gas and copy the account map, limited only by the per-IP and per-peer rate limits. Run public APIs on non-validator nodes. |
+| O14 | Low | Contracts / HTTP API | Read-only calls (`POST /api/view`, P2P `View`) run on the node's main thread with up to 5 M gas, limited only by the per-IP and per-peer rate limits. Run public APIs on non-validator nodes. |
 | O15 | — | Contracts | By design for now: no contract upgrades or self-destruct, no storage rent, unused gas is not refunded, a callee's error text is not passed to its caller (only a status). |
 
 ## What was checked and found sound (to the reviewer's reading)

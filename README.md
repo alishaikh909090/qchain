@@ -1,4 +1,4 @@
-# qchain: post-quantum proof-of-stake L1 prototype (v0.18.1)
+# qchain: post-quantum proof-of-stake L1 prototype (v0.18.2)
 
 > Research prototype. **Not audited, not production-ready.** Read `docs/SECURITY.md` for assumptions and known limitations before relying on anything here.
 
@@ -106,7 +106,7 @@ Full internal pre-audit review, fixed and open findings: docs/AUDIT_PREP.md
 - `init --validators N` generates every genesis key on one machine (testnet only); use `init --pubkeys` so each operator keeps their own key
 - Validator set capped at 100; protocol-1 chains still pay delegators one by one each block (protocol 2 and later use a reward index)
 - Anchors are published manually; one is on Bitcoin testnet4, none on mainnet. Confirmation is checked by SPV proof (see above), not by a full Bitcoin node
-- Contracts (protocol 3): gas table benchmarked on one machine only; the state is still copied in full once per block (a persistent map would remove that)
+- Contracts (protocol 3): gas table benchmarked on one machine only; no contract upgrades
 - Consensus: lock violations (amnesia) are not slashable; large validator sets need vote aggregation (full list in docs/SECURITY.md)
 - Blocks are capped at 1,000 txs by consensus (honest leaders propose at most 300). Load tests so far are one 2-core machine; see docs/WHITEPAPER.md section 9
 - Signatures are still 3.3 KB each; see COMPRESSION.md (votes now stored once; next ML-DSA-44, Falcon, then STARK aggregation)

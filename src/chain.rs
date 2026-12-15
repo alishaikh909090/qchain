@@ -1337,7 +1337,7 @@ fn apply_contract_tx(
 
 /// Run a contract method read-only against `s` (nothing is changed; it may call other contracts,
 /// read-only too). For APIs and tools; the result is not part of consensus. `height` is what the
-/// contracts see as the block height. Copies the account map (O(accounts)).
+/// contracts see as the block height. Copying the maps is O(1) (they share structure).
 pub fn view_call(
     s: &State,
     contract: &Address,
@@ -1386,11 +1386,12 @@ fn downtime_slash(s: &mut State, a: &Address, height: u64) -> u64 {
     let v = s.validators.get_mut(a).unwrap();
     let mut cut = ((v.stake - v.delegated) as u128 * DOWNTIME_SLASH_BPS as u128 / 10_000) as u64;
     let mut dcut = 0;
-    for (_, d) in s.delegations.range_mut((*a, [0u8; 32])..=(*a, [255u8; 32])) {
-        let c = (*d as u128 * DOWNTIME_SLASH_BPS as u128 / 10_000) as u64;
-        *d -= c;
-        dcut += c;
-    }
+    s.delegations
+        .update_range((*a, [0u8; 32])..=(*a, [255u8; 32]), |_, d| {
+            let c = (*d as u128 * DOWNTIME_SLASH_BPS as u128 / 10_000) as u64;
+            *d -= c;
+            dcut += c;
+        });
     v.delegated -= dcut;
     cut += dcut;
     v.stake -= cut;
@@ -1474,11 +1475,12 @@ pub fn begin_block(
                     let mut cut = ((v.stake - v.delegated) as u128 * DOWNTIME_SLASH_BPS as u128
                         / 10_000) as u64;
                     let mut dcut = 0;
-                    for (_, d) in s.delegations.range_mut((*a, [0u8; 32])..=(*a, [255u8; 32])) {
-                        let c = (*d as u128 * DOWNTIME_SLASH_BPS as u128 / 10_000) as u64;
-                        *d -= c;
-                        dcut += c;
-                    }
+                    s.delegations
+                        .update_range((*a, [0u8; 32])..=(*a, [255u8; 32]), |_, d| {
+                            let c = (*d as u128 * DOWNTIME_SLASH_BPS as u128 / 10_000) as u64;
+                            *d -= c;
+                            dcut += c;
+                        });
                     v.delegated -= dcut;
                     cut += dcut;
                     v.stake -= cut;

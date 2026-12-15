@@ -1,4 +1,4 @@
-# Security assumptions and known limitations (v0.18.1)
+# Security assumptions and known limitations (v0.18.2)
 
 qchain is a research prototype. It has **not** been independently audited. Nothing here is a claim of
 production readiness. This file lists what the design assumes and what is known to be missing.
@@ -77,8 +77,8 @@ Smart contracts (protocol 3, v0.18)
   protocol, so changing them needs every validator to upgrade together.
 - The gas table is benchmarked on one 2-core machine (worst case about 2 ns per gas); not on other
   hardware, and not reviewed from outside.
-- The state root is incremental (Merkle trees, v0.18.1), but the state is still copied in full once per
-  block, so very large states make blocks slower.
+- The state root is incremental (Merkle trees, v0.18.1) and copies of the state share structure (v0.18.2),
+  so block cost follows what changed. The persistent-map library (`imbl`) is part of the consensus code.
 - Contracts can call contracts (no re-entrancy, depth 8). No contract upgrades, no storage rent. Unused gas
   is not refunded.
 - The SDK and example contracts are unaudited; a bug in a contract is the contract author's, and the chain

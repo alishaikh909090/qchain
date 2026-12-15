@@ -7,8 +7,10 @@
 //! copying a tree is O(1) and an update copies only the path it changes: O(depth) hashes, about
 //! log2(n) for keys that are hashes.
 //!
-//! `TMap` is a `BTreeMap` that remembers which keys changed since its root was last computed and
-//! applies only those to its tree. Every way to change the map goes through a method that records
+//! `TMap` is an ordered map that remembers which keys changed since its root was last computed and
+//! applies only those to its tree. The map itself is persistent (`imbl::OrdMap`): copies share
+//! structure, so copying the state (done for every block and every pending-transaction check) is
+//! O(1) and a change copies O(log n) nodes. Every way to change the map goes through a method that records
 //! the key, so the tree cannot fall out of step with the map.
 //!
 //! Hashes (SHA3-256), with `‖` concatenation:
@@ -18,6 +20,7 @@
 //! Bit i of a key is bit (7 − i mod 8) of byte i / 8 (most significant first).
 
 use crate::crypto::{Hash, sha3};
+use imbl::OrdMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -227,14 +230,15 @@ struct Cache<K> {
     stale: bool,
 }
 
-/// A `BTreeMap` with an incrementally maintained Merkle root (see the module documentation).
-/// `TAG` keeps the trees of different maps apart. Compares, prints and encodes as the map alone.
+/// An ordered map with an incrementally maintained Merkle root (see the module documentation).
+/// `TAG` keeps the trees of different maps apart. Compares, prints and encodes as the map alone
+/// (encoding: as a `BTreeMap`, entries in key order).
 pub struct TMap<K, V, const TAG: u8> {
-    map: BTreeMap<K, V>,
+    map: OrdMap<K, V>,
     cache: Mutex<Cache<K>>,
 }
 
-impl<K: Ord + Clone + Serialize, V: Leaf, const TAG: u8> TMap<K, V, TAG> {
+impl<K: Ord + Clone + Serialize, V: Leaf + Clone, const TAG: u8> TMap<K, V, TAG> {
     fn mark(&mut self, k: &K) {
         self.cache.get_mut().unwrap().dirty.insert(k.clone());
     }
@@ -250,23 +254,29 @@ impl<K: Ord + Clone + Serialize, V: Leaf, const TAG: u8> TMap<K, V, TAG> {
     pub fn is_empty(&self) -> bool {
         self.map.is_empty()
     }
-    pub fn iter(&self) -> std::collections::btree_map::Iter<'_, K, V> {
+    pub fn iter(&self) -> imbl::ordmap::Iter<'_, K, V, imbl::shared_ptr::DefaultSharedPtr> {
         self.map.iter()
     }
-    pub fn keys(&self) -> std::collections::btree_map::Keys<'_, K, V> {
+    pub fn keys(&self) -> imbl::ordmap::Keys<'_, K, V, imbl::shared_ptr::DefaultSharedPtr> {
         self.map.keys()
     }
-    pub fn values(&self) -> std::collections::btree_map::Values<'_, K, V> {
+    pub fn values(&self) -> imbl::ordmap::Values<'_, K, V, imbl::shared_ptr::DefaultSharedPtr> {
         self.map.values()
     }
-    pub fn range<R: RangeBounds<K>>(&self, r: R) -> std::collections::btree_map::Range<'_, K, V> {
+    pub fn range<R: RangeBounds<K>>(
+        &self,
+        r: R,
+    ) -> imbl::ordmap::RangedIter<'_, K, V, imbl::shared_ptr::DefaultSharedPtr> {
         self.map.range(r)
     }
     pub fn get_mut(&mut self, k: &K) -> Option<&mut V> {
         self.mark(k);
         self.map.get_mut(k)
     }
-    pub fn entry(&mut self, k: K) -> std::collections::btree_map::Entry<'_, K, V> {
+    pub fn entry(
+        &mut self,
+        k: K,
+    ) -> imbl::ordmap::Entry<'_, K, V, imbl::shared_ptr::DefaultSharedPtr> {
         self.mark(&k);
         self.map.entry(k)
     }
@@ -278,33 +288,33 @@ impl<K: Ord + Clone + Serialize, V: Leaf, const TAG: u8> TMap<K, V, TAG> {
         self.mark(k);
         self.map.remove(k)
     }
-    /// Mutable access to a range: every key in it counts as changed.
-    pub fn range_mut<R: RangeBounds<K> + Clone>(
-        &mut self,
-        r: R,
-    ) -> std::collections::btree_map::RangeMut<'_, K, V> {
-        let keys: Vec<K> = self.map.range(r.clone()).map(|(k, _)| k.clone()).collect();
-        for k in &keys {
-            self.mark(k);
+    /// Change every value in a range with `f`: each key in it counts as changed.
+    pub fn update_range<R: RangeBounds<K>>(&mut self, r: R, mut f: impl FnMut(&K, &mut V)) {
+        let keys: Vec<K> = self.map.range(r).map(|(k, _)| k.clone()).collect();
+        for k in keys {
+            self.mark(&k);
+            if let Some(v) = self.map.get_mut(&k) {
+                f(&k, v);
+            }
         }
-        self.map.range_mut(r)
     }
     /// Keep the entries for which `keep` is true (it sees values read-only).
     pub fn retain(&mut self, mut keep: impl FnMut(&K, &V) -> bool) {
-        let mut gone = vec![];
-        self.map.retain(|k, v| {
-            let k2 = keep(k, v);
-            if !k2 {
-                gone.push(k.clone());
-            }
-            k2
-        });
+        let gone: Vec<K> = self
+            .map
+            .iter()
+            .filter(|(k, v)| !keep(k, v))
+            .map(|(k, _)| k.clone())
+            .collect();
         for k in &gone {
             self.mark(k);
+            self.map.remove(k);
         }
     }
     /// Mutable access to every value: every key counts as changed (O(n); avoid on hot paths).
-    pub fn iter_mut(&mut self) -> std::collections::btree_map::IterMut<'_, K, V> {
+    pub fn iter_mut(
+        &mut self,
+    ) -> imbl::ordmap::IterMut<'_, K, V, imbl::shared_ptr::DefaultSharedPtr> {
         let keys: Vec<K> = self.map.keys().cloned().collect();
         for k in &keys {
             self.mark(k);
@@ -341,8 +351,8 @@ impl<K: Ord + Clone + Serialize, V: Leaf, const TAG: u8> TMap<K, V, TAG> {
     }
 }
 
-impl<K: Ord + Clone, V, const TAG: u8> TMap<K, V, TAG> {
-    fn from_map(map: BTreeMap<K, V>) -> Self {
+impl<K: Ord + Clone, V: Clone, const TAG: u8> TMap<K, V, TAG> {
+    fn from_map(map: OrdMap<K, V>) -> Self {
         let dirty = map.keys().cloned().collect();
         TMap {
             map,
@@ -369,56 +379,72 @@ impl<K: Ord + Clone, V: Clone, const TAG: u8> Clone for TMap<K, V, TAG> {
     }
 }
 
-impl<K: Ord + Clone, V, const TAG: u8> Default for TMap<K, V, TAG> {
+impl<K: Ord + Clone, V: Clone, const TAG: u8> Default for TMap<K, V, TAG> {
     fn default() -> Self {
-        Self::from_map(BTreeMap::new())
+        Self::from_map(OrdMap::new())
     }
 }
 
-impl<K: Ord + Clone, V, const TAG: u8> FromIterator<(K, V)> for TMap<K, V, TAG> {
+impl<K: Ord + Clone, V: Clone, const TAG: u8> FromIterator<(K, V)> for TMap<K, V, TAG> {
     fn from_iter<I: IntoIterator<Item = (K, V)>>(it: I) -> Self {
         Self::from_map(it.into_iter().collect())
     }
 }
 
-impl<K: PartialEq, V: PartialEq, const TAG: u8> PartialEq for TMap<K, V, TAG> {
+impl<K: Ord + PartialEq, V: PartialEq, const TAG: u8> PartialEq for TMap<K, V, TAG> {
     fn eq(&self, o: &Self) -> bool {
         self.map == o.map
     }
 }
 
-impl<K: fmt::Debug, V: fmt::Debug, const TAG: u8> fmt::Debug for TMap<K, V, TAG> {
+impl<K: Ord + fmt::Debug, V: fmt::Debug, const TAG: u8> fmt::Debug for TMap<K, V, TAG> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.map.fmt(f)
     }
 }
 
-impl<K: Ord, V, const TAG: u8> std::ops::Index<&K> for TMap<K, V, TAG> {
+impl<K: Ord + Clone, V: Clone, const TAG: u8> std::ops::Index<&K> for TMap<K, V, TAG> {
     type Output = V;
     fn index(&self, k: &K) -> &V {
-        &self.map[k]
+        self.map.get(k).expect("key present")
     }
 }
 
-impl<'a, K, V, const TAG: u8> IntoIterator for &'a TMap<K, V, TAG> {
+impl<'a, K: Ord + Clone, V: Clone, const TAG: u8> IntoIterator for &'a TMap<K, V, TAG> {
     type Item = (&'a K, &'a V);
-    type IntoIter = std::collections::btree_map::Iter<'a, K, V>;
+    type IntoIter = imbl::ordmap::Iter<'a, K, V, imbl::shared_ptr::DefaultSharedPtr>;
     fn into_iter(self) -> Self::IntoIter {
         self.map.iter()
     }
 }
 
-impl<K: Serialize, V: Serialize, const TAG: u8> Serialize for TMap<K, V, TAG> {
+/// Encode an ordered map exactly as a `BTreeMap` (length, then entries in key order).
+fn ser_map<'a, K: Serialize + 'a, V: Serialize + 'a, S: Serializer>(
+    len: usize,
+    it: impl Iterator<Item = (&'a K, &'a V)>,
+    s: S,
+) -> Result<S::Ok, S::Error> {
+    use serde::ser::SerializeMap;
+    let mut m = s.serialize_map(Some(len))?;
+    for (k, v) in it {
+        m.serialize_entry(k, v)?;
+    }
+    m.end()
+}
+
+impl<K: Serialize + Ord + Clone, V: Serialize + Clone, const TAG: u8> Serialize
+    for TMap<K, V, TAG>
+{
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        self.map.serialize(s)
+        ser_map(self.map.len(), self.map.iter(), s)
     }
 }
 
-impl<'de, K: Deserialize<'de> + Ord + Clone, V: Deserialize<'de>, const TAG: u8> Deserialize<'de>
-    for TMap<K, V, TAG>
+impl<'de, K: Deserialize<'de> + Ord + Clone, V: Deserialize<'de> + Clone, const TAG: u8>
+    Deserialize<'de> for TMap<K, V, TAG>
 {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        BTreeMap::deserialize(d).map(Self::from_map)
+        BTreeMap::<K, V>::deserialize(d).map(|m| Self::from_map(m.into_iter().collect()))
     }
 }
 
@@ -426,7 +452,7 @@ impl<'de, K: Deserialize<'de> + Ord + Clone, V: Deserialize<'de>, const TAG: u8>
 /// `tree_key(9, (contract, key))`, leaf value the stored bytes. Storage is changed inside the VM, so
 /// the changed keys are reported by the caller (`put_back`) instead of being tracked here.
 pub struct StorageMap {
-    map: BTreeMap<crate::crypto::Address, Arc<crate::vm::Storage>>,
+    map: OrdMap<crate::crypto::Address, Arc<crate::vm::Storage>>,
     cache: Mutex<Cache<(crate::crypto::Address, Vec<u8>)>>,
 }
 
@@ -445,8 +471,12 @@ impl StorageMap {
     }
     pub fn iter(
         &self,
-    ) -> std::collections::btree_map::Iter<'_, crate::crypto::Address, Arc<crate::vm::Storage>>
-    {
+    ) -> imbl::ordmap::Iter<
+        '_,
+        crate::crypto::Address,
+        Arc<crate::vm::Storage>,
+        imbl::shared_ptr::DefaultSharedPtr,
+    > {
         self.map.iter()
     }
     /// Take a contract's storage out to run it (no change recorded).
@@ -495,7 +525,7 @@ impl StorageMap {
         c.dirty.clear();
         c.stale = true;
     }
-    fn from_map(map: BTreeMap<crate::crypto::Address, Arc<crate::vm::Storage>>) -> Self {
+    fn from_map(map: OrdMap<crate::crypto::Address, Arc<crate::vm::Storage>>) -> Self {
         let dirty = map
             .iter()
             .flat_map(|(a, s)| s.keys().map(move |k| (*a, k.clone())))
@@ -533,7 +563,7 @@ impl Clone for StorageMap {
 }
 impl Default for StorageMap {
     fn default() -> Self {
-        Self::from_map(BTreeMap::new())
+        Self::from_map(OrdMap::new())
     }
 }
 impl PartialEq for StorageMap {
@@ -548,12 +578,13 @@ impl fmt::Debug for StorageMap {
 }
 impl Serialize for StorageMap {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        self.map.serialize(s)
+        ser_map(self.map.len(), self.map.iter(), s)
     }
 }
 impl<'de> Deserialize<'de> for StorageMap {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        BTreeMap::deserialize(d).map(Self::from_map)
+        BTreeMap::<crate::crypto::Address, Arc<crate::vm::Storage>>::deserialize(d)
+            .map(|m| Self::from_map(m.into_iter().collect()))
     }
 }
 
@@ -665,9 +696,7 @@ mod tests {
         *m.get_mut(&3).unwrap() += 1;
         *m.entry(500).or_default() += 9;
         m.remove(&4);
-        for (_, v) in m.range_mut(10..20) {
-            *v *= 2;
-        }
+        m.update_range(10..20, |_, v| *v *= 2);
         m.retain(|k, _| k % 7 != 0);
         assert_eq!(m.root(), fresh(&m));
         for (_, v) in m.iter_mut() {

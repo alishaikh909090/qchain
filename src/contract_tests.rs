@@ -1020,3 +1020,70 @@ fn coins_and_gas_through_calls() {
         r.gas_used
     );
 }
+
+/// Copying the state (every block and every pending-transaction check does) and updating it:
+/// persistent maps against a plain BTreeMap. Run:
+/// cargo test --release --lib state_copy_cost -- --ignored --nocapture
+#[test]
+#[ignore]
+fn state_copy_cost() {
+    use std::collections::BTreeMap;
+    use std::time::Instant;
+    for n in [100_000u64, 1_000_000] {
+        let acct = |i: u64| Account {
+            balance: i,
+            nonce: 1,
+            pk: None,
+        };
+        let plain: BTreeMap<Address, Account> =
+            (0..n).map(|i| (sha3(&i.to_le_bytes()), acct(i))).collect();
+        let mut s = State {
+            protocol: 3,
+            ..State::default()
+        };
+        for (k, v) in &plain {
+            s.accounts.insert(*k, v.clone());
+        }
+        state_root(&s);
+        let reps = 20;
+        let t = Instant::now();
+        for _ in 0..reps {
+            std::hint::black_box(plain.clone());
+        }
+        let plain_copy = t.elapsed() / reps;
+        let t = Instant::now();
+        for _ in 0..reps {
+            std::hint::black_box(s.clone());
+        }
+        let copy = t.elapsed() / reps;
+        // a block: copy, change 300 accounts, root
+        let t = Instant::now();
+        for b in 0..reps as u64 {
+            let mut c = s.clone();
+            for j in 0..300u64 {
+                let a = sha3(&((b * 977 + j * 7919) % n).to_le_bytes());
+                c.accounts.get_mut(&a).unwrap().balance += 1;
+            }
+            std::hint::black_box(state_root(&c));
+        }
+        let block = t.elapsed() / reps;
+        let mut p2 = plain.clone();
+        let t = Instant::now();
+        for j in 0..100_000u64 {
+            p2.get_mut(&sha3(&(j % n).to_le_bytes())).unwrap().balance += 1;
+        }
+        let plain_upd = t.elapsed() / 100_000;
+        let mut s2 = s.clone();
+        let t = Instant::now();
+        for j in 0..100_000u64 {
+            s2.accounts
+                .get_mut(&sha3(&(j % n).to_le_bytes()))
+                .unwrap()
+                .balance += 1;
+        }
+        let upd = t.elapsed() / 100_000;
+        println!(
+            "{n:>8} accounts: copy {copy:?} (BTreeMap {plain_copy:?}); block of 300 changes incl. copy and root {block:?}; one update {upd:?} (BTreeMap {plain_upd:?}, both incl. a SHA3)"
+        );
+    }
+}

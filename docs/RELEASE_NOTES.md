@@ -1,5 +1,17 @@
 # Release notes
 
+## v0.18.2 — copying the state is O(1)
+
+Not audited. No consensus change: encodings, state roots and test vectors are identical to v0.18.1.
+
+- The state's maps (accounts, validators, delegations, reward records, contracts, code) and every
+  contract's storage are now persistent maps (`imbl` 7.1) that share structure between copies. The
+  node copies the state for every block and every pending-transaction check; at 1,000,000 accounts a
+  copy now takes under 1 µs instead of 38 ms, and a block of 300 changed accounts (copy, changes, state
+  root) about 6 ms. A contract's first write in a block no longer copies all of its storage.
+- Cost: a single map update is 2–3x slower (about 1–3 µs, still small next to a 150 µs signature
+  check); a 10,000-transfer load test ran at the same speed (216.5 vs 217.2 tx/s on 2 cores).
+
 ## v0.18.1 — calls between contracts, Merkle state root, benchmarked gas
 
 Not audited. **Changes protocol 3** (contracts) before any public network ran it: a protocol-3 chain
