@@ -1,5 +1,7 @@
 #!/bin/bash
 # Genesis without a trusted key-holder: each of 3 operators makes their own key and shares ONLY the public key.
+# blocks every second even when idle, as these checks were written for (v0.20 default: 30 s idle)
+export QCHAIN_IDLE_BLOCK_MS=${QCHAIN_IDLE_BLOCK_MS:-1000}
 set -e
 B=./target/release/qchain; R=${R:-gen}; rm -rf $R; mkdir -p $R
 echo "=== 1. three operators each create a key on their own 'machine' ==="

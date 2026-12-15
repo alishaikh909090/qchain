@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Live delegation: alice and bob back validators without running servers; rewards flow;
 # a validator double-signs and its delegator loses her coins too.
+# blocks every second even when idle, as these checks were written for (v0.20 default: 30 s idle)
+export QCHAIN_IDLE_BLOCK_MS=${QCHAIN_IDLE_BLOCK_MS:-1000}
 set -u
 FAILED=0
 ok() { echo "  PASS: $*"; }

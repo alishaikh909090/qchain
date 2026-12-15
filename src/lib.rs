@@ -3,6 +3,7 @@
 
 pub mod anchor;
 pub mod api;
+pub mod blocklog;
 pub mod chain;
 pub mod client;
 pub mod codec;

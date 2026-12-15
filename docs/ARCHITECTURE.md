@@ -1,4 +1,4 @@
-# qchain architecture (v0.19.2)
+# qchain architecture (v0.20.0)
 
 ## 1. Source map
 
@@ -62,11 +62,18 @@ block's `last_commit` so downtime tracking sees them.
 | `blocks.bin` | finalized blocks 1..h-1 **without** votes (length-prefixed, `src/codec.rs` encoding) |
 | `tip.bin` | newest block **with** its certificate; atomically replaced |
 | `consensus.bin` | engine snapshot + locked/valid block bodies for the height in progress; atomically replaced, `fsync`ed |
+| `snapshot.bin` | (v0.20) state after height H and after H−1, every 1,000 blocks; used at start only if both roots match the stored headers |
+| `receipts.bin` | (v0.20) contract receipts per block, for the API |
+| `quarantine/` | (v0.20) whatever a start cut off or would not use; never deleted by the node |
 | `peers.txt` | known peer addresses |
 
-The certificate of block N is stored once, as block N+1's `last_commit`. On startup every block is replayed
-and re-verified from genesis; disk content is trusted for nothing. Torn tails are truncated to the verified
-chain (`testnet-recovery.sh`). `consensus.bin` for a height that is no longer the next height is ignored.
+The certificate of block N is stored once, as block N+1's `last_commit`. On startup the node resumes from
+a verified snapshot (or genesis) and re-executes and re-verifies every stored block after it; a snapshot
+is trusted only through the state roots in stored headers. Torn tails are cut back to the verified chain
+and copied to `quarantine/` first; damage inside `blocks.bin`, or a stored block other than the tip that
+fails, makes the node refuse to start unless `--repair-store` (`testnet-recovery.sh`). Only the newest
+blocks within `--block-cache-mb` stay in memory (`src/blocklog.rs`). `consensus.bin` for a height that is
+no longer the next height is ignored. Details and what is still planned: `docs/STORAGE.md`.
 
 ## 5. Deterministic validation
 

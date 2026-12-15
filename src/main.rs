@@ -62,6 +62,27 @@ enum Cmd {
         /// key name whose coins this node hands out through the faucet
         #[arg(long)]
         faucet: Option<String>,
+        /// re-execute and re-verify every stored block from genesis at start, ignoring the node's
+        /// own state snapshot (slower; the snapshot is checked against the stored block anyway)
+        #[arg(long)]
+        verify_all: bool,
+        /// save a state snapshot every this many blocks, for a fast restart (0 = never)
+        #[arg(long, default_value_t = qchain::node::SNAPSHOT_EVERY)]
+        snapshot_every: u64,
+        /// most MiB of blocks kept in memory; older blocks are read back from disk
+        #[arg(long, default_value_t = qchain::node::BLOCK_CACHE_MB as u64, value_parser = clap::value_parser!(u64).range(4..=65536))]
+        block_cache_mb: u64,
+        /// if stored blocks fail verification at start, set them aside in quarantine/ and re-sync
+        /// them from peers (without it the node refuses to start and says why)
+        #[arg(long)]
+        repair_store: bool,
+        /// least time between blocks, in milliseconds (node policy)
+        #[arg(long, env = "QCHAIN_BLOCK_TIME_MS", default_value_t = qchain::node::BLOCK_TIME_MS, value_parser = clap::value_parser!(u64).range(100..=60_000))]
+        block_time_ms: u64,
+        /// with no pending transactions, wait this long before an empty block, in milliseconds
+        /// (node policy; a transaction arriving ends the wait at once)
+        #[arg(long, env = "QCHAIN_IDLE_BLOCK_MS", default_value_t = qchain::node::IDLE_BLOCK_MS, value_parser = clap::value_parser!(u64).range(100..=600_000))]
+        idle_block_ms: u64,
     },
     /// Create your own key on this machine (never leaves it) and print your address
     Keygen {
@@ -428,6 +449,12 @@ fn main() {
             seeds,
             http,
             faucet,
+            verify_all,
+            snapshot_every,
+            block_cache_mb,
+            repair_store,
+            block_time_ms,
+            idle_block_ms,
         } => node::run(
             &dir,
             node::NodeOpts {
@@ -437,6 +464,12 @@ fn main() {
                 seeds: seeds.into_iter().filter(|p| !p.is_empty()).collect(),
                 http,
                 faucet,
+                verify_all,
+                snapshot_every,
+                block_cache_mb: block_cache_mb as usize,
+                repair_store,
+                block_time_ms,
+                idle_block_ms: idle_block_ms.max(block_time_ms),
             },
         ),
         Cmd::Keygen {

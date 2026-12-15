@@ -7,7 +7,7 @@ You need: 1-3 small Linux VPS (1 vCPU / 1 GB is plenty, about $5/month each), a 
     # on the server
     curl https://sh.rustup.rs -sSf | sh && source ~/.cargo/env
     git clone https://github.com/alishaikh909090/qchain && cd qchain && cargo build --release
-    ./target/release/qchain --version      # every node of a network must print the same version (now 0.19.2)
+    ./target/release/qchain --version      # every node of a network must print the same version (now 0.20.0)
     sudo cp target/release/qchain /usr/local/bin/
 
     # create the network ONCE (on your own machine is safer; keep keys/ private)
@@ -91,6 +91,26 @@ Your node finds the rest of the network from the seed by itself.
 - v0.13 changed the wire format and handshake: all nodes of a network must run the same version.
 - Check health with `qchain status`; with >1/3 of stake offline the chain halts by design and resumes when the
   validators return.
+
+## Storage (v0.20)
+
+- Upgrading from v0.19.2 needs no migration: the block files are unchanged, and a v0.19.2 binary still
+  starts on the directory afterwards (rollback). Upgrade one node at a time. A mixed network stays in
+  consensus; idle blocks then come at the pace of the v0.19.2 nodes.
+- With no pending transactions a chain now makes one empty block per 30 s (`--idle-block-ms`), and a
+  transaction is still final within about a second. `--block-time-ms` (1 s) is the least time between
+  blocks.
+- A restart resumes from `snapshot.bin` (every `--snapshot-every` 1,000 blocks) after checking it against
+  the stored block headers. `--verify-all` re-executes every block from genesis instead.
+- `--block-cache-mb` (64) bounds the memory used for blocks. The state and the explorer indexes still
+  grow with the chain (docs/STORAGE.md).
+- **If the node refuses to start** with "refusing to start: … stored block … failed verification" or
+  "unreadable bytes", the files are damaged or a bug was hit; it is not an ordinary crash. Copy the whole
+  `node-<key>/` directory first, then start once with `--repair-store`. The node copies what it cuts into
+  `node-<key>/quarantine/` and syncs those blocks again from peers. Nothing in `quarantine/` is deleted
+  by the node; remove it yourself once you no longer need it.
+- `FATAL: storage write failed` (exit code 74) means a write failed (often a full disk). Free space and
+  start again; nothing that was finalized is lost.
 
 ## Bitcoin anchoring (operator procedure)
 

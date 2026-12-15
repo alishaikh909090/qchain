@@ -87,7 +87,9 @@ def node_dir(i):
 
 def start(i):
     args = [f"{W}/qchain", "node", "--dir", node_dir(i), "--key", f"val{i}",
-            "--listen", f"{IP[i]}:{PORT}", "--seeds", ",".join(f"{IP[j]}:{PORT}" for j in range(N) if j != i)]
+            "--listen", f"{IP[i]}:{PORT}", "--seeds", ",".join(f"{IP[j]}:{PORT}" for j in range(N) if j != i),
+            # one block a second even when idle, as these scenarios were measured with (v0.20: 30 s idle)
+            "--idle-block-ms", os.environ.get("QCHAIN_IDLE_BLOCK_MS", "1000")]
     log = open(f"{node_dir(i)}/log.txt", "a")
     procs[i] = subprocess.Popen(["setpriv", f"--reuid={USERS[i]}", f"--regid={USERS[i]}", "--clear-groups"] + args,
                                 stdout=log, stderr=subprocess.STDOUT)

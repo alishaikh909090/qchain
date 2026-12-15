@@ -12,6 +12,8 @@ import json, os, subprocess, sys, time, urllib.request, shutil, signal
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 B = os.path.join(ROOT, "target/release/qchain")
+# one block a second even when idle, as this test was written for (v0.20 default: 30 s idle)
+os.environ.setdefault("QCHAIN_IDLE_BLOCK_MS", "1000")
 D = os.path.join(ROOT, "net-wallet-e2e")
 W = os.path.join(ROOT, "contracts/build")
 API = "http://127.0.0.1:8090"

@@ -3,6 +3,8 @@
 # them for free, see a failing call keep only its fee, park real coins in a contract and take them
 # back, let one contract call another, upgrade a contract as its admin, and check every node
 # computed the same state (they would stop finalizing otherwise).
+# blocks every second even when idle, as these checks were written for (v0.20 default: 30 s idle)
+export QCHAIN_IDLE_BLOCK_MS=${QCHAIN_IDLE_BLOCK_MS:-1000}
 set -u
 FAILED=0
 ok() { echo "  PASS: $*"; }

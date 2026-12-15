@@ -1694,7 +1694,8 @@ pub struct Chain {
     pub chain_id: u32,
     /// Trusted height -> block hash (anchored on Bitcoin). History conflicting with these is refused.
     pub checkpoints: std::collections::BTreeMap<u64, Hash>,
-    pub blocks: Vec<Block>,
+    /// Genesis and the newest blocks in memory; older ones read back from disk (`blocklog.rs`).
+    pub blocks: crate::blocklog::BlockLog,
     pub state: State,
     /// Active set BEFORE the tip block was applied: the voters that certified the tip.
     /// The tip's certificate is carried by the next block's `last_commit`, so older blocks drop their own copy.
@@ -1765,19 +1766,19 @@ impl Chain {
         Chain {
             chain_id: g.chain_id,
             checkpoints: Default::default(),
-            blocks: vec![Block {
+            blocks: crate::blocklog::BlockLog::new(Block {
                 header,
                 txs: vec![],
                 last_commit: vec![],
                 votes: vec![],
-            }],
+            }),
             state,
             prev_active,
         }
     }
 
     pub fn tip(&self) -> &Block {
-        self.blocks.last().unwrap()
+        self.blocks.last()
     }
     pub fn height(&self) -> u64 {
         self.tip().header.height
@@ -2073,14 +2074,14 @@ impl Chain {
         // the previous tip's certificate now lives in this block's last_commit: drop the duplicate
         let n = self.blocks.len();
         if n >= 3 {
-            self.blocks[n - 2].votes = vec![];
+            self.blocks.drop_votes(n - 2);
         }
         Ok(())
     }
 
     /// One block with its certificate restored.
     pub fn block_full(&self, h: usize) -> Option<Block> {
-        let mut b = self.blocks.get(h)?.clone();
+        let mut b = self.blocks.get(h)?;
         if h >= 1
             && let Some(next) = self.blocks.get(h + 1)
         {
@@ -2091,9 +2092,9 @@ impl Chain {
 
     /// Blocks with certificates restored (block i's votes = block i+1's last_commit).
     pub fn full_blocks(&self) -> Vec<Block> {
-        let mut v = self.blocks.clone();
+        let mut v = self.blocks.range(0, self.blocks.len());
         for i in 1..v.len().saturating_sub(1) {
-            v[i].votes = self.blocks[i + 1].last_commit.clone();
+            v[i].votes = v[i + 1].last_commit.clone();
         }
         v
     }

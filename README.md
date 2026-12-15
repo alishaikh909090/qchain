@@ -1,4 +1,4 @@
-# qchain: post-quantum proof-of-stake L1 prototype (v0.19.2)
+# qchain: post-quantum proof-of-stake L1 prototype (v0.20.0)
 
 > Research prototype. **Not audited, not production-ready.** Read `docs/SECURITY.md` for assumptions and known limitations before relying on anything here.
 
@@ -61,6 +61,9 @@ Closes the long-range attack: old validators who unstaked could secretly sign a 
     ./testnet.sh                      # full live scenario on localhost
     ./testnet-byzantine.sh            # 4 independent processes: kill, halt, restart, late joiner, double-sign
     ./testnet-contracts.sh            # smart contracts live: token, failing call, coins held by a contract
+    ./testnet-recovery.sh             # crashes, torn and damaged files, snapshots, --repair-store
+    OLD=<v0.19.2 binary> ./testnet-idle.sh   # 30 s idle blocks, instant wake on a tx, mixed v0.19.2 network
+    BLOCKS=10000 bash tests/memory_flat.sh   # node memory over a long chain, restart from a snapshot
     sudo python3 tests/net_faults.py  # real packet loss (iptables): 2|2 split, isolation, crash, rolling restart
     sudo python3 tests/net_bench.py   # throughput, finality latency, CPU, memory, bandwidth, disk per node
     python3 tests/wallet_contracts_e2e.py   # browser wallet's Contracts tab in headless Chrome
@@ -116,7 +119,7 @@ Full internal pre-audit review, fixed and open findings: docs/AUDIT_PREP.md
 - Contracts (protocol 3): gas table benchmarked on one machine only
 - Consensus: lock violations (amnesia) are not slashable; large validator sets need vote aggregation (full list in docs/SECURITY.md)
 - Blocks are capped at 1,000 txs by consensus (honest leaders propose at most 300). Load and fault tests so far ran all validators on one 2-core machine; see docs/BENCHMARKS.md
-- Every block stays in memory and a restart replays the chain (~1.1 GB per day at one block per second); vote bandwidth grows with validators² (AUDIT_PREP.md O16, O17)
+- State and explorer indexes are still in memory and grow with the chain (blocks are served from disk since v0.20; plan in docs/STORAGE.md); vote bandwidth grows with validators² (AUDIT_PREP.md O16, O17)
 - The running laptop testnet has one operator; the path to an independently operated testnet is docs/TESTNET_PLAN.md
 - Signatures are still 3.3 KB each; see COMPRESSION.md (votes now stored once; next ML-DSA-44, Falcon, then STARK aggregation)
 

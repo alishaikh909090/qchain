@@ -5,6 +5,8 @@
 #   - checks the Bitcoin testnet4 transaction fff94e32...348c against it, with its SPV proof
 #     (docs/anchor-testnet4: raw tx, merkle proof, 12 headers from blockstream.info/testnet4/api).
 # Nothing here is trusted: the proof and headers are verified by qchain itself.
+# blocks every second even when idle, as these checks were written for (v0.20 default: 30 s idle)
+export QCHAIN_IDLE_BLOCK_MS=${QCHAIN_IDLE_BLOCK_MS:-1000}
 set -euo pipefail
 cd "$(dirname "$0")"
 Q=./target/release/qchain

@@ -1,4 +1,4 @@
-# Security assumptions and known limitations (v0.19.2)
+# Security assumptions and known limitations (v0.20.0)
 
 qchain is a research prototype. It has **not** been independently audited. Nothing here is a claim of
 production readiness. This file lists what the design assumes and what is known to be missing.
@@ -130,10 +130,16 @@ Networking
   accounts can still fill it.
 
 Storage and long runs
-- Every block stays in memory and a restart re-executes the whole chain: memory and disk grow ~13–15 KB per
-  idle block (about 1.1 GB per day at one block per second), more under load. A validator cannot yet run for
-  weeks without a restart policy and enough memory; serving old blocks from disk and a verified state
-  snapshot are needed (AUDIT_PREP.md O16).
+- (v0.20) Old blocks are served from disk, with at most `--block-cache-mb` (64 MiB) of blocks in memory,
+  and a restart resumes from a state snapshot checked against two stored block headers. Still in memory
+  and growing with the chain: the state, the explorer indexes and the newest 200,000 receipts (O16, now
+  Medium; Phases 1–2 in docs/STORAGE.md). Records in `blocks.bin` have no checksum yet: a bit flip in a
+  block below the snapshot is found only by `--verify-all` or when a peer rejects it. A start that would
+  cut stored blocks other than the tip refuses and waits for the operator (`--repair-store`); whatever
+  is cut goes to `quarantine/`. A failed write stops the node (exit 74) instead of panicking; disk space
+  is not watched in advance.
+- Idle chains make one empty block per 30 s (node policy, `--idle-block-ms`): disk grows about 38 MB a day
+  with 4 validators instead of 1.15 GB.
 - The faucet limits claims per IP only.
 - Sync trusts nothing but verifies every block from genesis, so a very long chain takes proportional time.
   Replies are capped at 8 MiB (v0.19.2; before, a node could not sync past heavily loaded blocks).

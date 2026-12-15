@@ -319,6 +319,7 @@ pub fn selftest() {
     c.replay_verify(&g).expect("resync");
     let bytes: usize = c
         .blocks
+        .range(0, c.blocks.len())
         .iter()
         .map(|b| crate::codec::to_vec(b).unwrap().len())
         .sum();
@@ -957,7 +958,7 @@ pub fn sizes() {
     println!();
     let b = show(
         "block with returning senders ",
-        &c.blocks[c.blocks.len() - 2],
+        &c.blocks.get(c.blocks.len() - 2).unwrap(),
     );
     println!(
         "\nA plain transfer carries ~{} bytes of cryptography; Bitcoin's is ~100.",
@@ -1036,13 +1037,16 @@ fn dedupe_test(g: &Genesis, vals: &[Keypair]) {
         let (b, _) = next(&c, vals, &[], &[0, 1, 2, 3]);
         c.commit(b).unwrap();
     }
-    let stripped = c.blocks[1..c.blocks.len() - 1]
+    let stripped = c
+        .blocks
+        .range(1, c.blocks.len() - 1)
         .iter()
         .all(|b| b.votes.is_empty());
     assert!(stripped && !c.tip().votes.is_empty());
     println!("  old blocks keep no votes of their own; tip keeps its votes   -> ok");
     let stored: usize = c
         .blocks
+        .range(0, c.blocks.len())
         .iter()
         .map(|b| crate::codec::to_vec(b).unwrap().len())
         .sum();
@@ -1070,7 +1074,7 @@ fn dedupe_test(g: &Genesis, vals: &[Keypair]) {
 
     // sync: a stripped batch can be completed from the following block
     let mut fresh = Chain::from_genesis(g);
-    let mut batch: Vec<Block> = c.blocks[1..].to_vec();
+    let mut batch: Vec<Block> = c.blocks.range(1, c.blocks.len());
     for i in 0..batch.len() - 1 {
         if batch[i].votes.is_empty() {
             batch[i].votes = batch[i + 1].last_commit.clone();

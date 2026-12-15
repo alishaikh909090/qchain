@@ -2,6 +2,8 @@
 # Live test: a validator that signs two different block PROPOSALS for the same height and round
 # (leader equivocation) is detected by the honest nodes, reported on-chain and slashed 100%,
 # and the chain keeps finalizing without it. 4 independent validator processes on localhost.
+# blocks every second even when idle, as these checks were written for (v0.20 default: 30 s idle)
+export QCHAIN_IDLE_BLOCK_MS=${QCHAIN_IDLE_BLOCK_MS:-1000}
 set -u
 cd "$(dirname "$0")"
 cargo build --release -q || exit 1

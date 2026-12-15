@@ -2,6 +2,8 @@
 # Live qchain proof-of-stake testnet on localhost:
 # transfers, a new validator joins by staking, double-sign slashing, downtime jailing,
 # auto-unjail, unbonding, hostile-client attacks, and full agreement across nodes.
+# blocks every second even when idle, as these checks were written for (v0.20 default: 30 s idle)
+export QCHAIN_IDLE_BLOCK_MS=${QCHAIN_IDLE_BLOCK_MS:-1000}
 set -u
 FAILED=0
 ok() { echo "  PASS: $*"; }

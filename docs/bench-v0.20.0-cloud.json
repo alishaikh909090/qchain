@@ -1,0 +1,101 @@
+{
+ "machine": {
+  "cpus": 2,
+  "model": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+  "mem_gb": 7.8
+ },
+ "version": "qchain 0.20.0",
+ "idle": {
+  "secs": 120.0,
+  "blocks": 117,
+  "blocks_per_s": 0.97,
+  "cpu_pct_per_node": [
+   0.8,
+   0.8,
+   0.8,
+   0.8
+  ],
+  "rss_mb_start": [
+   13.8,
+   13.7,
+   13.9,
+   13.8
+  ],
+  "rss_mb_end": [
+   15.7,
+   15.5,
+   15.6,
+   15.6
+  ],
+  "sent_kb_per_block_per_node": [
+   168.2,
+   168.5,
+   168.1,
+   169.2
+  ],
+  "sent_kb_per_s_per_node": [
+   164.0,
+   164.2,
+   163.9,
+   165.0
+  ],
+  "disk_kb_per_block": 13.3
+ },
+ "latency_s": {
+  "n": 20,
+  "p50": 1.01,
+  "p95": 1.22,
+  "max": 1.22,
+  "min": 0.62
+ },
+ "load": {
+  "secs": 115.1,
+  "blocks": 87,
+  "blocks_per_s": 0.76,
+  "cpu_pct_per_node": [
+   18.1,
+   17.7,
+   17.7,
+   17.7
+  ],
+  "rss_mb_start": [
+   16.1,
+   16.0,
+   16.0,
+   16.1
+  ],
+  "rss_mb_end": [
+   154.6,
+   145.8,
+   147.8,
+   148.2
+  ],
+  "sent_kb_per_block_per_node": [
+   10924.0,
+   9424.3,
+   9454.8,
+   9585.8
+  ],
+  "sent_kb_per_s_per_node": [
+   8253.6,
+   7120.5,
+   7143.6,
+   7242.5
+  ],
+  "disk_kb_per_block": 1233.94,
+  "rss_mb_peak": [
+   155.8,
+   145.8,
+   147.8,
+   148.2
+  ],
+  "finalized": "20032/20032",
+  "tx_per_s_end_to_end": 206.7,
+  "loadtest_tail": [
+   "signed 20032 transfers in 5.430608136s",
+   "accepted 20032/20032 in 77.827258263s (257.4 tx/s submit; 0 backoffs on full mempool)",
+   "FINALIZED 20032/20032 in 96.897876623s -> 206.7 tx/s end-to-end (chain height now 227)"
+  ]
+ },
+ "agree": true
+}

@@ -6,6 +6,8 @@
 #   4. one restarted from disk                -> liveness resumes, all nodes agree
 #   5. a validator double-signs               -> evidence on-chain, slashed, chain continues
 # Exit 0 only if every check passed.
+# blocks every second even when idle, as these checks were written for (v0.20 default: 30 s idle)
+export QCHAIN_IDLE_BLOCK_MS=${QCHAIN_IDLE_BLOCK_MS:-1000}
 B=./target/release/qchain; R=${R:-/tmp/claude-0/byz}; rm -rf $R; mkdir -p $R
 FAIL=0
 ok(){ echo "  PASS: $1"; }

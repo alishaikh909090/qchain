@@ -1,4 +1,4 @@
-# Benchmarks (v0.19.2)
+# Benchmarks (v0.19.2 and v0.20.0)
 
 Every number here was measured and the raw output is kept next to this file. None of it is a claim about
 a network of separate machines: **all four validators and the load client ran on one 2-vCPU machine**, so
@@ -41,6 +41,40 @@ over the 4 nodes): min 0.81 s, **median 1.01 s, p95 1.22 s**, max 1.22 s.
 - **Throughput ~200 tx/s** is the same as earlier versions on this machine (v0.18.2: 216.5 tx/s on 10k
   transfers; v0.13.1: 184 tx/s on 100k). It is bound by signature verification and block execution on
   two shared cores, not by consensus round trips.
+
+## Same harness on v0.20.0
+
+`sudo python3 tests/net_bench.py` on the v0.20.0 build, same machine, idle pacing set to one block per
+second as in the v0.19.2 run (`--idle-block-ms 1000`). Raw: `docs/bench-v0.20.0-cloud.json`. Load: 20,032 /
+20,032 finalized, **206.7 tx/s** end to end (v0.19.2: 200.7). Finality latency p50 1.01 s, p95 1.22 s. Idle:
+0.97 blocks/s, CPU 0.8 % per validator, 168 KB sent per validator per block, disk 13.3 KB per block. Peak
+memory under load 145.8–155.8 MB per validator (v0.19.2: up to 186 MB). One run each, so differences of a
+few percent are within run-to-run variation.
+
+## Node memory and restart over 10,000 blocks, v0.20.0 (same machine)
+
+Harness: `BLOCKS=10000 bash tests/memory_flat.sh`. Four validators, idle, block time 100 ms (about 8 blocks
+per second, so 10,000 blocks took 20 minutes), default `--block-cache-mb 64`. RSS of validator 0 was
+sampled every 20 s. Raw data: `docs/memflat-v0.20.0.csv` and `docs/memflat-v0.20.0.txt`.
+
+| Height | RSS of validator 0 | blocks.bin |
+|-------:|-------------------:|-----------:|
+| 993 | 27.7 MiB | 13.5 MB |
+| 2,489 | 47.8 MiB | 33.9 MB |
+| 4,958 | 76.1 MiB | 67.5 MB |
+| 7,430 | 77.6 MiB | 101.2 MB |
+| 10,077 | 77.9 MiB | 137.3 MB |
+
+- Until the 64 MiB block cache filled (about 5,000 idle blocks), memory grew about 13 KB per block, the same
+  rate as v0.19.2 (~15 KB per idle block, measured with `net_bench.py`). After that, growth was 358 bytes per
+  block: 1.7 MiB over the last 4,955 blocks. That rest is expected from what is still kept in memory (the
+  explorer indexes and block hashes; not measured per component). It is the part Phase 1 moves to disk.
+- Restart at height 10,077: from the state snapshot taken at height 10,000, the node answered after
+  **0.87 s** (77 blocks re-executed in 0.10 s). With `--verify-all`, which re-executes every block from
+  genesis, it answered after **15.0 s** (10,077 blocks in 14.4 s).
+- Disk: 13.6 KB per idle block (4 validators). With the default idle pacing (one empty block per 30 s,
+  `testnet-idle.sh`: 2 blocks in 60 s), that is about 39 MB a day, against 1.15 GB a day at one block per
+  second.
 
 ## Earlier measurements (other machines)
 

@@ -2,6 +2,8 @@
 # Public-join rehearsal on localhost: an OUTSIDER with no access to the founders' files
 # creates their own key, downloads genesis over HTTP, gets faucet coins, joins through ONE
 # seed node, discovers the rest, stakes, and becomes a validator. Plus a flood attack.
+# blocks every second even when idle, as these checks were written for (v0.20 default: 30 s idle)
+export QCHAIN_IDLE_BLOCK_MS=${QCHAIN_IDLE_BLOCK_MS:-1000}
 set -u
 FAILED=0
 ok() { echo "  PASS: $*"; }

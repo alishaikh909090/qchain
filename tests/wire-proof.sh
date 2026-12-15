@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Run tests/wire_proof.py between two real nodes in three modes and print the evidence.
+# blocks every second even when idle, as these checks were written for (v0.20 default: 30 s idle)
+export QCHAIN_IDLE_BLOCK_MS=${QCHAIN_IDLE_BLOCK_MS:-1000}
 set -u
 cd "$(dirname "$0")/.."
 B=./target/release/qchain; D=/tmp/qchain-wire; OUT=${OUT:-/tmp/qchain-wire-out}

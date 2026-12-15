@@ -1,5 +1,52 @@
 # Release notes
 
+## v0.20.0 — storage Phase 0: bounded block memory, verified snapshots, idle pacing (no protocol change)
+
+Not audited. Protocols 1–3, the encoding, the wire format and the block files are unchanged. v0.19.2 and
+v0.20.0 nodes run in one network: tested with 1 and with 2 of 4 validators on v0.19.2. A v0.19.2 binary
+also starts on a directory a v0.20.0 node wrote, so a rollback works. This is Phase 0 of the approved storage
+design (docs/STORAGE.md). Findings: AUDIT_PREP.md F34–F39 and O16.
+
+- **Blocks in memory are capped in bytes (F34):** `--block-cache-mb`, 64 MiB by default, counted as
+  estimated heap bytes and recounted when a block's votes are dropped. Older blocks are read back from
+  `blocks.bin`. Over 10,000 blocks, memory levelled off at about 78 MiB. After the cache filled it grew 358
+  bytes per block, against about 15 KB per block before. That remainder comes from the state and explorer
+  indexes, which are still in memory (Phases 1–2).
+- **Verified state snapshots (F35):** every 1,000 blocks (`--snapshot-every`), `snapshot.bin` holds the
+  state after H and after H−1. At start it is used only if both roots match the stored headers of blocks
+  H and H−1, the blocks link, and the chain, genesis and checkpoints match. The validator set that
+  certified block H is computed from the verified parent state; an unreleased draft read it from the file
+  unchecked. If a later block fails on top of the snapshot, the snapshot is set aside and the node replays
+  from genesis. Restart at height 10,077: 0.87 s from the snapshot, 15.0 s with `--verify-all`.
+- **No silent deletion of stored blocks (F36):** only a torn final write is cut automatically. Damage inside
+  `blocks.bin`, or a failing stored block other than the tip, makes the node refuse to start (exit 3) with
+  the reason, until it is started with `--repair-store`. Everything cut goes to `quarantine/` first.
+- **Storage errors stop the node cleanly (F37):** `FATAL: storage write failed`, exit 74, instead of a
+  panic. **`tip.bin` and snapshots are fsynced through the directory (F38).** `receipts.bin` keeps every
+  contract receipt for the API.
+- **Idle pacing (F39, node policy):** with an empty mempool, a block every 30 s (`--idle-block-ms`)
+  instead of every second, and a transaction ends the wait. Idle disk growth with 4 validators drops from
+  1.15 GB to about 39 MB a day. Live scripts set `QCHAIN_IDLE_BLOCK_MS=1000` to keep their timing.
+- New tests:
+  - unit tests `snapshots_are_checked_against_stored_headers`, `the_limit_is_bytes_not_blocks`, and
+    `memory_is_bounded_and_every_height_reads_back`;
+  - `testnet-recovery.sh` extended from 3 to 9 cases;
+  - `testnet-idle.sh` (pacing and mixed v0.19.2 networks);
+  - `tests/memory_flat.sh` (memory over 10,000 blocks, restart timing).
+
+  The snapshot unit test covers protocols 1–3: a chain resumed from a snapshot reproduces every later
+  state root, and 12 forged or mismatched snapshots are refused.
+- Checks run on the final build:
+  - 136 unit tests (release and debug), clippy, fmt, selftest, and `cargo audit` (clean);
+  - JS vectors and NIST KATs, wallet bundle identical, example contracts rebuilt identical;
+  - fuzzing: `state_machine` 83 s, `codec_decode` 61 s, `p2p_handshake` 61 s, `contract_exec` 153 s, with
+    0 crashes;
+  - all 10 live scripts, plus `testnet-recovery.sh` (9/9) and `testnet-idle.sh` (11/11);
+  - `tests/net_faults.py` (14/14), `tests/wallet_contracts_e2e.py` (15/15), and `tests/net_bench.py`
+    (206.7 tx/s, BENCHMARKS.md).
+- Not done (later phases): checksums per record, on-disk state and indexes, the redb benchmark at 1M and
+  10M accounts, disk-space monitoring, and a test on a really full disk.
+
 ## v0.19.2 — security and network review (no protocol change)
 
 Not audited. Protocols 1–3, the encoding and the wire format are unchanged: v0.19.1 and v0.19.2 nodes run

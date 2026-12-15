@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Live anchor workflow: get a checkpoint payload, wrap it in a Bitcoin-format transaction,
 # verify it against the chain, show a tampered anchor being caught, restart with checkpoints.txt.
+# blocks every second even when idle, as these checks were written for (v0.20 default: 30 s idle)
+export QCHAIN_IDLE_BLOCK_MS=${QCHAIN_IDLE_BLOCK_MS:-1000}
 set -u
 FAILED=0
 cd "$(dirname "$0")"

@@ -1,4 +1,4 @@
-# qchain technical whitepaper (v0.19.2)
+# qchain technical whitepaper (v0.20.0)
 
 Status: research prototype. Not audited, not production-ready, no real value should ever depend on it.
 This document describes what the code in this repository does; anything not implemented is listed in
@@ -291,10 +291,15 @@ of separate servers.
 Performance fixes found by these runs are listed in `RELEASE_NOTES.md` (addenda 2 and 3, and v0.19.2).
 Details and raw output: `docs/BENCHMARKS.md`.
 
-**Limits these runs show (v0.19.2).** Every block stays in memory and a restart re-executes the chain, so
-memory and disk grow about 13–15 KB per idle block (~1.1 GB per day); and votes are relayed as full 3.3 KB
-signatures to every peer, so bandwidth per validator grows roughly with the square of the validator count.
-Both must be addressed before a long-running public network with many validators (`docs/TESTNET_PLAN.md`).
+**Limits these runs show (v0.19.2), and what v0.20.0 changed.** In v0.19.2 every block stayed in memory and a
+restart re-executed the chain. v0.20.0 keeps at most 64 MiB of blocks in memory and restarts from a state
+snapshot checked against the stored block headers. Over 10,000 blocks, memory levelled off at 78 MiB, with
+358 bytes per block of remaining growth (state and explorer indexes, still in memory). A restart took 0.87 s,
+against 15.0 s re-executing from genesis. Idle chains make one empty block per 30 s instead of one per second
+(`docs/STORAGE.md`, `docs/BENCHMARKS.md`). Votes are still relayed as full 3.3 KB signatures to every peer,
+so bandwidth per validator grows roughly with the square of the validator count. That, and moving state and
+indexes to disk, must be addressed before a long-running public network with many validators
+(`docs/TESTNET_PLAN.md`).
 
 Not measured: the chain's maximum throughput (the bench figure is limited by client pacing, because a node allows
 each client 50 requests per second), behaviour across a real wide-area network, and state growth over long runs.
