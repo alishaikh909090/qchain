@@ -1,4 +1,4 @@
-# qchain technical whitepaper (v0.19.1)
+# qchain technical whitepaper (v0.19.2)
 
 Status: research prototype. Not audited, not production-ready, no real value should ever depend on it.
 This document describes what the code in this repository does; anything not implemented is listed in
@@ -262,7 +262,11 @@ publication.
 Authenticated encrypted TCP (see §2). Peer discovery from seeds, peers remembered across restarts, per-peer
 token-bucket rate limits with temporary identity bans, inbound/outbound connection caps, bounded send queues,
 bounded decoder for untrusted bytes, a 16 KB frame cap before authentication and 16 MB after. Nodes sync by
-requesting batches of blocks and re-verifying every block and certificate from genesis.
+requesting batches of blocks (at most 8 MiB per reply since v0.19.2) and re-verifying every block and
+certificate from genesis. A heartbeat (v0.19.2) pings a node peer that has been quiet for 5 s and drops one
+silent for 15 s, so a link that drops packets is redialed instead of waiting for TCP's retransmission backoff.
+Read-only contract calls are answered by worker threads on an O(1) snapshot of the state, never on the
+consensus thread (v0.19.2).
 
 ## 9. Load and scale measurements
 
@@ -280,7 +284,17 @@ of separate servers.
 | **100,000 transfers** between 10,000 genesis wallets (v0.13.1) | **100,000/100,000 finalized in 543 s (about 184 tx/s; v0.13.0: 642 s)**; 415 blocks all in round 0; 0 rejected blocks; all 4 nodes on the same tip; all 10,000 balances exact; supply matched |
 | Browser wallet, two wallets (create, faucet, send, receive, history, overspend, bad address, stake, wrong password, unlock) | 11/11 checks passed |
 
-Performance fixes found by these runs are listed in `RELEASE_NOTES.md` (addenda 2 and 3).
+| v0.19.2 harness (`tests/net_bench.py`): each validator its own Unix user and address, 20,032 transfers | 20,032/20,032 finalized, **200.7 tx/s** end to end; CPU ~20 % per validator; peak memory 186 MB; 9.4–11.3 MB sent per validator per loaded block |
+| v0.19.2 idle, 120 s | 0.97 blocks/s; CPU 0.9 % per validator; ~168 KB sent per validator per block; disk 13.3 KB per block; finality latency median 1.01 s, p95 1.22 s |
+| v0.19.2 faults (`tests/net_faults.py`, real packet loss via iptables) | 2 vs 2 split: no finality and no fork for 60 s, resumes 5.2 s after heal; one validator isolated: the other three continue, it catches up in 0.1 s; crash and restart; rolling restart of all four; no slashing; stored chains byte-identical |
+
+Performance fixes found by these runs are listed in `RELEASE_NOTES.md` (addenda 2 and 3, and v0.19.2).
+Details and raw output: `docs/BENCHMARKS.md`.
+
+**Limits these runs show (v0.19.2).** Every block stays in memory and a restart re-executes the chain, so
+memory and disk grow about 13–15 KB per idle block (~1.1 GB per day); and votes are relayed as full 3.3 KB
+signatures to every peer, so bandwidth per validator grows roughly with the square of the validator count.
+Both must be addressed before a long-running public network with many validators (`docs/TESTNET_PLAN.md`).
 
 Not measured: the chain's maximum throughput (the bench figure is limited by client pacing, because a node allows
 each client 50 requests per second), behaviour across a real wide-area network, and state growth over long runs.

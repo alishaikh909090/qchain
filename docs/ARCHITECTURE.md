@@ -1,4 +1,4 @@
-# qchain architecture (v0.19.1)
+# qchain architecture (v0.19.2)
 
 ## 1. Source map
 
@@ -95,5 +95,12 @@ added: it would put a Bitcoin signing key and a Bitcoin RPC credential inside a 
 
 Inbound connections 128, outbound 16, per-peer rate limit 500 msg/s (nodes) / 50 msg/s (clients) with a
 60 s ban on exceed, send queue 4096 messages (slow peers are dropped), mempool 10,000 txs / 64 per sender,
-frames 16 KB before the handshake completes and 16 MB after, sync batches of 200 blocks, future-round state
-bounded per validator.
+frames 16 KB before the handshake completes and 16 MB after (buffers grow as bytes arrive), sync batches
+of 200 blocks and at most 8 MiB, future-round state bounded per validator. Costly requests count for more
+in the rate limit (`View` 10, `GetBlocks` 20, `GetValidators` 5). Per-IP limits count IPv6 per /64.
+
+Threads (v0.19.2): one event loop owns the chain, the consensus engine and the mempool; every connection
+has a reader and a writer thread; four HTTP threads forward requests to the event loop; two view workers
+answer read-only contract calls on an O(1) `ViewSnapshot` of the state, so no request can hold the event
+loop for a contract's worth of gas. A heartbeat in the event loop pings node peers quiet for 5 s and drops
+those silent for 15 s (sockets also have a 20 s write timeout), so a link that drops packets is redialed.

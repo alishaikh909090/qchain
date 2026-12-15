@@ -253,7 +253,7 @@ pub fn keygen(dir: &Path, name: &str, encrypt: bool) {
 }
 
 /// Fetch genesis.bin over plain HTTP (no TLS dependency). Verify the printed hash with the operator.
-pub fn fetch_genesis(dir: &Path, http: &str) {
+pub fn fetch_genesis(dir: &Path, http: &str, expect_sha3: Option<&str>) {
     use std::io::{Read, Write};
     let mut s = std::net::TcpStream::connect(http).expect("connect to http endpoint");
     s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
@@ -275,6 +275,21 @@ pub fn fetch_genesis(dir: &Path, http: &str) {
         String::from_utf8_lossy(&buf[..split.min(60)])
     );
     let body = &buf[split..];
+    let got = hex::encode(sha3(body));
+    match expect_sha3 {
+        Some(want) if !want.trim().eq_ignore_ascii_case(&got) => {
+            eprintln!(
+                "REFUSED: genesis from {http} has sha3 {got}, expected {}. Nothing was saved.",
+                want.trim()
+            );
+            std::process::exit(1);
+        }
+        Some(_) => {}
+        None => eprintln!(
+            "WARNING: genesis not verified. Compare sha3 {got} with the value the network's \
+             operators published (or pass --sha3) before running a node."
+        ),
+    }
     let (g, _) = crate::chain::genesis_from_bytes(body).expect("reply is not a valid genesis");
     fs::create_dir_all(dir).unwrap();
     fs::write(dir.join("genesis.bin"), body).unwrap();

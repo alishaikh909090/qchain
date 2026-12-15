@@ -304,8 +304,18 @@ fn run_conn(s: TcpStream, dial_addr: Option<String>, net: Arc<Net>) -> bool {
     true
 }
 
+/// A node peer that has sent nothing for PEER_PING is asked for its status (every version answers
+/// GetStatus); one silent for PEER_SILENT is dropped so the dialer reconnects. Without this a link
+/// that dropped packets for a while stayed "connected" until TCP's own retransmission backoff gave
+/// up, which delayed recovery after a partition by tens of seconds (review, v0.19.2).
+const PEER_PING: Duration = Duration::from_secs(5);
+const PEER_SILENT: Duration = Duration::from_secs(15);
+
 struct Peer {
     tx: SyncSender<Msg>,
+    /// when this peer last sent us anything / when we last pinged it
+    last_rx: Instant,
+    last_ping: Instant,
     addr: Address,
     /// Sent Hello = a node (gets gossip). Otherwise a client (gets Acks).
     node: bool,
@@ -314,11 +324,96 @@ struct Peer {
     refill: Instant,
 }
 
+/// Read-only contract calls (`View`, `/api/view`) run on these threads, not on the consensus thread:
+/// one 5M-gas view takes about 8 ms, and clients under the per-connection rate limit could
+/// otherwise keep the event loop busy enough to stop finality (review finding R1, v0.19.2).
+const VIEW_WORKERS: usize = 2;
+/// Views waiting for a worker; past this the node answers "busy" at once.
+const VIEW_QUEUE: usize = 16;
+
+enum ViewReply {
+    Peer(SyncSender<Msg>),
+    Api(Sender<ApiReply>),
+}
+
+struct ViewJob {
+    snap: ViewSnapshot,
+    contract: Address,
+    method: String,
+    input: Vec<u8>,
+    caller: Address,
+    reply: ViewReply,
+}
+
+fn view_api_json(r: Result<crate::vm::Frame, &'static str>, height: u64) -> ApiReply {
+    match r {
+        Ok(o) => crate::api::ok_json(serde_json::json!({
+            "ok": o.ok,
+            "return": hex::encode(&o.ret),
+            "return_text": crate::api::printable(&o.ret),
+            "gas_used": o.gas_used,
+            "error": o.error,
+            "height": height,
+        })),
+        Err(w) => crate::api::err(400, w),
+    }
+}
+
+fn view_msg(r: Result<crate::vm::Frame, &'static str>, height: u64) -> Msg {
+    match r {
+        Ok(o) => Msg::ViewResult {
+            ok: o.ok,
+            ret: o.ret,
+            gas_used: o.gas_used,
+            error: o.error,
+            height,
+        },
+        Err(e) => Msg::ViewResult {
+            ok: false,
+            ret: vec![],
+            gas_used: 0,
+            error: e.to_string(),
+            height,
+        },
+    }
+}
+
+fn start_view_workers() -> SyncSender<ViewJob> {
+    let (tx, rx) = sync_channel::<ViewJob>(VIEW_QUEUE);
+    let rx = Arc::new(Mutex::new(rx));
+    for i in 0..VIEW_WORKERS {
+        let rx = rx.clone();
+        thread::Builder::new()
+            .name(format!("view{i}"))
+            // nested contract calls recurse on the native stack (depth 8, see vm.rs)
+            .stack_size(16 << 20)
+            .spawn(move || {
+                loop {
+                    let job = rx.lock().unwrap().recv();
+                    let Ok(j) = job else { return };
+                    let height = j.snap.height;
+                    let r = j.snap.call(&j.contract, &j.method, j.input, j.caller);
+                    match j.reply {
+                        ViewReply::Peer(p) => {
+                            let _ = p.try_send(view_msg(r, height));
+                        }
+                        ViewReply::Api(a) => {
+                            let _ = a.send(view_api_json(r, height));
+                        }
+                    }
+                }
+            })
+            .expect("start view worker");
+    }
+    tx
+}
+
 struct Node {
     name: String,
     me: Address,
     key: Arc<Keypair>,
     net: Arc<Net>,
+    views: SyncSender<ViewJob>,
     advertise: Option<String>,
     chain: Chain,
     genesis_bytes: Vec<u8>,
@@ -377,10 +472,47 @@ struct Node {
 /// plus one extra, whose last_commit is the certificate of the last block wanted. `from` is chosen
 /// by the peer: any u64 must be safe here (u64::MAX once overflowed `start + SYNC_BATCH` and the
 /// overflow check killed the node).
+/// Rate-limit tokens a message costs: requests that make the node do or send much more than they
+/// cost the sender count for more (a 5M-gas view, a batch of blocks, the whole validator list).
+fn msg_cost(m: &Msg) -> f64 {
+    match m {
+        Msg::View { .. } => 10.0,
+        Msg::GetBlocks { .. } => 20.0,
+        Msg::GetValidators => 5.0,
+        _ => 1.0,
+    }
+}
+
 fn sync_range(from: u64, have: usize) -> Option<(usize, usize)> {
     let start = usize::try_from(from.max(1)).ok()?;
     let end = start.saturating_add(SYNC_BATCH + 1).min(have);
     (start < end).then_some((start, end))
+}
+
+/// Bytes of blocks in one sync reply. `Msg::Blocks` must fit one frame (p2p MAX_FRAME, 16 MiB);
+/// counting blocks alone let a batch of busy blocks (~1 MB each) exceed it, so a node behind a
+/// loaded chain could never catch up (review finding R2, v0.19.2).
+const SYNC_BYTES: usize = 8 << 20;
+
+/// The blocks to answer `GetBlocks { from }` with: `sync_range`, cut to SYNC_BYTES, but always at
+/// least two when there are two (the second carries the first one's certificate). Two blocks of
+/// the largest possible size (1,000 transactions plus 1 MiB of contract bytes, about 6.5 MB each)
+/// still fit one frame.
+fn sync_reply(blocks: &[Block], from: u64) -> Option<Vec<Block>> {
+    let (start, end) = sync_range(from, blocks.len())?;
+    let mut out = vec![];
+    let mut bytes = 0usize;
+    for b in &blocks[start..end] {
+        let n = crate::codec::to_vec(b)
+            .map(|x| x.len())
+            .unwrap_or(usize::MAX);
+        if out.len() >= 2 && bytes.saturating_add(n) > SYNC_BYTES {
+            break;
+        }
+        bytes = bytes.saturating_add(n);
+        out.push(b.clone());
+    }
+    Some(out)
 }
 
 /// Atomically replace tip.bin (newest block, with its votes).
@@ -1113,6 +1245,7 @@ impl Node {
             }
             self.drive(acts);
         }
+        self.check_peers();
         if self.next_height() != h || !self.active() {
             return;
         }
@@ -1164,6 +1297,35 @@ impl Node {
         }
     }
 
+    /// Heartbeat: ping quiet node peers, drop silent ones (see PEER_SILENT).
+    fn check_peers(&mut self) {
+        let now = Instant::now();
+        let (mut ping, mut dead) = (vec![], vec![]);
+        for (pid, p) in self.peers.iter_mut() {
+            if !p.node {
+                continue;
+            }
+            let quiet = now.duration_since(p.last_rx);
+            if quiet > PEER_SILENT {
+                dead.push((*pid, p.addr));
+            } else if quiet > PEER_PING && now.duration_since(p.last_ping) > PEER_PING {
+                p.last_ping = now;
+                ping.push(*pid);
+            }
+        }
+        for pid in ping {
+            self.send(pid, Msg::GetStatus);
+        }
+        for (pid, a) in dead {
+            self.log(format!(
+                "peer {} silent for {} s: reconnecting",
+                short(&a),
+                PEER_SILENT.as_secs()
+            ));
+            self.drop_peer(pid);
+        }
+    }
+
     fn on_tx(&mut self, tx: Tx, from: u64) {
         match self.admit_tx(tx, Some(from)) {
             Ok(m) => self.reply_client(from, m),
@@ -1195,6 +1357,15 @@ impl Node {
             Some("mempool full")
         } else if self.pending(&sender) >= MEMPOOL_PER_SENDER {
             Some("too many pending txs from this sender")
+        } else if self.pending(&sender) > 0
+            && self
+                .mempool
+                .iter()
+                .any(|(_, t)| t.body.nonce == tx.body.nonce && t.sender() == sender)
+        {
+            // only one transaction per (sender, nonce) can ever be included: a second one would
+            // hold a mempool slot (and be relayed to every node) for free
+            Some("a transaction with this nonce is already pending")
         } else {
             None
         };
@@ -1228,15 +1399,15 @@ impl Node {
         Ok(format!("accepted {}", short(&id)))
     }
 
-    /// Token-bucket rate limit. Returns false if the peer was cut off.
-    fn rate_ok(&mut self, pid: u64) -> bool {
+    /// Token-bucket rate limit, `cost` tokens for this message. Returns false if the peer was cut off.
+    fn rate_ok(&mut self, pid: u64, cost: f64) -> bool {
         let Some(p) = self.peers.get_mut(&pid) else {
             return false;
         };
         let (rate, burst) = if p.node { RATE_NODE } else { RATE_CLIENT };
         p.tokens = (p.tokens + p.refill.elapsed().as_secs_f64() * rate).min(burst);
         p.refill = Instant::now();
-        p.tokens -= 1.0;
+        p.tokens -= cost;
         if p.tokens >= 0.0 {
             return true;
         }
@@ -1282,6 +1453,8 @@ impl Node {
                         listen: None,
                         tokens: burst,
                         refill: Instant::now(),
+                        last_rx: Instant::now(),
+                        last_ping: Instant::now(),
                     },
                 );
             }
@@ -1293,12 +1466,38 @@ impl Node {
                 }
                 self.drop_peer(pid);
             }
+            Ev::Api {
+                req:
+                    ApiReq::View {
+                        contract,
+                        method,
+                        input,
+                        caller,
+                    },
+                reply,
+            } => {
+                let height = self.chain.height();
+                let job = ViewJob {
+                    snap: ViewSnapshot::of(&self.chain.state, height),
+                    contract,
+                    method,
+                    input,
+                    caller,
+                    reply: ViewReply::Api(reply.clone()),
+                };
+                if self.views.try_send(job).is_err() {
+                    let _ = reply.send(crate::api::err(503, "node busy: try again"));
+                }
+            }
             Ev::Api { req, reply } => {
                 let r = self.api(req);
                 let _ = reply.send(r);
             }
             Ev::In { pid, msg } => {
-                if !self.rate_ok(pid) {
+                if let Some(p) = self.peers.get_mut(&pid) {
+                    p.last_rx = Instant::now();
+                }
+                if !self.rate_ok(pid, msg_cost(&msg)) {
                     return;
                 }
                 self.on_msg(pid, msg);
@@ -1369,8 +1568,8 @@ impl Node {
                 }
             }
             Msg::GetBlocks { from } => {
-                if let Some((start, end)) = sync_range(from, self.chain.blocks.len()) {
-                    self.send(pid, Msg::Blocks(self.chain.blocks[start..end].to_vec()));
+                if let Some(v) = sync_reply(&self.chain.blocks, from) {
+                    self.send(pid, Msg::Blocks(v));
                 }
             }
             Msg::Blocks(mut v) => {
@@ -1397,7 +1596,9 @@ impl Node {
                     self.log(format!("synced {n} blocks"));
                     self.last_commit = Instant::now() + SYNC_GRACE - BLOCK_TIME;
                 }
-                if full {
+                // ask for more while we make progress: a reply cut by size (SYNC_BYTES) is not
+                // "full" by count; a peer with nothing more simply does not answer
+                if full || n > 0 {
                     self.send(
                         pid,
                         Msg::GetBlocks {
@@ -1456,25 +1657,21 @@ impl Node {
                 input,
                 caller,
             } => {
+                let Some(p) = self.peers.get(&pid).map(|p| p.tx.clone()) else {
+                    return;
+                };
                 let height = self.chain.height();
-                let m =
-                    match view_call(&self.chain.state, &contract, &method, input, caller, height) {
-                        Ok(o) => Msg::ViewResult {
-                            ok: o.ok,
-                            ret: o.ret,
-                            gas_used: o.gas_used,
-                            error: o.error,
-                            height,
-                        },
-                        Err(e) => Msg::ViewResult {
-                            ok: false,
-                            ret: vec![],
-                            gas_used: 0,
-                            error: e.to_string(),
-                            height,
-                        },
-                    };
-                self.send(pid, m);
+                let job = ViewJob {
+                    snap: ViewSnapshot::of(&self.chain.state, height),
+                    contract,
+                    method,
+                    input,
+                    caller,
+                    reply: ViewReply::Peer(p),
+                };
+                if self.views.try_send(job).is_err() {
+                    self.send(pid, view_msg(Err("node busy: try again"), height));
+                }
             }
             Msg::Account { .. }
             | Msg::Status { .. }
@@ -1713,29 +1910,8 @@ impl Node {
                     "height": self.chain.height(),
                 }))
             }
-            ApiReq::View {
-                contract,
-                method,
-                input,
-                caller,
-            } => match view_call(
-                &self.chain.state,
-                &contract,
-                &method,
-                input,
-                caller,
-                self.chain.height(),
-            ) {
-                Ok(o) => ok_json(serde_json::json!({
-                    "ok": o.ok,
-                    "return": hex::encode(&o.ret),
-                    "return_text": crate::api::printable(&o.ret),
-                    "gas_used": o.gas_used,
-                    "error": o.error,
-                    "height": self.chain.height(),
-                })),
-                Err(w) => err(400, w),
-            },
+            // answered by the view workers (see handle); kept for completeness
+            ApiReq::View { .. } => err(503, "views are answered by the view workers"),
             ApiReq::Tx(tx) => match self.admit_tx(tx, None) {
                 Ok(m) => ok_json(serde_json::json!({"ok": true, "message": m})),
                 Err(w) => err(400, &w),
@@ -1974,7 +2150,7 @@ pub fn run(dir: &Path, o: NodeOpts) {
                     net.inbound.fetch_sub(1, Ordering::Relaxed);
                     continue; // full: drop the socket
                 }
-                let ip = s.peer_addr().map(|a| a.ip()).ok();
+                let ip = s.peer_addr().map(|a| crate::api::limit_key(a.ip())).ok();
                 if !ip.is_some_and(|ip| net.hs_limiter.lock().unwrap().allow(ip, Instant::now())) {
                     net.inbound.fetch_sub(1, Ordering::Relaxed);
                     continue; // too many handshakes from this address lately
@@ -2036,6 +2212,7 @@ pub fn run(dir: &Path, o: NodeOpts) {
         me,
         key,
         net,
+        views: start_view_workers(),
         advertise,
         chain,
         genesis_bytes,
@@ -2143,6 +2320,66 @@ mod relay_fee_tests {
         assert_eq!(sync_range(1, 1_000), Some((1, SYNC_BATCH + 2)));
         assert_eq!(sync_range(0, 1_000), Some((1, SYNC_BATCH + 2)));
         assert_eq!(sync_range(u64::MAX, 1_000), None);
+    }
+
+    /// Review finding R2: a sync reply of busy blocks must fit one frame, and the receiver's loop
+    /// (ask again while progress is made) must reach the tip.
+    #[test]
+    fn sync_replies_fit_one_frame_and_reach_the_tip() {
+        let block = |h: u64, tx_bytes: usize| Block {
+            header: Header {
+                chain_id: 1,
+                height: h,
+                round: 0,
+                prev: [0; 32],
+                tx_root: [0; 32],
+                last_commit_root: [0; 32],
+                state_root: [0; 32],
+                proposer: [0; 32],
+                time: 0,
+            },
+            txs: vec![Tx {
+                body: TxBody {
+                    scheme: SCHEME_MLDSA65,
+                    from: [1; 32],
+                    kind: TxKind::Unjail,
+                    fee: 1,
+                    nonce: 0,
+                    chain_id: 1,
+                },
+                sig: vec![7; tx_bytes],
+                pk: None,
+            }],
+            last_commit: vec![],
+            votes: vec![],
+        };
+        // 600 blocks of ~1 MB (what 300 transfers weigh) after a genesis placeholder
+        let chain: Vec<Block> = (0..601).map(|h| block(h, 1_000_000)).collect();
+        let mut next = 1u64;
+        let mut replies = 0;
+        while let Some(v) = sync_reply(&chain, next) {
+            let frame = crate::codec::to_vec(&Msg::Blocks(v.clone())).unwrap().len();
+            assert!(
+                frame <= 16 << 20,
+                "reply of {} blocks is {frame} bytes",
+                v.len()
+            );
+            assert!(v.len() >= 2 || next as usize == chain.len() - 1);
+            assert_eq!(v[0].header.height, next, "starts where we asked");
+            // the receiver commits all but the last (whose certificate is in the next batch)
+            next += (v.len() as u64 - 1).max(1);
+            replies += 1;
+            assert!(replies < 1_000, "no progress");
+        }
+        assert_eq!(next as usize, chain.len(), "reached the tip");
+        // two of the largest blocks still fit
+        let big: Vec<Block> = (0..3).map(|h| block(h, 6_500_000)).collect();
+        let v = sync_reply(&big, 1).unwrap();
+        assert_eq!(v.len(), 2);
+        assert!(crate::codec::to_vec(&Msg::Blocks(v)).unwrap().len() <= 16 << 20);
+        // light blocks still come SYNC_BATCH + 1 at a time
+        let light: Vec<Block> = (0..1_000).map(|h| block(h, 100)).collect();
+        assert_eq!(sync_reply(&light, 1).unwrap().len(), SYNC_BATCH + 1);
     }
 
     #[test]

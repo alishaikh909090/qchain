@@ -1468,38 +1468,75 @@ pub fn view_call(
     caller: Address,
     height: u64,
 ) -> Result<crate::vm::Frame, &'static str> {
-    use crate::vm;
-    if s.protocol < 3 {
-        return Err("this chain has no contracts (protocol 3 needed)");
+    ViewSnapshot::of(s, height).call(contract, method, input, caller)
+}
+
+/// What a read-only contract call needs from the state. Taking one is O(1) (the maps share
+/// structure with the live state), so a node can answer views on another thread while consensus
+/// goes on; the answer is for the height the snapshot was taken at.
+#[derive(Clone)]
+pub struct ViewSnapshot {
+    pub protocol: u32,
+    pub height: u64,
+    accounts: Accounts,
+    contracts: crate::vm::Contracts,
+    code: crate::vm::Code,
+    storage: crate::smt::StorageMap,
+}
+
+impl ViewSnapshot {
+    pub fn of(s: &State, height: u64) -> ViewSnapshot {
+        ViewSnapshot {
+            protocol: s.protocol,
+            height,
+            accounts: s.accounts.clone(),
+            contracts: s.v3.contracts.clone(),
+            code: s.v3.code.clone(),
+            storage: s.v3.storage.clone(),
+        }
     }
-    if !s.v3.contracts.contains_key(contract) {
-        return Err("no contract at this address");
+
+    /// Run `method` read-only with VIEW_GAS (nothing it does is kept).
+    pub fn call(
+        self,
+        contract: &Address,
+        method: &str,
+        input: Vec<u8>,
+        caller: Address,
+    ) -> Result<crate::vm::Frame, &'static str> {
+        use crate::vm;
+        if self.protocol < 3 {
+            return Err("this chain has no contracts (protocol 3 needed)");
+        }
+        if !self.contracts.contains_key(contract) {
+            return Err("no contract at this address");
+        }
+        if !vm::callable(method) || method.len() > vm::MAX_METHOD_BYTES {
+            return Err("bad method name");
+        }
+        if input.len() > vm::MAX_INPUT_BYTES {
+            return Err("input too long");
+        }
+        let world = vm::World::new(
+            self.accounts,
+            self.contracts,
+            self.code,
+            self.storage,
+            self.height,
+            true,
+        );
+        Ok(vm::run(
+            world,
+            *contract,
+            caller,
+            0,
+            None,
+            input,
+            vm::VIEW_GAS,
+            Some(method),
+        )
+        .1)
     }
-    if !vm::callable(method) || method.len() > vm::MAX_METHOD_BYTES {
-        return Err("bad method name");
-    }
-    if input.len() > vm::MAX_INPUT_BYTES {
-        return Err("input too long");
-    }
-    let world = vm::World::new(
-        s.accounts.clone(),
-        s.v3.contracts.clone(),
-        s.v3.code.clone(),
-        s.v3.storage.clone(),
-        height,
-        true,
-    );
-    Ok(vm::run(
-        world,
-        *contract,
-        caller,
-        0,
-        None,
-        input,
-        vm::VIEW_GAS,
-        Some(method),
-    )
-    .1)
 }
 
 /// Protocol 2 downtime penalty: DOWNTIME_SLASH_BPS of own stake and of every delegation, then

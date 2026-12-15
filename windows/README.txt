@@ -1,4 +1,4 @@
-qchain v0.19.1 on Windows. Testnet coins have no value. The software is not audited.
+qchain v0.19.2 on Windows. Testnet coins have no value. The software is not audited.
 
 First time on a new PC: setup.bat (installs Rust with the GNU toolchain, no Visual Studio, then runs
 update.bat). Works from a git clone or GitHub "Download ZIP" of the repository: run the scripts in
@@ -6,9 +6,9 @@ this windows\ folder. Everything they create (qchain.exe, logs\, pubnet\, secret
 and is ignored by git.
 
 setup.bat          install Rust if needed, then build + test (logs\setup.log)
-upgrade-v0.19.bat  one step from v0.17: build + test v0.19.1, gas benchmark, then a NEW chain with
+upgrade-v0.19.bat  one step from v0.17: build + test v0.19.2, gas benchmark, then a NEW chain with
                    smart contracts (old chain kept as pubnet-protocol2\). Progress: logs\upgrade.log
-update.bat         build qchain.exe from the repository (or qchain-v0.19.1.tar.gz) and run the tests
+update.bat         build qchain.exe from the repository (or qchain-v0.19.2.tar.gz) and run the tests
                    (logs\update.log)
 gas-benchmark.bat  how fast contracts run on this laptop (logs\gas-benchmark.log)
 new-chain.bat      start a fresh contracts chain and deploy the demo contracts (logs\contracts.txt)

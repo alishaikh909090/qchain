@@ -1,10 +1,10 @@
-# qchain: post-quantum proof-of-stake L1 prototype (v0.19.1)
+# qchain: post-quantum proof-of-stake L1 prototype (v0.19.2)
 
 > Research prototype. **Not audited, not production-ready.** Read `docs/SECURITY.md` for assumptions and known limitations before relying on anything here.
 
 Built by Ali ([@alishaikh909090](https://github.com/alishaikh909090)). Contact: gamingtheaa9@gmail.com. Pitch deck on request.
 
-Docs: [`docs/WHITEPAPER.md`](docs/WHITEPAPER.md) (design) · [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · [`docs/SECURITY.md`](docs/SECURITY.md) · [`docs/CRYPTO_PROOF.md`](docs/CRYPTO_PROOF.md) (NIST test vectors) · [`docs/RELEASE_NOTES.md`](docs/RELEASE_NOTES.md) · [`DEPLOY.md`](DEPLOY.md)
+Docs: [`docs/WHITEPAPER.md`](docs/WHITEPAPER.md) (design) · [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · [`docs/SECURITY.md`](docs/SECURITY.md) · [`docs/CRYPTO_PROOF.md`](docs/CRYPTO_PROOF.md) (NIST test vectors) · [`docs/RELEASE_NOTES.md`](docs/RELEASE_NOTES.md) · [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) · [`docs/TESTNET_PLAN.md`](docs/TESTNET_PLAN.md) · [`DEPLOY.md`](DEPLOY.md)
 
 | Layer | Choice | Why |
 |---|---|---|
@@ -25,7 +25,7 @@ in the same metered interpreter, so their results are final like any transfer.
 - Gas: fee ≥ 1 coin per 1,000,000 gas, at most 20 M per transaction and 100 M per block; a failing call pays its fee and changes nothing else
 - Deterministic by construction: pinned interpreter (wasmi 2.0.6), eager compilation, no floating point, 1 MiB memory, receipts in the state root (rules in `docs/PROTOCOL_SPEC.md` §16)
 - State root (protocol 3): Merkle trees over every growing map, so a block costs hashing for what it changed, not for the whole state (1,000,000 accounts: 5 ms per block instead of 175 ms)
-- `./testnet-contracts.sh` runs it live on 4 validators. Not yet: contract upgrades, an outside review of the gas table
+- `./testnet-contracts.sh` runs it live on 4 validators. Upgrades by an admin (v0.19.0), or immutable. Not yet: an outside review of the gas table
 
 ## Public testnet features (since v0.5)
 - Peer discovery: give a node one `--seeds` address; it learns and dials the rest, and remembers peers across restarts
@@ -61,13 +61,18 @@ Closes the long-range attack: old validators who unstaked could secretly sign a 
     ./testnet.sh                      # full live scenario on localhost
     ./testnet-byzantine.sh            # 4 independent processes: kill, halt, restart, late joiner, double-sign
     ./testnet-contracts.sh            # smart contracts live: token, failing call, coins held by a contract
+    sudo python3 tests/net_faults.py  # real packet loss (iptables): 2|2 split, isolation, crash, rolling restart
+    sudo python3 tests/net_bench.py   # throughput, finality latency, CPU, memory, bandwidth, disk per node
+    python3 tests/wallet_contracts_e2e.py   # browser wallet's Contracts tab in headless Chrome
+    cargo run --release --example view_flood   # attack tools from the v0.19.2 review (also sync_probe, dup_nonce;
+                                               # usage in examples/*.rs, findings in docs/AUDIT_PREP.md F26-F32)
     ./target/release/qchain selftest  # offline consensus/attack test
     QCHAIN_FUZZ_SEEDS=5000 cargo test --release sim_fuzz   # longer consensus fuzz
 
 Manual:
     qchain init --dir net --validators 4 --wallets alice,bob,carol --plaintext   # local demo only; keys are encrypted unless --plaintext
     qchain node --dir net --key val0 --listen 127.0.0.1:9100
-    qchain node --dir net --key val1 --listen 127.0.0.1:9101 --peers 127.0.0.1:9100
+    qchain node --dir net --key val1 --listen 127.0.0.1:9101 --seeds 127.0.0.1:9100
     ...
     qchain send    --dir net --node 127.0.0.1:9100 --from alice --to bob --amount 1000
     qchain balance --dir net --node 127.0.0.1:9101 --who bob
@@ -110,7 +115,9 @@ Full internal pre-audit review, fixed and open findings: docs/AUDIT_PREP.md
 - Anchors are published manually; one is on Bitcoin testnet4, none on mainnet. Confirmation is checked by SPV proof (see above), not by a full Bitcoin node
 - Contracts (protocol 3): gas table benchmarked on one machine only
 - Consensus: lock violations (amnesia) are not slashable; large validator sets need vote aggregation (full list in docs/SECURITY.md)
-- Blocks are capped at 1,000 txs by consensus (honest leaders propose at most 300). Load tests so far are one 2-core machine; see docs/WHITEPAPER.md section 9
+- Blocks are capped at 1,000 txs by consensus (honest leaders propose at most 300). Load and fault tests so far ran all validators on one 2-core machine; see docs/BENCHMARKS.md
+- Every block stays in memory and a restart replays the chain (~1.1 GB per day at one block per second); vote bandwidth grows with validators² (AUDIT_PREP.md O16, O17)
+- The running laptop testnet has one operator; the path to an independently operated testnet is docs/TESTNET_PLAN.md
 - Signatures are still 3.3 KB each; see COMPRESSION.md (votes now stored once; next ML-DSA-44, Falcon, then STARK aggregation)
 
 

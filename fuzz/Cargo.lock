@@ -543,7 +543,7 @@ dependencies = [
 
 [[package]]
 name = "qchain"
-version = "0.19.1"
+version = "0.19.2"
 dependencies = [
  "argon2",
  "chacha20poly1305",

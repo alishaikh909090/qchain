@@ -1,4 +1,4 @@
-# Security assumptions and known limitations (v0.19.1)
+# Security assumptions and known limitations (v0.19.2)
 
 qchain is a research prototype. It has **not** been independently audited. Nothing here is a claim of
 production readiness. This file lists what the design assumes and what is known to be missing.
@@ -12,11 +12,14 @@ production readiness. This file lists what the design assumes and what is known 
    per round so some round eventually succeeds. During asynchrony the chain may stall but not fork.
 3. ML-DSA-65, ML-KEM-768, SHA3-256 and ChaCha20-Poly1305 are secure, and the libraries (`fips204`,
    `fips203`, `sha3`, `chacha20poly1305`, `x25519-dalek`) implement them correctly. These libraries and this
-   code have not been audited.
+   code have not been audited, and they do get advisories: `fips204` 0.5.0 had RUSTSEC-2026-0682 (fixed by
+   0.5.1 in v0.19.2). Run `cargo audit` before every release.
 4. **A validator never runs two instances with one key, and is never restored from an older copy of its data
    directory.** Either looks like double-signing and is slashed (100%).
-5. The operator's machine and disk are not compromised: seeds are unencrypted files (mode 0600).
-6. Genesis is obtained and checked out-of-band (hash compared through another channel).
+5. The operator's machine and disk are not compromised. Key files are encrypted at rest by default (Argon2id +
+   ChaCha20-Poly1305) but plain files still load, and a running node holds its seed in memory.
+6. Genesis is obtained and checked out-of-band: the hash is published through another channel and checked
+   with `fetch-genesis --sha3` (refuses a mismatch, v0.19.2) or `deploy/setup-node.sh --genesis-sha3`.
 7. Wall-clock time is only used for timeouts and header timestamps; the protocol does not require
    synchronized clocks for safety.
 
@@ -28,8 +31,15 @@ a live five-process network keeps finalizing with one validator killed, halts wi
 restart, syncs a brand-new node, and slashes a double-signer; the transport rejects wrong-chain, oversized,
 garbage and tampered handshakes; invalid, replayed and cross-chain signatures and certificates are refused.
 
-Not demonstrated: behaviour with more than a handful of validators, on a real wide-area network, under sustained
-load, or against an adversary who adapts to the implementation. A simulation proves the properties of the
+Since v0.19.2, `tests/net_faults.py` injects real packet loss between validators (iptables, one Unix user and
+address per validator): a 2 vs 2 split finalizes nothing on either side and forks nothing, and resumes 5.2 s
+after it heals; an isolated validator catches up; a crashed validator rejoins; all four restart one by one;
+nobody is slashed and the stored chains are byte-identical. The free-read flood and the sync-size problem
+found in the v0.19.2 review were reproduced live and re-run after their fixes (AUDIT_PREP.md F26–F32).
+
+Not demonstrated: behaviour with more than a handful of validators, on a real wide-area network (every
+test so far ran all validators on one machine), over days or weeks, or against an adversary who adapts to
+the implementation. A passing test shows that one scenario behaved; it does not show the system is secure. A simulation proves the properties of the
 *model*; the adapter (`node.rs`) is covered by the live tests, not by a formal proof.
 
 ## Known limitations and vulnerabilities
@@ -41,7 +51,12 @@ Consensus
   < 1/3 faulty does not depend on it, but accountability is incomplete.
 - **Validator-set changes are only applied at block boundaries**; the active set is capped at 100 by stake, and
   votes are not aggregated (every vote is 3.3 KB, so a full certificate is up to ~330 KB).
-- **Re-gossip costs bandwidth**: after 6 s without progress every vote of the recent rounds is re-sent.
+- **Bandwidth grows with the validator set squared.** Votes are not aggregated: each is a 3,309-byte
+  signature relayed once to every peer, and a node re-sends its own votes every 1.5 s (after 6 s without
+  progress, every vote of the recent rounds). Measured with 4 validators: ~168 KB sent per validator per idle
+  block (docs/BENCHMARKS.md). Large validator sets need aggregation or announce-then-fetch gossip first.
+- A malicious leader can still propose up to 1,000 transactions per block (the consensus cap), more than the
+  300 honest leaders use; measured on 2 cores, about 1,450 transactions cost three rounds.
 - Header time must not go backwards. It is not a validity rule against a real clock, but honest nodes refuse to
   vote for a proposal more than 15 s ahead of their own clock (since v0.15).
 - Blocks are limited to 1,000 transactions (`MAX_BLOCK_TXS`); contract transactions also to 100 M gas and 1 MiB of
@@ -64,6 +79,9 @@ Cryptography
 - The transport has no protocol-version negotiation; v0.13 changed the handshake signing contexts and wire
   messages, so v0.13 nodes cannot talk to v0.12 nodes.
 - The browser wallet is a JS implementation; its key is exposed to any code running in that page's origin.
+  The page is served by the node it talks to, so that node's operator (or anyone on a plain-HTTP path) can
+  serve JavaScript that steals keys: use HTTPS and a node you trust. The encrypted vault is stored per origin,
+  so a new address (a new tunnel URL) shows an empty wallet; the 24 recovery words restore it.
 
 Economics
 - Rewards are a flat 1,000 per block to the proposer's pool; no inflation schedule, no fee burning design,
@@ -101,12 +119,25 @@ Networking
 - Peer discovery is gossip-based and unauthenticated; an eclipse attack (all of a node's peers attacker-controlled)
   can delay a node and feed it a stale but valid chain until it meets an honest peer. Use several seeds.
 - IP-based rate limits/bans are per identity; an attacker with many identities can still open up to the inbound cap.
+  Limits count IPv4 per address and IPv6 per /64 (v0.19.2).
+- Read-only contract calls run on two worker threads, not the consensus thread (v0.19.2); when both are busy
+  the node answers "busy". Other API requests still run on the consensus thread, at most four at a time.
+- A link that drops packets is detected by a heartbeat (ping after 5 s quiet, drop after 15 s silent) and
+  redialed (v0.19.2); recovery after a partition therefore takes seconds, not TCP's retransmission backoff.
+- The transport authenticates whoever answers, not a pinned key: an on-path attacker can read or delay gossip
+  (all of it is public) but cannot forge consensus messages.
+- The mempool keeps one transaction per (sender, nonce) but does not order or evict by fee, so many funded
+  accounts can still fill it.
+
+Storage and long runs
+- Every block stays in memory and a restart re-executes the whole chain: memory and disk grow ~13–15 KB per
+  idle block (about 1.1 GB per day at one block per second), more under load. A validator cannot yet run for
+  weeks without a restart policy and enough memory; serving old blocks from disk and a verified state
+  snapshot are needed (AUDIT_PREP.md O16).
 - The faucet limits claims per IP only.
 - Sync trusts nothing but verifies every block from genesis, so a very long chain takes proportional time.
+  Replies are capped at 8 MiB (v0.19.2; before, a node could not sync past heavily loaded blocks).
 
 ## Reporting
 
 This is a prototype. If you find a flaw, open an issue in the repository you received it from.
-
-- A malicious leader can still propose up to 1,000 transactions per block (the consensus cap), more than the
-  300 honest leaders use; measured on 2 cores, about 1,450 transactions cost three rounds.

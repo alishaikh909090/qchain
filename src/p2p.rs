@@ -136,8 +136,16 @@ fn read_frame(s: &mut TcpStream, max: usize) -> io::Result<Vec<u8>> {
     if len > max {
         return Err(err("frame too large"));
     }
-    let mut buf = vec![0u8; len];
-    s.read_exact(&mut buf)?;
+    // grow the buffer as bytes arrive: a peer that announces 16 MiB and then trickles (or sends
+    // nothing) holds only what it actually sent, not 16 MiB per connection
+    let mut buf = Vec::with_capacity(len.min(64 * 1024));
+    Read::take(&mut *s, len as u64).read_to_end(&mut buf)?;
+    if buf.len() != len {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "frame cut short",
+        ));
+    }
     Ok(buf)
 }
 
@@ -229,6 +237,9 @@ fn transcript2(hs1: &[u8], hs2: &Hs2) -> Hash {
 
 fn finish(s: TcpStream, send: Key, recv: Key) -> io::Result<(Reader, Writer)> {
     s.set_read_timeout(None)?;
+    // a write that cannot make progress for this long fails, so a connection whose packets are
+    // being dropped (broken link, partition) is closed instead of blocking its writer forever
+    s.set_write_timeout(Some(Duration::from_secs(20)))?;
     s.set_nodelay(true)?;
     let r = Reader {
         s: s.try_clone()?,

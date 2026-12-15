@@ -389,13 +389,32 @@ pub fn serve(addr: &str, ev: Sender<Ev>) {
     }
 }
 
-/// The client's address. A request that arrives from this machine (loopback) and carries a
+/// The key per-address limits are counted under: the IPv4 address, or the /64 of an IPv6 address
+/// (one customer usually holds a whole /64, i.e. 2^64 addresses, so per-address limits on IPv6 would
+/// not limit anyone). IPv4-mapped IPv6 counts as IPv4; loopback stays loopback.
+pub fn limit_key(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V4(_) => ip,
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return IpAddr::V4(v4);
+            }
+            if v6.is_loopback() {
+                return ip;
+            }
+            let s = v6.segments();
+            IpAddr::V6(std::net::Ipv6Addr::new(s[0], s[1], s[2], s[3], 0, 0, 0, 0))
+        }
+    }
+}
+
+/// The client's address (as a limit key, see `limit_key`). A request that arrives from this machine (loopback) and carries a
 /// `CF-Connecting-IP` header came through a local tunnel such as `cloudflared`, which forwards every
 /// visitor from 127.0.0.1; the header then names the visitor, so rate limits and the faucet's per-IP
 /// cooldown apply per visitor instead of to everyone at once. The header is ignored on any other
 /// connection, so a remote client cannot pick its own address.
 fn client_ip(rq: &tiny_http::Request) -> Option<IpAddr> {
-    let peer = rq.remote_addr().map(|a| a.ip())?;
+    let peer = limit_key(rq.remote_addr().map(|a| a.ip())?);
     if !peer.is_loopback() {
         return Some(peer);
     }
@@ -403,7 +422,8 @@ fn client_ip(rq: &tiny_http::Request) -> Option<IpAddr> {
         .headers()
         .iter()
         .find(|h| h.field.equiv("CF-Connecting-IP"))
-        .and_then(|h| h.value.as_str().trim().parse::<IpAddr>().ok());
+        .and_then(|h| h.value.as_str().trim().parse::<IpAddr>().ok())
+        .map(limit_key);
     Some(forwarded.unwrap_or(peer))
 }
 
@@ -518,5 +538,21 @@ mod tests {
             "loopback exempt"
         );
         assert!(!l.allow(None), "no peer address: refused");
+    }
+
+    #[test]
+    fn ipv6_limits_count_per_64() {
+        let k = |s: &str| limit_key(s.parse().unwrap());
+        assert_eq!(k("2001:db8:1:2::1"), k("2001:db8:1:2:ffff:ffff:ffff:ffff"));
+        assert_ne!(k("2001:db8:1:2::1"), k("2001:db8:1:3::1"));
+        assert_eq!(k("::ffff:198.51.100.7"), k("198.51.100.7"));
+        assert!(k("::1").is_loopback());
+        assert_eq!(k("198.51.100.7"), "198.51.100.7".parse::<IpAddr>().unwrap());
+        // a whole /64 shares one bucket
+        let l = RateLimit(Mutex::new(HashMap::new()));
+        let allowed = (0..200u16)
+            .filter(|i| l.allow(Some(k(&format!("2001:db8:1:2::{i:x}")))))
+            .count();
+        assert!(allowed <= API_BURST as usize + 5, "{allowed}");
     }
 }

@@ -90,6 +90,10 @@ enum Cmd {
         /// e.g. 203.0.113.5:8080
         #[arg(long)]
         http: String,
+        /// SHA3-256 of genesis.bin as published by the network's operators (64 hex characters).
+        /// The download is plain HTTP: without this, whoever answers can hand you another chain.
+        #[arg(long)]
+        sha3: Option<String>,
     },
     /// Send coins and wait for finality
     Send {
@@ -442,7 +446,9 @@ fn main() {
             plaintext,
         } => client::keygen(&dir, &name, !plaintext),
         Cmd::EncryptKey { dir, name } => client::encrypt_key(&dir, &name),
-        Cmd::FetchGenesis { dir, http } => client::fetch_genesis(&dir, &http),
+        Cmd::FetchGenesis { dir, http, sha3 } => {
+            client::fetch_genesis(&dir, &http, sha3.as_deref())
+        }
         Cmd::Send {
             dir,
             node,

@@ -1,5 +1,42 @@
 # Release notes
 
+## v0.19.2 — security and network review (no protocol change)
+
+Not audited. Protocols 1–3, the encoding and the wire format are unchanged: v0.19.1 and v0.19.2 nodes run
+the same chains together. (A v0.19.1 node syncing from a v0.19.2 node should still progress, but only one reply
+per new block, because old receivers only re-ask after a full 201-block reply; reasoned from the code, not
+tested. Upgrade nodes that sync.) Full findings: AUDIT_PREP.md
+F26–F32 and O16–O22. Each was reproduced on a live 4-validator network before the fix and re-run after.
+
+- **Sync (F26, critical for joining and recovery):** replies are capped at 8 MiB, not just 200 blocks. Before:
+  after a 20,032-transfer load a fresh node synced 400 blocks and then looped disconnect/reconnect forever
+  (replies over the 16 MiB frame). After: 28 blocks / 8.0 MB per reply, synced to the tip, 0 disconnects.
+- **Read-only calls off the consensus thread (F27):** clients under the rate limit could stop finality
+  (40 → 1 block per 40 s). Views now run on worker threads on an O(1) state snapshot, and costly requests
+  count for more in the rate limiter. Same attack after: 29 blocks per 30 s (baseline 29), attackers banned.
+- **`fetch-genesis --sha3` (F28):** refuses a genesis whose hash does not match; warns without it.
+- **Heartbeat (F29):** quiet node peers are pinged after 5 s and dropped after 15 s of silence; sockets
+  have a 20 s write timeout. Recovery after a 60 s 2 vs 2 split: 46–49 s before, 5.2 s after.
+- **IPv6 per /64 (F30), frame buffers grow as data arrives (F31), one mempool transaction per
+  (sender, nonce) (F32).**
+- **`fips204` 0.5.0 → 0.5.1 (F33, RUSTSEC-2026-0682):** a possible 32-bit overflow in ML-DSA verification
+  of an attacker-chosen key (no known trigger; with overflow checks it would crash the node). Results are
+  unchanged for every input 0.5.0 handled: NIST vectors match and the v0.15.1 fixture chain replays.
+- Checks run on the final build: 132 unit tests (release and debug), clippy, selftest, `cargo audit` clean,
+  JS vectors and NIST KATs, wallet bundle identical, fuzzing 75 s each of `p2p_handshake`, `codec_decode`,
+  `contract_exec`, `state_machine` (0 crashes), all 10 live scripts, `tests/wallet_contracts_e2e.py`
+  (15/15), `tests/net_faults.py` (14/14).
+- New tests: `tests/net_faults.py` (real packet loss with iptables: splits, isolation, crash, rolling
+  restart, agreement; 14/14 pass), `tests/net_bench.py` (throughput, latency, CPU, memory, bandwidth,
+  disk per node), unit tests `sync_replies_fit_one_frame_and_reach_the_tip`, `ipv6_limits_count_per_64`.
+- New docs: `docs/BENCHMARKS.md` (measured on one 2-vCPU machine: 200.7 tx/s, finality p50 1.01 s, ~168 KB
+  sent per validator per idle block, memory +~15 KB per idle block), `docs/TESTNET_PLAN.md` (what an
+  independently operated testnet needs and how to get there). SECURITY.md, AUDIT_PREP.md, WHITEPAPER.md and
+  PROTOCOL_SPEC.md (node policy, §11 and §13) updated.
+- Still open and important: blocks kept in memory (O16), vote bandwidth growing with validators² (O17),
+  fee-ordered mempool (O18), wallet served by the node (O19), the laptop testnet is single-operator (O20),
+  contract calls about 2x underpriced on a laptop (O11, a protocol change).
+
 ## v0.19.1 — whole-repository check (no protocol change)
 
 Not audited. Protocols 1–3 and the wire format are unchanged: v0.19.0 and v0.19.1 nodes run the

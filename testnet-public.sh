@@ -29,8 +29,12 @@ ADDR=$(echo "$KG" | sed -n 's/^address: //p')
 echo "outsider address: ${ADDR:0:16}..."
 
 hr "3. outsider downloads genesis from the seed's HTTP API"
-$B fetch-genesis --dir $O --http 127.0.0.1:8080
 sha() { python3 -c "import hashlib,sys;print(hashlib.sha3_256(open(sys.argv[1],'rb').read()).hexdigest())" $1; }
+# the operators publish the hash; a download that does not match it is refused and not saved
+if $B fetch-genesis --dir $O --http 127.0.0.1:8080 --sha3 $(printf '0%.0s' {1..64}) 2>&1 | grep -q REFUSED && [ ! -e $O/genesis.bin ]; then
+  ok "genesis with the wrong hash refused (nothing saved)"
+else bad "a genesis that does not match --sha3 was accepted"; fi
+$B fetch-genesis --dir $O --http 127.0.0.1:8080 --sha3 $(sha $D/genesis.bin)
 echo "operator's copy:  sha3=$(sha $D/genesis.bin)"
 [ "$(sha $D/genesis.bin)" = "$(sha $O/genesis.bin)" ] && ok "downloaded genesis identical" || bad "genesis differs"
 

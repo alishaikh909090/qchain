@@ -1,6 +1,6 @@
-# qchain protocol specification (v0.19.1)
+# qchain protocol specification (v0.19.2)
 
-Status: describes what qchain v0.19.1 does, so that an auditor can check the code against it and another
+Status: describes what qchain v0.19.2 does, so that an auditor can check the code against it and another
 team could write a compatible client. Not audited. Where this document and the code disagree, the code
 is what runs today and the disagreement is a bug to report.
 
@@ -381,8 +381,10 @@ list, unbonding, delegations, minted, burned }`, [15] `Ack(String)`. A peer that
   height. At start a node re-validates every stored block from genesis (nothing on disk is trusted) and
   truncates anything that does not verify.
 - Sync: `GetBlocks { from }` is answered with stored blocks `from … from + 200` (and one more, whose
-  `last_commit` certifies the last); the receiver restores each block's certificate from the next
-  block and commits them in order.
+  `last_commit` certifies the last), cut to at most 8 MiB of encoded blocks but never fewer than two
+  (v0.19.2; node policy, so that a reply fits one 16 MiB frame); the receiver restores each block's
+  certificate from the next block, commits them in order, and asks again from its new height while it
+  makes progress. A reply may therefore hold fewer than 201 blocks without being the end.
 
 ## 12. Bitcoin anchoring (`src/anchor.rs`, `src/spv.rs`)
 
@@ -402,12 +404,16 @@ These are local choices of the reference node; another client may differ without
 Mempool: minimum fee 1 (evidence and unjail exempt), 10,000 transactions, 64 per sender. A leader
 proposes at most 300 transactions. A node does not vote for a proposal timed more than 15 s ahead of its
 clock. Peers: 128 inbound connections (8 per IP), 16 outbound dials, handshakes 6 per IP then one per 2 s
-and 32 in progress at most, message rate limits per peer. HTTP API: 20 requests per second per IP,
+and 32 in progress at most, message rate limits per peer (a `View` costs 10 messages, `GetBlocks` 20,
+`GetValidators` 5); per-IP limits count IPv6 per /64. A node peer quiet for 5 s is sent `GetStatus`;
+one silent for 15 s is disconnected and redialed. HTTP API: 20 requests per second per IP,
 cross-site POSTs refused, request bodies up to 256 KiB. Mempool checks of contract transactions do not
 run the contract (`apply_tx_envelope`): validity does not depend on what the contract does. A leader
 leaves a contract transaction that does not fit the block's gas or byte budget, and that sender's later
 transactions, for the next block. Read-only calls (`view_call`, `POST /api/view`, P2P `View`) run with
-`VIEW_GAS` and are not part of consensus. A node keeps the newest 200,000 receipts for its API.
+`VIEW_GAS` on worker threads against a snapshot of the state at the current height, and are not part of
+consensus; when the workers are busy the node answers "busy". The mempool holds one transaction per
+(sender, nonce). A node keeps the newest 200,000 receipts for its API.
 
 ## 14. Constants (`src/chain.rs` unless noted)
 
