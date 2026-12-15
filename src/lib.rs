@@ -1,6 +1,5 @@
 //! qchain — post-quantum L1 blockchain prototype (library: everything the `qchain` binary and the fuzz
 //! targets in `fuzz/` use).
-#![allow(dead_code)]
 
 pub mod anchor;
 pub mod api;

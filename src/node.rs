@@ -307,7 +307,6 @@ fn run_conn(s: TcpStream, dial_addr: Option<String>, net: Arc<Net>) -> bool {
 struct Peer {
     tx: SyncSender<Msg>,
     addr: Address,
-    dial: bool,
     /// Sent Hello = a node (gets gossip). Otherwise a client (gets Acks).
     node: bool,
     listen: Option<String>,
@@ -504,14 +503,20 @@ impl Node {
                 | TxKind::ClaimRewards { validator } => who.push(*validator),
                 TxKind::Evidence(e) => who.push(e.offender),
                 TxKind::ProposalEvidence(e) => who.push(e.offender),
-                TxKind::Call { contract, .. }
-                | TxKind::Upgrade { contract, .. }
-                | TxKind::SetAdmin { contract, .. } => who.push(*contract),
-                TxKind::Deploy { .. } => {
-                    who.push(crate::vm::contract_address(&t.body.from, t.body.nonce))
+                TxKind::Call { contract, .. } | TxKind::Upgrade { contract, .. } => {
+                    who.push(*contract)
+                }
+                // the new admin sees the hand-over (or the deploy that named it) in its history
+                TxKind::SetAdmin { contract, admin } => {
+                    who.extend([Some(*contract), *admin].into_iter().flatten())
+                }
+                TxKind::Deploy { admin, .. } => {
+                    who.push(crate::vm::contract_address(&t.body.from, t.body.nonce));
+                    who.extend(*admin);
                 }
                 _ => {}
             }
+            who.sort();
             who.dedup();
             for a in who {
                 self.acct_index.entry(a).or_default().push(at);
@@ -1273,7 +1278,6 @@ impl Node {
                     Peer {
                         tx,
                         addr,
-                        dial,
                         node: false,
                         listen: None,
                         tokens: burst,

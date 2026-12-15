@@ -182,6 +182,13 @@ select{flex:1;min-width:0;background:var(--bg);color:var(--text);border:1px soli
         <p class="muted">The arguments above go to its <code>init</code>. Example contracts are in the repository under contracts/build.</p>
         <div class="btns"><button id="b-deploy">Deploy</button></div>
       </details>
+      <details><summary class="sub" style="cursor:pointer">Manage a contract you are the admin of</summary>
+        <p class="muted">Uses the contract address above. Upgrade replaces its code and keeps its address, storage and coins; the arguments above go to the new code's <code>migrate</code>, if it has one.</p>
+        <label>New WebAssembly file<input id="u-wasm" type="file" accept=".wasm"></label>
+        <div class="btns"><button id="b-upgrade">Upgrade</button></div>
+        <label>New admin<input id="u-admin" spellcheck="false" placeholder="64-character address"></label>
+        <div class="btns"><button class="sec" id="b-setadmin">Hand over admin</button><button class="sec" id="b-dropadmin">Give up admin for good</button></div>
+      </details>
     </div>
     <div class="msg" id="m-act"></div>
     <div class="sub">Network fee 1 coin per transaction (contracts: 1 coin per 1,000,000 gas)</div>
@@ -250,6 +257,10 @@ $('b-claim').onclick=()=>{try{const v=$('d-val').value;send({type:'claim',valida
 $('b-view').onclick=async()=>{const m=$('m-act');try{const r=await api('/api/view',{method:'POST',body:JSON.stringify({contract:cAddr(),method:$('c-meth').value.trim(),input:toHex(cArgs()),caller:keys.address})});m.className='msg '+(r.ok?'ok':'bad');m.textContent=r.ok?'result: '+showRet(r.return,r.return_text)+' (free read)':'failed: '+r.error;}catch(e){m.className='msg bad';m.textContent=e.message}};
 $('b-call').onclick=async()=>{try{const c=cAddr(),meth=$('c-meth').value.trim(),g=cGas(),a=Number(($('c-amt').value||'0').replace(/[, ]/g,''));if(!Number.isSafeInteger(a)||a<0)throw new Error('coins to send must be a whole number');const label='call '+meth+' on '+sh(c);const t=await send({type:'call',contract:c,method:meth,input:cArgs(),amount:a,gas:g},label,Q.gasFee(g));if(t)receipt(t.id,label);}catch(e){$('m-act').className='msg bad';$('m-act').textContent=e.message}};
 $('b-deploy').onclick=async()=>{try{const f=$('c-wasm').files[0];if(!f)throw new Error('choose a .wasm file');const code=new Uint8Array(await f.arrayBuffer());if(code.length>65536)throw new Error('contract code is limited to 64 KiB');const g=cGas();const label='deploy '+f.name;const t=await send({type:'deploy',code,input:cArgs(),gas:g,admin:$('c-upg').checked?keys.address:null},label,Q.gasFee(g));if(t){$('c-addr').value=Q.contractAddress(keys.address,t.nonce);receipt(t.id,label);}}catch(e){$('m-act').className='msg bad';$('m-act').textContent=e.message}};
+const cAdmin=async c=>{const i=await api('/api/contract/'+c);if(i.admin!==keys.address)throw new Error(i.admin?'only its admin ('+sh(i.admin)+') can do this':'this contract is immutable: it has no admin');};
+$('b-upgrade').onclick=async()=>{try{const c=cAddr(),f=$('u-wasm').files[0];if(!f)throw new Error('choose the new .wasm file');const code=new Uint8Array(await f.arrayBuffer());if(code.length>65536)throw new Error('contract code is limited to 64 KiB');const g=cGas();await cAdmin(c);const label='upgrade '+sh(c)+' to '+f.name;const t=await send({type:'upgrade',contract:c,code,input:cArgs(),gas:g},label,Q.gasFee(g));if(t)receipt(t.id,label);}catch(e){$('m-act').className='msg bad';$('m-act').textContent=e.message}};
+$('b-setadmin').onclick=async()=>{try{const c=cAddr(),a=$('u-admin').value.trim().toLowerCase();if(!/^[0-9a-f]{64}$/.test(a))throw new Error('new admin must be a 64-character address');await cAdmin(c);send({type:'set_admin',contract:c,admin:a},'admin of '+sh(c)+' → '+sh(a));}catch(e){$('m-act').className='msg bad';$('m-act').textContent=e.message}};
+$('b-dropadmin').onclick=async()=>{try{const c=cAddr();await cAdmin(c);if(!confirm('Nobody will ever be able to upgrade '+sh(c)+' again. Continue?'))return;send({type:'set_admin',contract:c,admin:null},'gave up admin of '+sh(c));}catch(e){$('m-act').className='msg bad';$('m-act').textContent=e.message}};
 
 async function refresh(){try{acct=await api('/api/account/'+keys.address);$('bal').textContent=fmt(acct.balance);$('st').textContent=fmt(acct.stake);$('dg').textContent=fmt(acct.delegations.reduce((s,d)=>s+d.amount,0));$('ub').textContent=fmt(acct.unbonding.reduce((s,d)=>s+d.amount,0));renderHist();}catch(e){$('m-top').textContent='cannot reach node: '+e.message}}
 async function loadVals(){try{const v=await api('/api/validators');$('d-val').innerHTML=v.validators.filter(x=>x.status==='active').map(x=>`<option value="${x.address}">${sh(x.address)} · ${fmt(x.stake)} staked · ${x.commission_bps/100}% commission${x.pending_commission?' (rising to '+x.pending_commission.bps/100+'% at block '+x.pending_commission.from_height+')':''}</option>`).join('');}catch{}}

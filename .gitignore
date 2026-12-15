@@ -22,3 +22,4 @@
 /windows/qchain-v*/
 /windows/*.exe
 /windows/*.tar.gz
+/net-wallet-e2e/

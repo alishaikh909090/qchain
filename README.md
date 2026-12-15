@@ -1,4 +1,4 @@
-# qchain: post-quantum proof-of-stake L1 prototype (v0.19.0)
+# qchain: post-quantum proof-of-stake L1 prototype (v0.19.1)
 
 > Research prototype. **Not audited, not production-ready.** Read `docs/SECURITY.md` for assumptions and known limitations before relying on anything here.
 
@@ -120,7 +120,8 @@ Every node started with `--http` serves a wallet at `/wallet` (the explorer link
 
 - The key is made in the browser (ML-DSA-65), shown as 24 recovery words, and stored encrypted
   (PBKDF2 + AES-GCM) in that browser. The server never sees it; it only receives signed transactions (`POST /api/tx`).
-- Send, stake/unstake, delegate/undelegate, faucet, balance, activity. Works on mobile.
+- Send, stake/unstake, delegate/undelegate/claim rewards, faucet, balance, activity. Works on mobile.
+- Contracts tab: read a contract for free, call it, deploy a `.wasm` (optionally upgradeable), and, as its admin, upgrade its code, hand the admin role to another address or give it up for good. `tests/wallet_contracts_e2e.py` drives all of this in headless Chrome against a live 4-node network.
 - The signing code is JavaScript (`wallet-src/`, `@noble/post-quantum`); `src/wallet.js` is its bundle
   (`cd wallet-src && npm i && npm run build`). It signs exactly like the Rust code: `wallet-src/interop.mjs`
   checks a JS-signed transaction against a running node.

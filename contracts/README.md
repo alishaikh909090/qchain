@@ -96,7 +96,8 @@ Without the wasm target, `build.sh` compiles Rust's core library from source ins
 print the receipt: success or the error, gas used, returned bytes and events.
 
 The browser wallet (`/wallet`, Contracts tab) does the same: read for free, call, or deploy a `.wasm`
-file (optionally upgradeable by you). The explorer shows each contract's code, storage and transactions, and can read it.
+file (optionally upgradeable by you); as a contract's admin it can also upgrade it, hand the role to
+another address or give it up for good. The explorer shows each contract's code, storage and transactions, and can read it.
 
 HTTP API: `GET /api/contract/<address>`, `GET /api/receipt/<tx id>`, and
 `POST /api/view {"contract": "...", "method": "...", "input": "<hex>", "caller": "<optional>"}`.

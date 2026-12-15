@@ -1,5 +1,4 @@
 //! qchain — post-quantum L1 blockchain prototype.
-#![allow(dead_code)]
 
 use qchain::{client, demo, node};
 

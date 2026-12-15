@@ -1,5 +1,25 @@
 # Release notes
 
+## v0.19.1 — whole-repository check (no protocol change)
+
+Not audited. Protocols 1–3 and the wire format are unchanged: v0.19.0 and v0.19.1 nodes run the
+same chains together.
+
+- Browser wallet: the Contracts tab can now upgrade a contract, hand its admin role to another
+  address and give the role up for good (before, only the CLI could). The wallet checks the admin
+  with `/api/contract` first and asks for confirmation before giving the role up.
+- Node: account history (`/api/account`) also lists the transactions that name an address as a
+  contract's admin (`Deploy` with an admin, `SetAdmin`).
+- New `tests/wallet_contracts_e2e.py`: headless Chrome against a live 4-node network: create a
+  wallet, faucet, deploy an upgradeable counter, call it, upgrade it to `counter_v2` (storage kept,
+  new method works), hand over the admin role, give up the admin role of a second contract.
+- Dead code: the crate-wide `#![allow(dead_code)]` in `lib.rs` and `main.rs` is gone, so unused code
+  shows up as a warning again; the two leftovers it hid (an unread `Peer.dial` field in `node.rs`, an
+  unused test helper) are removed.
+- Checked and found in order: every match on a transaction kind (Rust, JavaScript, explorer, wallet)
+  handles the contract kinds; every dependency is used; the wallet bundle rebuilds byte for byte;
+  the example contracts rebuild byte for byte; the spec's constants table matches the code.
+
 ## v0.19.0, repository update (no code or protocol change)
 
 - `windows/`: the scripts used for the laptop testnet are now in the repository (persistent testnet

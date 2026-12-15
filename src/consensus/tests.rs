@@ -45,9 +45,6 @@ impl T {
             log: a,
         }
     }
-    fn take(&mut self) -> Vec<Action> {
-        std::mem::take(&mut self.log)
-    }
     fn feed(&mut self, mut a: Vec<Action>) {
         // our own votes must be fed back, as the adapter does
         let mut i = 0;
