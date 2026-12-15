@@ -125,11 +125,13 @@ pub enum TxKind {
         validator: Address,
     },
     /// Protocol 3: create a contract from WebAssembly `code` and run its `init` export (if any)
-    /// with `input`. The contract's address is `vm::contract_address(sender, nonce)`.
+    /// with `input`. The contract's address is `vm::contract_address(sender, nonce)`. `admin` may
+    /// later replace its code (`Upgrade`); None = nobody, ever.
     Deploy {
         code: Vec<u8>,
         input: Vec<u8>,
         gas: u64,
+        admin: Option<Address>,
     },
     /// Protocol 3: run `method` of `contract` with `input`, sending it `amount` coins.
     Call {
@@ -138,6 +140,20 @@ pub enum TxKind {
         input: Vec<u8>,
         amount: u64,
         gas: u64,
+    },
+    /// Protocol 3, sender must be the contract's admin: replace its code with `code`, keeping its
+    /// storage and coins, and run the new code's `migrate` export (if any) with `input`.
+    Upgrade {
+        contract: Address,
+        code: Vec<u8>,
+        input: Vec<u8>,
+        gas: u64,
+    },
+    /// Protocol 3, sender must be the contract's admin: hand the admin role to `admin`, or give it
+    /// up for good (None: the code can never change again).
+    SetAdmin {
+        contract: Address,
+        admin: Option<Address>,
     },
 }
 
@@ -766,8 +782,10 @@ pub enum Reject {
     FeeTooLow,
     /// Contract code, input or method name over its size limit, or a block over vm::MAX_BLOCK_CONTRACT_BYTES.
     TooLarge,
-    /// Method name empty or `init` (only a deploy runs `init`).
+    /// Method name empty, `init` or `migrate` (only a deploy runs `init`, only an upgrade `migrate`).
     BadMethod,
+    /// Upgrade or SetAdmin by someone who is not the contract's admin (or no such contract).
+    NotAdmin,
 }
 
 /// Slash everything an equivocating validator has bonded (own + delegated + still unbonding),
@@ -870,7 +888,13 @@ fn apply_tx_impl(
     if acct.balance < cost {
         return Err(Reject::InsufficientFunds);
     }
-    if matches!(tx.body.kind, TxKind::Deploy { .. } | TxKind::Call { .. }) {
+    if matches!(
+        tx.body.kind,
+        TxKind::Deploy { .. }
+            | TxKind::Call { .. }
+            | TxKind::Upgrade { .. }
+            | TxKind::SetAdmin { .. }
+    ) {
         return apply_contract_tx(s, tx, from, sender_pk, cost, proposer, height, exec);
     }
 
@@ -1119,7 +1143,10 @@ fn apply_general(
             }
             slash_tombstone(&mut t, &e.offender, &from)?;
         }
-        TxKind::Deploy { .. } | TxKind::Call { .. } => unreachable!("handled by apply_contract_tx"),
+        TxKind::Deploy { .. }
+        | TxKind::Call { .. }
+        | TxKind::Upgrade { .. }
+        | TxKind::SetAdmin { .. } => unreachable!("handled by apply_contract_tx"),
     }
     *s = t;
     Ok(())
@@ -1129,7 +1156,12 @@ fn apply_general(
 /// vm::MAX_BLOCK_CONTRACT_BYTES). Zero for everything that is not a contract transaction.
 pub fn contract_load(tx: &Tx) -> (u64, usize) {
     match &tx.body.kind {
-        TxKind::Deploy { code, input, gas } => (*gas, code.len() + input.len()),
+        TxKind::Deploy {
+            code, input, gas, ..
+        }
+        | TxKind::Upgrade {
+            code, input, gas, ..
+        } => (*gas, code.len() + input.len()),
         TxKind::Call {
             method, input, gas, ..
         } => (*gas, method.len() + input.len()),
@@ -1155,12 +1187,35 @@ fn apply_contract_tx(
     if s.protocol < 3 {
         return Err(Reject::NotSupported);
     }
+    let is_admin = |c: &Address| s.v3.contracts.get(c).is_some_and(|i| i.admin == Some(from));
     let (gas, amount) = match &tx.body.kind {
-        TxKind::Deploy { code, input, gas } => {
+        TxKind::Deploy {
+            code, input, gas, ..
+        } => {
             if code.len() > vm::MAX_CODE_BYTES || input.len() > vm::MAX_INPUT_BYTES {
                 return Err(Reject::TooLarge);
             }
             (*gas, 0)
+        }
+        TxKind::Upgrade {
+            contract,
+            code,
+            input,
+            gas,
+        } => {
+            if code.len() > vm::MAX_CODE_BYTES || input.len() > vm::MAX_INPUT_BYTES {
+                return Err(Reject::TooLarge);
+            }
+            if !is_admin(contract) {
+                return Err(Reject::NotAdmin);
+            }
+            (*gas, 0)
+        }
+        TxKind::SetAdmin { contract, .. } => {
+            if !is_admin(contract) {
+                return Err(Reject::NotAdmin);
+            }
+            (0, 0)
         }
         TxKind::Call {
             method,
@@ -1172,7 +1227,7 @@ fn apply_contract_tx(
             if method.len() > vm::MAX_METHOD_BYTES || input.len() > vm::MAX_INPUT_BYTES {
                 return Err(Reject::TooLarge);
             }
-            if method.is_empty() || method == "init" {
+            if !vm::callable(method) {
                 return Err(Reject::BadMethod);
             }
             (*gas, *amount)
@@ -1200,6 +1255,12 @@ fn apply_contract_tx(
         a.pk = Some(sender_pk);
     }
     s.credit(*proposer, tx.body.fee)?;
+    if let TxKind::SetAdmin { contract, admin } = &tx.body.kind {
+        // no code runs (and no receipt); applies in mempool checks too, since it decides who may
+        // upgrade next
+        s.v3.contracts.get_mut(contract).unwrap().admin = *admin;
+        return Ok(());
+    }
     if !exec {
         return Ok(());
     }
@@ -1214,8 +1275,15 @@ fn apply_contract_tx(
     );
     // for a deploy: (address, code hash, whether the code is new)
     let mut created: Option<(Address, Hash, bool)> = None;
+    // for an upgrade: (contract, code hash before, whether the new code is new, upgraded_at before)
+    let mut upgraded: Option<(Address, Hash, Hash, bool, u64)> = None;
     let (mut w, mut frame) = match &tx.body.kind {
-        TxKind::Deploy { code, input, gas } => {
+        TxKind::Deploy {
+            code,
+            input,
+            gas,
+            admin,
+        } => {
             let addr = vm::contract_address(&from, nonce);
             let code_hash = sha3(code);
             let upfront = vm::GAS_DEPLOY_BASE + code.len() as u64 * vm::GAS_DEPLOY_BYTE;
@@ -1242,6 +1310,8 @@ fn apply_contract_tx(
                         code_hash,
                         deployer: from,
                         height,
+                        admin: *admin,
+                        upgraded_at: 0,
                     },
                 );
                 world
@@ -1277,6 +1347,44 @@ fn apply_contract_tx(
             *gas,
             Some(method),
         ),
+        TxKind::Upgrade {
+            contract,
+            code,
+            input,
+            gas,
+        } => {
+            // swap the code in, run the new code's `migrate` (if any); put the old code back if
+            // anything fails
+            let new_hash = sha3(code);
+            let new_code = !world.code.contains_key(&new_hash);
+            if new_code {
+                world
+                    .code
+                    .insert(new_hash, std::sync::Arc::new(code.clone()));
+            }
+            let info = world.contracts.get_mut(contract).unwrap();
+            upgraded = Some((
+                *contract,
+                info.code_hash,
+                new_hash,
+                new_code,
+                info.upgraded_at,
+            ));
+            info.code_hash = new_hash;
+            info.upgraded_at = height;
+            let upfront = vm::GAS_DEPLOY_BASE + code.len() as u64 * vm::GAS_DEPLOY_BYTE;
+            vm::run_entry(
+                world,
+                *contract,
+                from,
+                0,
+                None,
+                input.clone(),
+                *gas,
+                upfront,
+                vm::Entry::Migrate,
+            )
+        }
         _ => unreachable!(),
     };
     // apply the coin movements; one that cannot be applied (needs a balance above u64) undoes all
@@ -1314,6 +1422,16 @@ fn apply_contract_tx(
             w.code.remove(&code_hash);
         }
     }
+    if !frame.ok
+        && let Some((addr, old_hash, new_hash, new_code, old_at)) = upgraded
+    {
+        let info = w.contracts.get_mut(&addr).unwrap();
+        info.code_hash = old_hash;
+        info.upgraded_at = old_at;
+        if new_code {
+            w.code.remove(&new_hash);
+        }
+    }
     let events = if frame.ok { w.take_events() } else { vec![] };
     let (accounts, contracts, code, storage) = w.into_parts();
     s.accounts = accounts;
@@ -1330,7 +1448,10 @@ fn apply_contract_tx(
         ret: frame.ret,
         events,
         error: frame.error,
-        contract: created.filter(|_| frame.ok).map(|c| c.0),
+        contract: created
+            .map(|c| c.0)
+            .or(upgraded.map(|u| u.0))
+            .filter(|_| frame.ok),
     });
     Ok(())
 }
@@ -1353,7 +1474,7 @@ pub fn view_call(
     if !s.v3.contracts.contains_key(contract) {
         return Err("no contract at this address");
     }
-    if method.is_empty() || method == "init" || method.len() > vm::MAX_METHOD_BYTES {
+    if !vm::callable(method) || method.len() > vm::MAX_METHOD_BYTES {
         return Err("bad method name");
     }
     if input.len() > vm::MAX_INPUT_BYTES {

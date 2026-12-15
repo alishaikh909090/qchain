@@ -1,5 +1,23 @@
 # Release notes
 
+## v0.19.0 — contract upgrades
+
+Not audited. **Changes protocol 3** (the `Deploy` encoding and the contract record), before any public
+network ran it: protocol-3 chains made by v0.18.x do not replay under v0.19. Protocols 1 and 2 are
+unchanged.
+
+- `Deploy` gains `admin: Option<Address>`; without one a contract is immutable forever.
+- New transaction kinds: `Upgrade` (12, admin only) replaces a contract's code, keeping its address,
+  storage and coins, and runs the new code's optional `migrate`; a failed upgrade keeps the old code.
+  `SetAdmin` (13, admin only) hands the role to another address or gives it up for good.
+- `init` and `migrate` cannot be called by transactions, views or other contracts.
+- CLI `qchain deploy --admin`, `qchain upgrade`, `qchain set-admin`; the wallet can deploy upgradeable
+  contracts; the explorer shows for every contract whether and by whom it can be upgraded, and when its
+  code last changed. New example `counter_v2`.
+- Tests: 4 new unit tests, the `contract_exec` fuzz target upgrades and gives up admin roles, live
+  upgrade steps in `testnet-contracts.sh`, the new encodings in the conformance vectors (52 JavaScript
+  checks).
+
 ## v0.18.2 — copying the state is O(1)
 
 Not audited. No consensus change: encodings, state roots and test vectors are identical to v0.18.1.

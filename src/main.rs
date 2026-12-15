@@ -225,6 +225,42 @@ enum Cmd {
         /// remember the address as <dir>/contracts/<NAME> (then use --contract NAME)
         #[arg(long)]
         name: Option<String>,
+        /// let this wallet (name or hex) replace the code later; without it nobody ever can
+        #[arg(long)]
+        admin: Option<String>,
+    },
+    /// Contracts: replace a contract's code, keeping its storage (only its admin can)
+    Upgrade {
+        #[arg(long, default_value = "net")]
+        dir: PathBuf,
+        #[arg(long)]
+        node: String,
+        #[arg(long)]
+        from: String,
+        #[arg(long)]
+        contract: String,
+        /// the new .wasm file
+        #[arg(long)]
+        wasm: PathBuf,
+        /// input for the new code's `migrate` (same forms as for call)
+        #[arg(long = "arg")]
+        args: Vec<String>,
+        #[arg(long, default_value_t = 2_000_000)]
+        gas: u64,
+    },
+    /// Contracts: give the admin role to another wallet, or "none" to make the contract immutable
+    SetAdmin {
+        #[arg(long, default_value = "net")]
+        dir: PathBuf,
+        #[arg(long)]
+        node: String,
+        #[arg(long)]
+        from: String,
+        #[arg(long)]
+        contract: String,
+        /// wallet name, 64-hex address, or none
+        #[arg(long)]
+        admin: String,
     },
     /// Contracts: call a method (changes state; costs gas)
     Call {
@@ -516,7 +552,33 @@ fn main() {
             args,
             gas,
             name,
-        } => client::deploy(&dir, &node, &from, &wasm, &args, gas, name.as_deref()),
+            admin,
+        } => client::deploy(
+            &dir,
+            &node,
+            &from,
+            &wasm,
+            &args,
+            gas,
+            name.as_deref(),
+            admin.as_deref(),
+        ),
+        Cmd::Upgrade {
+            dir,
+            node,
+            from,
+            contract,
+            wasm,
+            args,
+            gas,
+        } => client::upgrade(&dir, &node, &from, &contract, &wasm, &args, gas),
+        Cmd::SetAdmin {
+            dir,
+            node,
+            from,
+            contract,
+            admin,
+        } => client::set_admin(&dir, &node, &from, &contract, &admin),
         Cmd::Call {
             dir,
             node,

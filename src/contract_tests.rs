@@ -73,6 +73,7 @@ impl Net {
                 code: code.to_vec(),
                 input: input.to_vec(),
                 gas: GAS,
+                admin: None,
             },
             vm::gas_fee(GAS),
         );
@@ -233,6 +234,7 @@ fn deploy_failures_create_no_contract() {
             code: COUNTER.to_vec(),
             input: vec![],
             gas: 1_000,
+            admin: None,
         },
         1,
     );
@@ -290,6 +292,7 @@ fn invalid_contract_transactions_are_refused() {
         code: vec![0; vm::MAX_CODE_BYTES + 1],
         input: vec![],
         gas: GAS,
+        admin: None,
     };
     assert!(matches!(try_tx(n.tx(0, big, 2)), Err(Reject::TooLarge)));
     // protocol 2 chains have no contracts
@@ -347,6 +350,7 @@ fn block_gas_and_byte_budgets() {
                     code: vec![0; vm::MAX_CODE_BYTES],
                     input: vec![],
                     gas: 1,
+                    admin: None,
                 },
                 1,
                 i,
@@ -584,6 +588,8 @@ fn run_code(code: &[u8], storage: Arc<vm::Storage>, input: Vec<u8>, gas: u64) ->
             code_hash: h,
             deployer: [1; 32],
             height: 0,
+            admin: None,
+            upgraded_at: 0,
         },
     );
     w.storage.put_back([2; 32], storage, std::iter::empty());
@@ -1086,4 +1092,210 @@ fn state_copy_cost() {
             "{n:>8} accounts: copy {copy:?} (BTreeMap {plain_copy:?}); block of 300 changes incl. copy and root {block:?}; one update {upd:?} (BTreeMap {plain_upd:?}, both incl. a SHA3)"
         );
     }
+}
+
+// ---- upgrades ----
+
+const COUNTER_V2: &[u8] = include_bytes!("../contracts/build/counter_v2.wasm");
+
+impl Net {
+    fn deploy_admin(&mut self, u: usize, code: &[u8], admin: Option<Address>) -> Address {
+        let nonce = self.c.state.acct(&self.addr(u)).nonce;
+        let tx = self.tx(
+            u,
+            TxKind::Deploy {
+                code: code.to_vec(),
+                input: vec![],
+                gas: GAS,
+                admin,
+            },
+            vm::gas_fee(GAS),
+        );
+        assert!(self.run(tx).ok);
+        vm::contract_address(&self.addr(u), nonce)
+    }
+    fn upgrade_tx(&self, u: usize, c: &Address, code: &[u8]) -> Tx {
+        self.tx(
+            u,
+            TxKind::Upgrade {
+                contract: *c,
+                code: code.to_vec(),
+                input: vec![],
+                gas: GAS,
+            },
+            vm::gas_fee(GAS),
+        )
+    }
+    fn refused(&self, t: &Tx) -> Option<Reject> {
+        let mut s = self.c.state.clone();
+        apply_tx(&mut s, t, CID, &[0; 32], 1).err()
+    }
+}
+
+#[test]
+fn contracts_are_immutable_unless_deployed_with_an_admin() {
+    let mut n = Net::new(3);
+    let fixed = n.deploy_admin(0, COUNTER, None);
+    assert_eq!(n.c.state.v3.contracts[&fixed].admin, None);
+    assert!(matches!(
+        n.refused(&n.upgrade_tx(0, &fixed, COUNTER_V2)),
+        Some(Reject::NotAdmin)
+    ));
+    // nor can anyone take the admin role of a contract that has none
+    let t = n.tx(
+        0,
+        TxKind::SetAdmin {
+            contract: fixed,
+            admin: Some(n.addr(0)),
+        },
+        1,
+    );
+    assert!(matches!(n.refused(&t), Some(Reject::NotAdmin)));
+    // an upgrade of an address without a contract is refused the same way
+    assert!(matches!(
+        n.refused(&n.upgrade_tx(0, &[3; 32], COUNTER_V2)),
+        Some(Reject::NotAdmin)
+    ));
+}
+
+#[test]
+fn admin_upgrades_keep_storage_and_coins() {
+    let mut n = Net::new(3);
+    let alice = n.addr(0);
+    let c = n.deploy_admin(0, COUNTER, Some(alice));
+    for _ in 0..3 {
+        assert!(n.call(1, &c, "increment", b"", 0).ok);
+    }
+    let tx = n.tx(2, TxKind::Transfer { to: c, amount: 77 }, 1);
+    n.block(&[tx]);
+    // the old code has no `add`
+    assert_eq!(n.call(1, &c, "add", &u64le(10), 0).error, "no such method");
+    // bob is not the admin
+    assert!(matches!(
+        n.refused(&n.upgrade_tx(1, &c, COUNTER_V2)),
+        Some(Reject::NotAdmin)
+    ));
+    let old_hash = n.c.state.v3.contracts[&c].code_hash;
+    let r = n.run(n.upgrade_tx(0, &c, COUNTER_V2));
+    assert!(r.ok, "{}", r.error);
+    assert_eq!(r.contract, Some(c));
+    assert_eq!(r.events[0].topic, b"Migrated");
+    assert_eq!(r.events[0].data, u64le(3), "migrate saw the old storage");
+    let info = n.c.state.v3.contracts[&c].clone();
+    assert_eq!(info.code_hash, sha3(COUNTER_V2));
+    assert_eq!(info.upgraded_at, n.c.height());
+    assert!(
+        n.c.state.v3.code.contains_key(&old_hash),
+        "old code stays stored"
+    );
+    // same storage, same coins, new method
+    assert_eq!(n.view_u64(&c, "count", b""), 3);
+    assert_eq!(n.balance(&c), 77);
+    let r = n.call(1, &c, "add", &u64le(10), 0);
+    assert_eq!((r.ok, r.ret.clone()), (true, u64le(13)));
+    // `migrate` cannot be called afterwards, by a transaction, a view or another contract
+    let call = |m: &str| TxKind::Call {
+        contract: c,
+        method: m.into(),
+        input: vec![],
+        amount: 0,
+        gas: GAS,
+    };
+    assert!(matches!(
+        n.refused(&n.tx(1, call("migrate"), 2)),
+        Some(Reject::BadMethod)
+    ));
+    assert!(view_call(&n.c.state, &c, "migrate", vec![], [0; 32], 1).is_err());
+    let src = caller_wat(
+        7,
+        "migrate",
+        "(i64.const 0)",
+        0,
+        r#"(func (export "ok") (call $status (call $do)))"#,
+    );
+    let (callr, _) = n.deploy(0, &wat(&src), b"");
+    let r = n.call(1, &callr, "ok", &c, 0);
+    assert_eq!(status(&r), vm::CALL_FAILED);
+}
+
+#[test]
+fn failed_upgrades_change_nothing() {
+    let mut n = Net::new(3);
+    let alice = n.addr(0);
+    let c = n.deploy_admin(0, COUNTER, Some(alice));
+    assert!(n.call(1, &c, "increment", b"", 0).ok);
+    let before = n.c.state.v3.contracts[&c].clone();
+    let codes = n.c.state.v3.code.len();
+    // code that does not compile
+    let r = n.run(n.upgrade_tx(0, &c, b"junk"));
+    assert_eq!((r.ok, r.error.as_str()), (false, "invalid code"));
+    // a migrate that aborts (and writes before it does)
+    let bad = wat(
+        r#"(module (import "env" "storage_write" (func $w (param i32 i32 i32 i32)))
+             (import "env" "abort" (func $a (param i32 i32)))
+             (memory (export "memory") 1) (data (i32.const 0) "count")
+             (func (export "migrate") (call $w (i32.const 0) (i32.const 5) (i32.const 0) (i32.const 8))
+               (call $a (i32.const 0) (i32.const 5))))"#,
+    );
+    let r = n.run(n.upgrade_tx(0, &c, &bad));
+    assert_eq!(r.error, "abort: count");
+    assert_eq!(n.c.state.v3.contracts[&c], before);
+    assert_eq!(n.c.state.v3.code.len(), codes, "new code removed again");
+    assert_eq!(n.view_u64(&c, "count", b""), 1, "storage untouched");
+    assert_eq!(
+        n.call(1, &c, "increment", b"", 0).ret,
+        u64le(2),
+        "old code still runs"
+    );
+}
+
+#[test]
+fn admin_role_can_move_or_be_given_up() {
+    let mut n = Net::new(3);
+    let (alice, bob) = (n.addr(0), n.addr(1));
+    let c = n.deploy_admin(0, COUNTER, Some(alice));
+    let set = |n: &Net, u: usize, a: Option<Address>| {
+        n.tx(
+            u,
+            TxKind::SetAdmin {
+                contract: c,
+                admin: a,
+            },
+            1,
+        )
+    };
+    let t = set(&n, 0, Some(bob));
+    n.block(&[t]);
+    assert_eq!(n.c.state.v3.contracts[&c].admin, Some(bob));
+    assert!(matches!(
+        n.refused(&n.upgrade_tx(0, &c, COUNTER_V2)),
+        Some(Reject::NotAdmin)
+    ));
+    assert!(n.run(n.upgrade_tx(1, &c, COUNTER_V2)).ok);
+    // bob gives it up: nobody can change the code again, bob included
+    let t = set(&n, 1, None);
+    n.block(&[t]);
+    assert_eq!(n.c.state.v3.contracts[&c].admin, None);
+    assert!(matches!(
+        n.refused(&n.upgrade_tx(1, &c, COUNTER)),
+        Some(Reject::NotAdmin)
+    ));
+    assert!(matches!(
+        n.refused(&set(&n, 1, Some(bob))),
+        Some(Reject::NotAdmin)
+    ));
+    // the mempool check sees an admin change too (it decides who may upgrade next)
+    let mut n2 = Net::new(3);
+    let c2 = n2.deploy_admin(0, COUNTER, Some(n2.addr(0)));
+    let mut s = n2.c.state.clone();
+    let give = n2.tx(
+        0,
+        TxKind::SetAdmin {
+            contract: c2,
+            admin: Some(n2.addr(1)),
+        },
+        1,
+    );
+    apply_tx_envelope(&mut s, &give, CID, &[0; 32], 1).unwrap();
+    assert_eq!(s.v3.contracts[&c2].admin, Some(n2.addr(1)));
 }

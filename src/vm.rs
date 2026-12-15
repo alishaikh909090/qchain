@@ -141,6 +141,16 @@ pub struct ContractInfo {
     pub deployer: Address,
     /// Height of the block that deployed it.
     pub height: u64,
+    /// Who may replace its code (`Upgrade`); None = nobody, ever.
+    pub admin: Option<Address>,
+    /// Height of the block that last replaced its code (0 = never).
+    pub upgraded_at: u64,
+}
+
+/// Can a transaction or another contract call this method? `init` runs only at deploy and
+/// `migrate` only at upgrade.
+pub fn callable(method: &str) -> bool {
+    !method.is_empty() && method != "init" && method != "migrate"
 }
 
 impl crate::smt::Leaf for ContractInfo {
@@ -281,6 +291,8 @@ impl World {
 pub enum Entry<'a> {
     /// Deploy: run the export `init` if the module has one.
     Init,
+    /// Upgrade: run the new code's export `migrate` if it has one.
+    Migrate,
     /// Call: run this export; it must exist and take and return nothing.
     Method(&'a str),
 }
@@ -711,10 +723,10 @@ fn linker() -> &'static Linker<Host> {
                     gas as u64
                 };
                 let world = c.data_mut().world.take().unwrap();
-                let entry = if method.is_empty() || method == "init" {
-                    None // never runs `init` again; fails like a missing method
-                } else {
+                let entry = if callable(&method) {
                     Some(method.as_str())
+                } else {
+                    None // never runs `init` or `migrate`; fails like a missing method
                 };
                 let (world, f) = run(world, to, me, amount, Some(me), input, give, entry);
                 c.data_mut().world = Some(world);
@@ -900,15 +912,17 @@ pub fn run_entry(
             })?;
         let name = match entry {
             Entry::Init => "init",
+            Entry::Migrate => "migrate",
             Entry::Method(m) => m,
         };
+        let optional = matches!(entry, Entry::Init | Entry::Migrate);
         if name.is_empty() {
             return Err((None, "no such method"));
         }
         let f = match inst.get_typed_func::<(), ()>(&store, name) {
             Ok(f) => f,
-            Err(_) if matches!(entry, Entry::Init) && inst.get_export(&store, "init").is_none() => {
-                return Ok(()); // no constructor
+            Err(_) if optional && inst.get_export(&store, name).is_none() => {
+                return Ok(()); // no constructor / migration
             }
             Err(_) => return Err((None, "no such method")),
         };

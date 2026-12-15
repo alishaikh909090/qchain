@@ -66,6 +66,17 @@ fn compute(tx_sig: &[u8], vote_sig: &[u8]) -> Value {
         code: b"\0asm\x01\0\0\0".to_vec(),
         input: b"hi".to_vec(),
         gas: 2_000_000,
+        admin: Some([0x22; 32]),
+    };
+    let upgrade = TxKind::Upgrade {
+        contract: [0x11; 32],
+        code: b"\0asm\x01\0\0\0".to_vec(),
+        input: vec![9],
+        gas: 3_000_000,
+    };
+    let set_admin = TxKind::SetAdmin {
+        contract: [0x11; 32],
+        admin: None,
     };
     let smt_entries: std::collections::BTreeMap<Hash, Hash> = (0u64..5)
         .map(|i| (sha3(&i.to_le_bytes()), sha3(&(i + 100).to_le_bytes())))
@@ -143,8 +154,12 @@ fn compute(tx_sig: &[u8], vote_sig: &[u8]) -> Value {
             "tree_key_account_of_key_1": h(&crate::smt::tree_key(1, &key(1).address())),
         },
         "contracts": {
-            "deploy": {"code": "0061736d01000000", "input": h(b"hi"), "gas": 2_000_000,
+            "deploy": {"code": "0061736d01000000", "input": h(b"hi"), "gas": 2_000_000, "admin": h(&[0x22; 32]),
                        "kind_encoding": h(&crate::codec::to_vec(&deploy).unwrap())},
+            "upgrade": {"contract": h(&[0x11; 32]), "code": "0061736d01000000", "input": "09", "gas": 3_000_000,
+                        "kind_encoding": h(&crate::codec::to_vec(&upgrade).unwrap())},
+            "set_admin_none": {"contract": h(&[0x11; 32]),
+                               "kind_encoding": h(&crate::codec::to_vec(&set_admin).unwrap())},
             "call": {"contract": h(&[0x11; 32]), "method": "transfer", "input": "010203", "amount": 5, "gas": 1_500_000,
                      "kind_encoding": h(&crate::codec::to_vec(&call).unwrap())},
             "contract_address": {"deployer_seed_byte": 1, "nonce": 7,

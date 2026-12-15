@@ -10,7 +10,7 @@ else
   RUSTC_BOOTSTRAP=1 cargo build --release -Zbuild-std=core,alloc --target wasm32-unknown-unknown
 fi
 mkdir -p build
-for n in counter token piggybank dripper; do
+for n in counter counter_v2 token piggybank dripper; do
   cp "target/wasm32-unknown-unknown/release/$n.wasm" "build/$n.wasm"
 done
 ( cd build && sha256sum *.wasm )

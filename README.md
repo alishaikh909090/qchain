@@ -1,4 +1,4 @@
-# qchain: post-quantum proof-of-stake L1 prototype (v0.18.2)
+# qchain: post-quantum proof-of-stake L1 prototype (v0.19.0)
 
 > Research prototype. **Not audited, not production-ready.** Read `docs/SECURITY.md` for assumptions and known limitations before relying on anything here.
 
@@ -20,6 +20,7 @@ Programs that live on the chain, written in Rust and compiled to WebAssembly. Ev
 in the same metered interpreter, so their results are final like any transfer.
 - Write: `contracts/` has the SDK and four examples (counter, token, a piggy bank that holds real coins, a token faucet that calls the token); guide in `contracts/README.md`
 - Contracts call contracts: the callee sees the caller as sender, a failed callee is undone on its own, no re-entrancy, at most 8 deep
+- Upgrades: immutable by default; a contract deployed with an admin can get new code (same address, storage and coins, optional `migrate`), and the admin role can be handed over or given up for good (`qchain upgrade`, `qchain set-admin`)
 - Use: `qchain deploy`, `qchain call`, `qchain view` (free read), the wallet's Contracts tab, or the HTTP API (`/api/contract`, `/api/receipt`, `/api/view`); the explorer shows each contract's code, storage and calls
 - Gas: fee ≥ 1 coin per 1,000,000 gas, at most 20 M per transaction and 100 M per block; a failing call pays its fee and changes nothing else
 - Deterministic by construction: pinned interpreter (wasmi 2.0.6), eager compilation, no floating point, 1 MiB memory, receipts in the state root (rules in `docs/PROTOCOL_SPEC.md` §16)
@@ -106,7 +107,7 @@ Full internal pre-audit review, fixed and open findings: docs/AUDIT_PREP.md
 - `init --validators N` generates every genesis key on one machine (testnet only); use `init --pubkeys` so each operator keeps their own key
 - Validator set capped at 100; protocol-1 chains still pay delegators one by one each block (protocol 2 and later use a reward index)
 - Anchors are published manually; one is on Bitcoin testnet4, none on mainnet. Confirmation is checked by SPV proof (see above), not by a full Bitcoin node
-- Contracts (protocol 3): gas table benchmarked on one machine only; no contract upgrades
+- Contracts (protocol 3): gas table benchmarked on one machine only
 - Consensus: lock violations (amnesia) are not slashable; large validator sets need vote aggregation (full list in docs/SECURITY.md)
 - Blocks are capped at 1,000 txs by consensus (honest leaders propose at most 300). Load tests so far are one 2-core machine; see docs/WHITEPAPER.md section 9
 - Signatures are still 3.3 KB each; see COMPRESSION.md (votes now stored once; next ML-DSA-44, Falcon, then STARK aggregation)

@@ -468,16 +468,7 @@ fn print_receipt(c: &mut Conn, id: Hash) -> bool {
     r.ok
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn deploy(
-    dir: &Path,
-    node: &str,
-    from: &str,
-    wasm: &Path,
-    args: &[String],
-    gas: u64,
-    name: Option<&str>,
-) {
+fn read_contract(wasm: &Path) -> Vec<u8> {
     let code = fs::read(wasm).unwrap_or_else(|e| {
         eprintln!("cannot read {}: {e}", wasm.display());
         std::process::exit(2)
@@ -490,6 +481,23 @@ pub fn deploy(
         );
         std::process::exit(2);
     }
+    code
+}
+
+/// `admin`: who may upgrade the contract later (wallet name or hex), None = nobody.
+#[allow(clippy::too_many_arguments)]
+pub fn deploy(
+    dir: &Path,
+    node: &str,
+    from: &str,
+    wasm: &Path,
+    args: &[String],
+    gas: u64,
+    name: Option<&str>,
+    admin: Option<&str>,
+) {
+    let code = read_contract(wasm);
+    let admin = admin.map(|a| resolve(dir, a));
     let g = load_genesis(dir);
     let k = wallet(dir, from);
     let nonce = Conn::open(node, &Keypair::generate(), g.chain_id)
@@ -503,7 +511,12 @@ pub fn deploy(
         dir,
         node,
         from,
-        TxKind::Deploy { code, input, gas },
+        TxKind::Deploy {
+            code,
+            input,
+            gas,
+            admin,
+        },
         crate::vm::gas_fee(gas),
         &format!("deploy {} from {from}", wasm.display()),
     ) else {
@@ -513,6 +526,10 @@ pub fn deploy(
         std::process::exit(1);
     }
     println!("  contract address {}", hex::encode(addr));
+    match admin {
+        Some(a) => println!("  upgradeable by {}", hex::encode(a)),
+        None => println!("  immutable: nobody can change its code"),
+    }
     if let Some(n) = name {
         fs::create_dir_all(dir.join("contracts")).unwrap();
         fs::write(dir.join("contracts").join(n), hex::encode(addr)).unwrap();
@@ -550,6 +567,61 @@ pub fn call(
         std::process::exit(1)
     };
     if !print_receipt(&mut c, id) {
+        std::process::exit(1);
+    }
+}
+
+/// Replace a contract's code (sender must be its admin); runs the new code's `migrate`.
+pub fn upgrade(
+    dir: &Path,
+    node: &str,
+    from: &str,
+    contract: &str,
+    wasm: &Path,
+    args: &[String],
+    gas: u64,
+) {
+    let addr = resolve_contract(dir, contract);
+    let code = read_contract(wasm);
+    let Some((id, mut c)) = submit_tx(
+        dir,
+        node,
+        from,
+        TxKind::Upgrade {
+            contract: addr,
+            code,
+            input: encode_args(dir, args),
+            gas,
+        },
+        crate::vm::gas_fee(gas),
+        &format!("upgrade {contract} to {} from {from}", wasm.display()),
+    ) else {
+        std::process::exit(1)
+    };
+    if !print_receipt(&mut c, id) {
+        std::process::exit(1);
+    }
+}
+
+/// Hand a contract's admin role to `admin` (wallet name or hex), or give it up ("none").
+pub fn set_admin(dir: &Path, node: &str, from: &str, contract: &str, admin: &str) {
+    let addr = resolve_contract(dir, contract);
+    let new = (admin != "none").then(|| resolve(dir, admin));
+    let label = match new {
+        Some(a) => format!("make {} admin of {contract}", hex::encode(a)),
+        None => format!("make {contract} immutable for good"),
+    };
+    if !submit(
+        dir,
+        node,
+        from,
+        TxKind::SetAdmin {
+            contract: addr,
+            admin: new,
+        },
+        1,
+        &label,
+    ) {
         std::process::exit(1);
     }
 }

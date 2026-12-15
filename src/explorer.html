@@ -184,7 +184,7 @@ const addr = (a, label, n = 8, m = 6) => `<a${label ? '' : ' class="mono"'} href
 const blk = (h) => `<a href="#/block/${h}">${fmt(h)}</a>`;
 const txl = (id, full, n = 10, m = 6) => `<a class="mono" href="#/tx/${esc(id)}" title="${esc(id)}">${esc(full ? id : short(id, n, m))}</a>`;
 const finalBadge = (extra) => `<span class="badge final" title="Signed by validators holding more than 2/3 of the stake; cannot be reversed">✓ Final${extra ? ', ' + extra : ''}</span>`;
-const TYPES = {transfer:'Transfer', stake:'Stake', unstake:'Unstake', unjail:'Unjail', delegate:'Delegate', undelegate:'Undelegate', set_commission:'Set commission', evidence:'Double-sign evidence', proposal_evidence:'Double-proposal evidence', claim_rewards:'Claim rewards', deploy:'Contract deploy', call:'Contract call'};
+const TYPES = {transfer:'Transfer', stake:'Stake', unstake:'Unstake', unjail:'Unjail', delegate:'Delegate', undelegate:'Undelegate', set_commission:'Set commission', evidence:'Double-sign evidence', proposal_evidence:'Double-proposal evidence', claim_rewards:'Claim rewards', deploy:'Contract deploy', call:'Contract call', upgrade:'Contract upgrade', set_admin:'Contract admin change'};
 const typeName = (k) => TYPES[k.type] || k.type;
 const amountOf = (k) => k.amount !== undefined && k.type !== 'set_commission' ? k.amount : null;
 const toOf = (k) => k.to || k.offender || null;
@@ -388,14 +388,16 @@ const showBytes = (h, text) => !h ? '<span class="muted">nothing</span>'
   : `<span class="mono">0x${esc(h)}</span>${h.length === 16 ? ` <span class="muted">= ${fmt(Number(BigInt.asUintN(64, BigInt('0x' + h.match(/../g).reverse().join('')))))} as a number</span>` : ''}${text ? ` <span class="muted">= "${esc(text)}"</span>` : ''}`;
 function contractTx(t) {
   const k = t.kind;
-  if (k.type !== 'deploy' && k.type !== 'call') return '';
+  if (k.type === 'set_admin') return `<section class="card"><h2>Contract</h2><dl class="kv"><dt>Contract</dt><dd>${addr(k.to, null, 12, 8)}</dd><dt>New admin</dt><dd>${k.admin ? who(k.admin) : '<b>nobody</b>: the code can never change again'}</dd></dl></section>`;
+  if (k.type !== 'deploy' && k.type !== 'call' && k.type !== 'upgrade') return '';
   const r = t.receipt;
   const result = !r ? (t.pending ? '<span class="badge pending">Not run yet</span>' : '<span class="muted">receipt not kept by this node</span>')
     : r.ok ? '<span class="badge final">Succeeded</span>' : `<span class="badge bad">Failed</span> ${esc(r.error)} <span class="muted">(nothing changed except the fee)</span>`;
   return `<section class="card"><h2>Contract</h2><dl class="kv">
     <dt>Result</dt><dd>${result}</dd>
-    ${k.type === 'call' ? `<dt>Method</dt><dd class="mono">${esc(k.method)}</dd>` : `<dt>Code</dt><dd>${fmt(k.code_bytes)} bytes of WebAssembly <span class="muted mono">sha3 ${esc(k.code_hash)}</span></dd>`}
-    ${r && r.contract ? `<dt>Created contract</dt><dd>${addr(r.contract, null, 12, 8)}</dd>` : ''}
+    ${k.type === 'call' ? `<dt>Method</dt><dd class="mono">${esc(k.method)}</dd>` : `<dt>${k.type === 'upgrade' ? 'New code' : 'Code'}</dt><dd>${fmt(k.code_bytes)} bytes of WebAssembly <span class="muted mono">sha3 ${esc(k.code_hash)}</span></dd>`}
+    ${k.type === 'deploy' ? `<dt>Upgrades</dt><dd>${k.admin ? 'allowed, by ' + who(k.admin) : 'none: the code can never change'}</dd>` : ''}
+    ${r && r.contract ? `<dt>${k.type === 'upgrade' ? 'Upgraded contract' : 'Created contract'}</dt><dd>${addr(r.contract, null, 12, 8)}</dd>` : ''}
     <dt>Input</dt><dd>${showBytes(k.input)}</dd>
     <dt>Gas</dt><dd>${r ? fmt(r.gas_used) + ' used of ' : ''}${fmt(k.gas)} bought</dd>
     ${r && r.ok ? `<dt>Returned</dt><dd>${showBytes(r.return, r.return_text)}</dd>` : ''}
@@ -417,7 +419,8 @@ function contractCard(c) {
   }, 0);
   return `<section class="card"><h2>Contract</h2><dl class="kv">
     <dt>Deployed by</dt><dd>${who(c.deployer)} at block ${blk(c.deployed_at)}</dd>
-    <dt>Code</dt><dd>${fmt(c.code_bytes)} bytes of WebAssembly <span class="muted mono">sha3 ${esc(c.code_hash)}</span></dd>
+    <dt>Code</dt><dd>${fmt(c.code_bytes)} bytes of WebAssembly <span class="muted mono">sha3 ${esc(c.code_hash)}</span>${c.upgraded_at ? ` <span class="muted">(replaced at block ${blk(c.upgraded_at)})</span>` : ''}</dd>
+    <dt>Upgrades</dt><dd>${c.admin ? 'its code can be replaced by ' + who(c.admin) : '<b>immutable</b>: nobody can change its code'}</dd>
     <dt>Storage</dt><dd>${fmt(c.storage_entries)} ${c.storage_entries === 1 ? 'entry' : 'entries'}, ${fmt(c.storage_bytes)} bytes</dd>
     ${c.storage.length ? `<dt>Entries</dt><dd>${c.storage.slice(0, 20).map((x) => `<div class="mono" style="font-size:12px">${esc(x.key_text || x.key)} = ${esc(x.value)}</div>`).join('')}${c.storage_entries > 20 ? '<div class="muted">…</div>' : ''}</dd>` : ''}
   </dl>

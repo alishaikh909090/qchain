@@ -72,12 +72,13 @@ pub extern "C" fn increment() {             // a method: takes and returns nothi
 
 Examples in `examples/`: **counter**, **token** (fixed-supply fungible token: `transfer`,
 `balance_of`, `name`, `total_supply`), **piggybank** (holds real coins: `deposit` with coins
-attached, `withdraw` your own) and **dripper** (a token faucet that calls the token).
+attached, `withdraw` your own), **dripper** (a token faucet that calls the token) and
+**counter_v2** (an upgrade of counter).
 
 ## Building
 
     rustup target add wasm32-unknown-unknown
-    ./build.sh            # writes build/counter.wasm, token.wasm, piggybank.wasm, dripper.wasm
+    ./build.sh            # writes build/counter.wasm, counter_v2.wasm, token.wasm, piggybank.wasm, dripper.wasm
 
 Without the wasm target, `build.sh` compiles Rust's core library from source instead (needs the
 `rust-src` component). The `.wasm` files in `build/` are the ones the tests and `qchain selftest` use.
@@ -95,10 +96,27 @@ Without the wasm target, `build.sh` compiles Rust's core library from source ins
 print the receipt: success or the error, gas used, returned bytes and events.
 
 The browser wallet (`/wallet`, Contracts tab) does the same: read for free, call, or deploy a `.wasm`
-file. The explorer shows each contract's code, storage and transactions, and can read it.
+file (optionally upgradeable by you). The explorer shows each contract's code, storage and transactions, and can read it.
 
 HTTP API: `GET /api/contract/<address>`, `GET /api/receipt/<tx id>`, and
 `POST /api/view {"contract": "...", "method": "...", "input": "<hex>", "caller": "<optional>"}`.
+
+## Upgrades
+
+A contract is **immutable** unless it is deployed with an admin:
+
+    qchain deploy  --dir net --node 127.0.0.1:9100 --from alice --wasm build/counter.wasm --admin alice --name ctr
+    qchain upgrade --dir net --node 127.0.0.1:9100 --from alice --contract ctr --wasm build/counter_v2.wasm
+    qchain set-admin --dir net --node 127.0.0.1:9100 --from alice --contract ctr --admin none
+
+- Only the admin can upgrade. The new code takes over the same address, storage and coins.
+- If the new code exports `migrate`, it runs once during the upgrade (with `--arg` input); if it fails,
+  or the code does not compile, the old code stays. Nobody can call `migrate` (or `init`) otherwise.
+- `set-admin` hands the role to another wallet, or `none` gives it up for good: after that the code
+  can never change. The explorer shows for every contract whether it can be upgraded, and by whom.
+- An upgradeable contract means trusting its admin, who can change what it does. Users should check.
+
+The **counter_v2** example is an upgrade of counter that keeps the count and adds `add`.
 
 ## When a call fails
 

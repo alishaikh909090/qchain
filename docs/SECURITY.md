@@ -1,4 +1,4 @@
-# Security assumptions and known limitations (v0.18.2)
+# Security assumptions and known limitations (v0.19.0)
 
 qchain is a research prototype. It has **not** been independently audited. Nothing here is a claim of
 production readiness. This file lists what the design assumes and what is known to be missing.
@@ -79,8 +79,9 @@ Smart contracts (protocol 3, v0.18)
   hardware, and not reviewed from outside.
 - The state root is incremental (Merkle trees, v0.18.1) and copies of the state share structure (v0.18.2),
   so block cost follows what changed. The persistent-map library (`imbl`) is part of the consensus code.
-- Contracts can call contracts (no re-entrancy, depth 8). No contract upgrades, no storage rent. Unused gas
-  is not refunded.
+- Contracts can call contracts (no re-entrancy, depth 8). Contracts deployed with an admin can be
+  upgraded by that admin (users must trust the admin; the explorer shows it); without one they never
+  change. No storage rent. Unused gas is not refunded.
 - The SDK and example contracts are unaudited; a bug in a contract is the contract author's, and the chain
   will execute it exactly as written.
 

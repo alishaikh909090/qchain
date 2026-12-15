@@ -80,7 +80,9 @@ function writeKind(w, k) {
     case 'undelegate': return w.u32(5).raw(addr32(k.validator)).u64(amt(k.amount));
     case 'commission': return w.u32(6).u64(k.bps);
     case 'claim': return w.u32(9).raw(addr32(k.validator));
-    case 'deploy': return w.u32(10).vec(bytes(k.code)).vec(bytes(k.input)).u64(gasOf(k.gas));
+    case 'deploy': w.u32(10).vec(bytes(k.code)).vec(bytes(k.input)).u64(gasOf(k.gas)); return k.admin ? w.u8(1).raw(addr32(k.admin)) : w.u8(0);
+    case 'upgrade': return w.u32(12).raw(addr32(k.contract)).vec(bytes(k.code)).vec(bytes(k.input)).u64(gasOf(k.gas));
+    case 'set_admin': w.u32(13).raw(addr32(k.contract)); return k.admin ? w.u8(1).raw(addr32(k.admin)) : w.u8(0);
     case 'call': return w.u32(11).raw(addr32(k.contract)).vec(enc.encode(k.method)).vec(bytes(k.input)).u64(amt0(k.amount || 0)).u64(gasOf(k.gas));
     default: throw new Error('unknown transaction type');
   }

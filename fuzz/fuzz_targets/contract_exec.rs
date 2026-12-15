@@ -76,6 +76,7 @@ fn fixture() -> &'static Fixture {
                     code: code.to_vec(),
                     input,
                     gas: 2_000_000,
+                admin: None,
                 },
                 2,
             );
@@ -88,7 +89,7 @@ fn fixture() -> &'static Fixture {
         let t = tx(
             deployer,
             3,
-            TxKind::Deploy { code: DRIPPER.to_vec(), input: token.to_vec(), gas: 2_000_000 },
+            TxKind::Deploy { code: DRIPPER.to_vec(), input: token.to_vec(), gas: 2_000_000, admin: None },
             2,
         );
         apply_tx_sig_checked(&mut state, &t, CID, &keys[0].address(), 1).unwrap();
@@ -131,6 +132,7 @@ impl R<'_> {
 
 fn check(f: &Fixture, s: &mut State, t: &Tx) {
     let before = s.clone();
+    let receipts_before = s.v3.receipts.len();
     let mut twin = s.clone();
     let r = apply_tx_sig_checked(s, t, CID, &f.keys[0].address(), 2);
     let r2 = apply_tx_sig_checked(&mut twin, t, CID, &f.keys[0].address(), 2);
@@ -138,6 +140,10 @@ fn check(f: &Fixture, s: &mut State, t: &Tx) {
     assert_eq!(state_root(s), state_root(&twin), "same transaction, different result");
     match r {
         Err(_) => assert_eq!(*s, before, "refused transaction changed the state"),
+        Ok(()) if s.v3.receipts.len() == receipts_before => {
+            // only SetAdmin runs no code and leaves no receipt
+            assert!(matches!(t.body.kind, TxKind::SetAdmin { .. }), "no receipt");
+        }
         Ok(()) => {
             let rc = s.v3.receipts.last().expect("a contract tx leaves a receipt");
             if !rc.ok {
@@ -185,6 +191,7 @@ fuzz_target!(|data: &[u8]| {
                 code,
                 input: vec![m],
                 gas,
+                admin: (m & 1 == 1).then(|| user.address()),
             },
             vm::gas_fee(gas),
         );
@@ -217,6 +224,26 @@ fuzz_target!(|data: &[u8]| {
                     2,
                 );
             }
+            // upgrade it (to an example, or to itself), maybe after giving up the admin role:
+            // refused without the role, and a failed upgrade must change nothing but fee and nonce
+            if g & 1 == 1 {
+                let t = tx(user, nonce, TxKind::SetAdmin { contract: addr, admin: None }, 1);
+                check(f, &mut s, &t);
+                nonce = s.acct(&user.address()).nonce;
+            }
+            let code = match g % 4 {
+                0 => COUNTER.to_vec(),
+                1 => TOKEN.to_vec(),
+                2 => data[3..].to_vec(),
+                _ => b"not wasm".to_vec(),
+            };
+            let t = tx(
+                user,
+                nonce,
+                TxKind::Upgrade { contract: addr, code, input: vec![m], gas },
+                vm::gas_fee(gas),
+            );
+            check(f, &mut s, &t);
         }
         return;
     }

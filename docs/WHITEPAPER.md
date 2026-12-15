@@ -1,4 +1,4 @@
-# qchain technical whitepaper (v0.18.2)
+# qchain technical whitepaper (v0.19.0)
 
 Status: research prototype. Not audited, not production-ready, no real value should ever depend on it.
 This document describes what the code in this repository does; anything not implemented is listed in
@@ -79,6 +79,9 @@ coin balance, sees its caller, the coins sent and the block height, can pay out 
 bytes, record events, and call other contracts (the callee sees it as the caller; a failed callee is
 undone on its own; a contract that is already running cannot be called again, which rules out
 re-entrancy attacks; at most 8 contracts deep). It cannot read other contracts' storage directly.
+Contracts are immutable unless deployed with an admin, who may replace the code (same address,
+storage and coins; the new code's `migrate` runs once) and may hand the role on or give it up for
+good, after which the code can never change.
 
 What keeps validators in agreement: the interpreter is pinned to one version (its fuel costs are the
 gas schedule), modules are compiled eagerly so cost never depends on history, floating point and other

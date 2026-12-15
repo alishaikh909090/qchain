@@ -504,7 +504,9 @@ impl Node {
                 | TxKind::ClaimRewards { validator } => who.push(*validator),
                 TxKind::Evidence(e) => who.push(e.offender),
                 TxKind::ProposalEvidence(e) => who.push(e.offender),
-                TxKind::Call { contract, .. } => who.push(*contract),
+                TxKind::Call { contract, .. }
+                | TxKind::Upgrade { contract, .. }
+                | TxKind::SetAdmin { contract, .. } => who.push(*contract),
                 TxKind::Deploy { .. } => {
                     who.push(crate::vm::contract_address(&t.body.from, t.body.nonce))
                 }
@@ -1694,6 +1696,8 @@ impl Node {
                     "code_bytes": code,
                     "deployer": hex::encode(info.deployer),
                     "deployed_at": info.height,
+                    "admin": info.admin.map(hex::encode),
+                    "upgraded_at": (info.upgraded_at > 0).then_some(info.upgraded_at),
                     "balance": s.acct(&a).balance,
                     "storage_entries": st.len(),
                     "storage_bytes": st.iter().map(|(k, v)| k.len() + v.len()).sum::<usize>(),

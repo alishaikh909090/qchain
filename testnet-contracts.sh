@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Live smart contracts (protocol 3) on a 4-validator network: deploy a token, move tokens, read
 # them for free, see a failing call keep only its fee, park real coins in a contract and take them
-# back, let one contract call another, and check every node computed the same state (they would
-# stop finalizing otherwise).
+# back, let one contract call another, upgrade a contract as its admin, and check every node
+# computed the same state (they would stop finalizing otherwise).
 set -u
 FAILED=0
 ok() { echo "  PASS: $*"; }
@@ -75,7 +75,22 @@ echo "$l" | grep -q "u64: 900" && ok "read-only call through two contracts: 900 
 o=$($B call --dir $D --node $(N 0) --from bob --contract drip --method drip); echo "$o" | grep FAILED
 echo "$o" | grep -q "already dripped" && ok "second drip refused" || bad "dripped twice"
 
-hr "7. every validator agrees (same height, same state root)"
+hr "7. upgrades: only the admin can replace a contract's code, and the storage stays"
+$B deploy --dir $D --node $(N 0) --from alice --wasm $W/counter.wasm --admin alice --name ctr | grep -E "SUCCEEDED|upgradeable"
+$B call --dir $D --node $(N 0) --from bob --contract ctr --method increment | grep -E "SUCCEEDED|FAILED"
+$B call --dir $D --node $(N 0) --from bob --contract ctr --method increment | grep -E "SUCCEEDED|FAILED"
+o=$($B upgrade --dir $D --node $(N 1) --from bob --contract ctr --wasm $W/counter_v2.wasm 2>&1); echo "$o" | head -2
+echo "$o" | grep -q "NotAdmin" && ok "bob (not the admin) is refused" || bad "bob could upgrade"
+o=$($B upgrade --dir $D --node $(N 1) --from alice --contract ctr --wasm $W/counter_v2.wasm); echo "$o"
+echo "$o" | grep -q "contract SUCCEEDED" && echo "$o" | grep -q "event Migrated" && ok "alice upgraded it (migrate ran)" || bad "upgrade failed"
+o=$($B call --dir $D --node $(N 2) --from bob --contract ctr --method add --arg u64:5); echo "$o" | grep returned
+echo "$o" | grep -q "u64: 7" && ok "new method works on the old count (2 + 5 = 7)" || bad "storage lost or method missing"
+$B set-admin --dir $D --node $(N 0) --from alice --contract ctr --admin none | grep -E "FINALIZED|rejected"
+o=$($B upgrade --dir $D --node $(N 0) --from alice --contract ctr --wasm $W/counter.wasm 2>&1)
+echo "$o" | grep -q "NotAdmin" && ok "after giving up the admin role nobody can upgrade" || bad "still upgradeable"
+curl -s http://$(H 0)/api/contract/$(cat $D/contracts/ctr) | grep -q '"admin":null' && ok "explorer API shows it immutable" || bad "admin still set"
+
+hr "8. every validator agrees (same height, same state root)"
 sleep 3
 for i in 0 1 2 3; do $B status --dir $D --node $(N $i); done | tee $D/st.txt
 [ $(awk '{print $3}' $D/st.txt | sort -u | wc -l) -le 2 ] && ok "all nodes finalizing together" || bad "nodes diverged"

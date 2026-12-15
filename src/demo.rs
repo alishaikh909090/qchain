@@ -370,6 +370,7 @@ fn contracts_test() {
             code: token.to_vec(),
             input: init,
             gas,
+            admin: None,
         },
     );
     assert!(r.ok);
@@ -427,6 +428,7 @@ fn contracts_test() {
             code: spin.to_vec(),
             input: vec![],
             gas,
+            admin: None,
         },
     );
     assert!(r.ok);

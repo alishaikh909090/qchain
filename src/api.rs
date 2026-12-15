@@ -122,13 +122,37 @@ pub fn tx_json(t: &Tx) -> serde_json::Value {
         TxKind::ClaimRewards { validator } => {
             serde_json::json!({"type": "claim_rewards", "to": hex::encode(validator)})
         }
-        TxKind::Deploy { code, input, gas } => serde_json::json!({
+        TxKind::Deploy {
+            code,
+            input,
+            gas,
+            admin,
+        } => serde_json::json!({
             "type": "deploy",
             "to": hex::encode(crate::vm::contract_address(&t.body.from, t.body.nonce)),
             "code_bytes": code.len(),
             "code_hash": hex::encode(crate::crypto::sha3(code)),
             "input": hex::encode(input),
             "gas": gas,
+            "admin": admin.map(hex::encode),
+        }),
+        TxKind::Upgrade {
+            contract,
+            code,
+            input,
+            gas,
+        } => serde_json::json!({
+            "type": "upgrade",
+            "to": hex::encode(contract),
+            "code_bytes": code.len(),
+            "code_hash": hex::encode(crate::crypto::sha3(code)),
+            "input": hex::encode(input),
+            "gas": gas,
+        }),
+        TxKind::SetAdmin { contract, admin } => serde_json::json!({
+            "type": "set_admin",
+            "to": hex::encode(contract),
+            "admin": admin.map(hex::encode),
         }),
         TxKind::Call {
             contract,

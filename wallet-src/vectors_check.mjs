@@ -115,8 +115,13 @@ check('state root, protocol 3 (Merkle roots of accounts and validators, seven em
 check('genesis block hash, protocol 3', hex(sha3_256(header(root3))), g.protocol_3.genesis_block_hash);
 const C = V.contracts, vecb = (b) => cat(u64(b.length), b);
 const dep = C.deploy, cl = C.call;
-check('Deploy kind = u32 10 || vec(code) || vec(input) || u64 gas', hex(cat(u32(10), vecb(unhex(dep.code)), vecb(unhex(dep.input)), u64(dep.gas))), dep.kind_encoding);
-check('Deploy kind (wallet encoder)', hex(kindBytes({ type: 'deploy', code: dep.code, input: dep.input, gas: dep.gas })), dep.kind_encoding);
+check('Deploy kind = u32 10 || vec(code) || vec(input) || u64 gas || option(admin)', hex(cat(u32(10), vecb(unhex(dep.code)), vecb(unhex(dep.input)), u64(dep.gas), Uint8Array.of(1), unhex(dep.admin))), dep.kind_encoding);
+check('Deploy kind (wallet encoder)', hex(kindBytes({ type: 'deploy', code: dep.code, input: dep.input, gas: dep.gas, admin: dep.admin })), dep.kind_encoding);
+const up = C.upgrade, sa = C.set_admin_none;
+check('Upgrade kind = u32 12 || contract || vec(code) || vec(input) || u64 gas', hex(cat(u32(12), unhex(up.contract), vecb(unhex(up.code)), vecb(unhex(up.input)), u64(up.gas))), up.kind_encoding);
+check('Upgrade kind (wallet encoder)', hex(kindBytes({ type: 'upgrade', contract: up.contract, code: up.code, input: up.input, gas: up.gas })), up.kind_encoding);
+check('SetAdmin kind = u32 13 || contract || option(admin) (here none)', hex(cat(u32(13), unhex(sa.contract), Uint8Array.of(0))), sa.kind_encoding);
+check('SetAdmin kind (wallet encoder)', hex(kindBytes({ type: 'set_admin', contract: sa.contract, admin: null })), sa.kind_encoding);
 check('Call kind = u32 11 || contract || string(method) || vec(input) || u64 amount || u64 gas',
   hex(cat(u32(11), unhex(cl.contract), vecb(enc.encode(cl.method)), vecb(unhex(cl.input)), u64(cl.amount), u64(cl.gas))), cl.kind_encoding);
 check('Call kind (wallet encoder)', hex(kindBytes({ type: 'call', contract: cl.contract, method: cl.method, input: cl.input, amount: cl.amount, gas: cl.gas })), cl.kind_encoding);

@@ -1,6 +1,6 @@
-# qchain protocol specification (v0.18.2)
+# qchain protocol specification (v0.19.0)
 
-Status: describes what qchain v0.18.2 does, so that an auditor can check the code against it and another
+Status: describes what qchain v0.19.0 does, so that an auditor can check the code against it and another
 team could write a compatible client. Not audited. Where this document and the code disagree, the code
 is what runs today and the disagreement is a bug to report.
 
@@ -90,8 +90,10 @@ cannot change a transaction's id by adding or removing the key.
 | [7] `Evidence` | `Evidence` | two conflicting votes (§5) |
 | [8] `ProposalEvidence` | `ProposalEvidence` | two conflicting proposals (§5) |
 | [9] `ClaimRewards` | `validator: Address` | protocol 2 and later: collect delegation rewards |
-| [10] `Deploy` | `code: Vec<u8>, input: Vec<u8>, gas: u64` | protocol 3: create a contract (§16) |
+| [10] `Deploy` | `code: Vec<u8>, input: Vec<u8>, gas: u64, admin: Option<Address>` | protocol 3: create a contract (§16) |
 | [11] `Call` | `contract: Address, method: String, input: Vec<u8>, amount: u64, gas: u64` | protocol 3: run a contract method, sending it `amount` (§16) |
+| [12] `Upgrade` | `contract: Address, code: Vec<u8>, input: Vec<u8>, gas: u64` | protocol 3, admin only: replace a contract's code (§16) |
+| [13] `SetAdmin` | `contract: Address, admin: Option<Address>` | protocol 3, admin only: hand over or give up the admin role (§16) |
 
 ```
 Evidence { offender: Address, kind: VoteKind, height: u64, round: u32,
@@ -180,7 +182,7 @@ Checks, in order (any failure rejects):
 5. `cost` = `fee` + (`amount` for Transfer, Stake, Delegate and Call; else 0), with overflow rejected,
    and the balance covers it.
 
-Deploy and Call follow §16 from here on.
+Deploy, Call, Upgrade and SetAdmin follow §16 from here on.
 
 Then: the balance drops by `cost`, the nonce rises by 1, the key is stored if it was not, and the
 proposer is credited `fee`. Every credit rejects on `u64` overflow. Then, per kind:
@@ -458,9 +460,9 @@ Contracts (`src/vm.rs`):
   `proposal_bytes`, `genesis.bin` for protocols 1 to 3 with their state roots and genesis block hashes,
   first leaders, transport session keys, a Bitcoin anchor payload, a Merkle tree root of five entries
   and an account's tree key, and for contracts the encodings of
-  `Deploy` and `Call`, a contract address and gas fees. The Rust code reproduces it
+  `Deploy`, `Call`, `Upgrade` and `SetAdmin`, a contract address and gas fees. The Rust code reproduces it
   (`cargo test --lib vectors`), and `wallet-src/vectors_check.mjs` recomputes every value a second
-  time from the rules in this document with independent JavaScript libraries (48 checks, all match).
+  time from the rules in this document with independent JavaScript libraries (52 checks, all match).
 - Contracts: `src/contract_tests.rs` (end to end through blocks, hostile modules, limits, and the gas
   used by the example counter, pinned so a change in the interpreter's costs cannot go unnoticed).
 - Encoding: golden byte strings recorded from bincode for every encoding shape and for qchain types
@@ -483,7 +485,8 @@ gas; wasmi's per-instruction fuel costs are therefore consensus rules, and chang
 version is a protocol change.
 
 ```
-ContractInfo { code_hash: Hash, deployer: Address, height: u64 }
+ContractInfo { code_hash: Hash, deployer: Address, height: u64,
+               admin: Option<Address>, upgraded_at: u64 }
 Event        { contract: Address, topic: Vec<u8>, data: Vec<u8> }
 Receipt      { tx: Hash, ok: bool, gas_used: u64, ret: Vec<u8>, events: Vec<Event>,
                error: String, contract: Option<Address> }
@@ -496,10 +499,14 @@ a contract address.
 **Validity** (checked after §5 checks 1 to 5; any failure rejects the transaction):
 
 1. The chain's protocol is at least 3 (else `NotSupported`).
-2. Deploy: `|code| ≤ MAX_CODE_BYTES`, `|input| ≤ MAX_INPUT_BYTES`. Call: `|method| ≤ MAX_METHOD_BYTES`,
-   `|input| ≤ MAX_INPUT_BYTES` (else `TooLarge`); `method` is not empty and not `init` (else `BadMethod`).
-3. `gas ≤ MAX_TX_GAS` (else `GasLimit`) and `fee ≥ ceil(gas / GAS_PER_COIN)` (else `FeeTooLow`).
-4. Crediting the proposer `fee` does not overflow.
+2. Deploy and Upgrade: `|code| ≤ MAX_CODE_BYTES`, `|input| ≤ MAX_INPUT_BYTES`. Call: `|method| ≤
+   MAX_METHOD_BYTES`, `|input| ≤ MAX_INPUT_BYTES` (else `TooLarge`); `method` is not empty, `init` or
+   `migrate` (else `BadMethod`).
+3. Upgrade and SetAdmin: a contract is at `contract` and its `admin` is the sender (else `NotAdmin`).
+   A contract whose admin is None can never be upgraded and never get an admin again.
+4. `gas ≤ MAX_TX_GAS` (else `GasLimit`) and `fee ≥ ceil(gas / GAS_PER_COIN)` (else `FeeTooLow`);
+   SetAdmin has no gas (0).
+5. Crediting the proposer `fee` does not overflow.
 
 Whether the code is valid, the contract exists or the call succeeds does not affect validity.
 
@@ -519,6 +526,15 @@ success, in the order they were emitted, each with the contract that emitted it.
   `receipt.contract` is the address.
 - **Call**: run `contract`'s export `method` (type `() → ()`) with `input`, caller = sender, value =
   `amount`.
+- **Upgrade**: the contract's `code_hash` becomes the new code's hash (code stored if new) and
+  `upgraded_at` the block height; then it runs with upfront gas `GAS_DEPLOY_BASE + |code| ·
+  GAS_DEPLOY_BYTE`, entry the new code's export `migrate` (type `() → ()`, optional), `input`, caller =
+  sender, value 0, and its storage and coins unchanged. On failure `code_hash` and `upgraded_at` are put
+  back and the new code is removed if no other contract uses it. On success `receipt.contract` is the
+  contract. Old code stays stored.
+- **SetAdmin**: the contract's `admin` becomes `admin`. No code runs and no receipt is made. Mempool
+  checks apply it too (it decides who may upgrade next).
+- `Deploy.admin` sets the new contract's admin; `upgraded_at` starts at 0.
 
 **Running a contract** `C` with `value` v and gas g (also for calls between contracts):
 
@@ -544,7 +560,8 @@ or `A` has fewer coins than the amount (`CALL_NO_COINS` = 2). Otherwise `B` runs
 = `A`, and `A` is charged the gas `B` used. The status is `CALL_OK` = 0 (then `return_len` /
 `return_read` give `B`'s return value) or `CALL_FAILED` = 1 (`B` was undone; `A` keeps running and may
 abort, which undoes `B`'s successful calls too). The method `init` and an empty method name fail like
-a missing method. In a read-only run, calls are allowed but sending coins is not.
+a missing method, and so does `migrate`. In a read-only run, calls are allowed but sending coins is
+not.
 
 **Compilation rules**: floating-point types and instructions, SIMD, threads, 64-bit memory, more than
 one memory, tail calls, wide arithmetic, custom page sizes and a `start` function are refused;
