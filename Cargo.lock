@@ -195,6 +195,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "crc32c"
+version = "0.6.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7f132a176423ee852e8f0a35d43088d1850966b50745be818a88b76f64b1c6cb"
+dependencies = [
+ "rustc_version",
+]
+
+[[package]]
 name = "crypto-common"
 version = "0.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -500,16 +509,18 @@ dependencies = [
 
 [[package]]
 name = "qchain"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "argon2",
  "chacha20poly1305",
  "clap",
+ "crc32c",
  "fips203",
  "fips204",
  "hex",
  "imbl",
  "rand_core 0.6.4",
+ "redb",
  "serde",
  "serde_json",
  "sha2",
@@ -557,6 +568,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f703f4665700daf5512dcca5f43afa6af89f09db47fb56be587f80636bda2d41"
 dependencies = [
  "rand_core 0.9.5",
+]
+
+[[package]]
+name = "redb"
+version = "5.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ef6032b210f6fbd634cb44e40f960d25b7b48f93f7e6a7d4b4e30692f5c7717c"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

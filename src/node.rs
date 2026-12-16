@@ -23,7 +23,7 @@ use crate::crypto::*;
 use crate::p2p::{self, Msg};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -75,7 +75,6 @@ const MAX_INBOUND_PER_IP: usize = 8;
 /// Longest list the HTTP API returns (account history, recent transactions).
 const API_LIST_MAX: usize = 100;
 /// Contract receipts a node keeps for its API (the chain itself only keeps the newest block's).
-const MAX_RECEIPTS: usize = 200_000;
 /// Inbound handshakes allowed per IP: a burst of HS_BURST, then one per HS_REFILL. The responder
 /// does an ML-KEM encapsulation and an ML-DSA signature (~0.3 ms) for every valid first message, so
 /// without a rate one host could keep a node busy signing. Loopback is exempt.
@@ -424,9 +423,8 @@ struct Node {
     chain: Chain,
     genesis_bytes: Vec<u8>,
     data: PathBuf,
-    store: File,
-    /// receipts.bin, appended at every block that has receipts
-    receipts_log: File,
+    /// block log + database (store.rs)
+    store: Arc<crate::store::Store>,
     snapshot_every: u64,
     block_time: Duration,
     idle_block: Duration,
@@ -437,18 +435,6 @@ struct Node {
     /// 10,000-entry mempool is not re-hashed after every block)
     mempool: Vec<(Hash, Tx)>,
     mempool_ids: HashSet<Hash>,
-    /// explorer indexes: tx id -> (height, position), block hash -> height, total transactions
-    tx_index: HashMap<Hash, (u64, u32)>,
-    /// address -> its transactions (height, position), oldest first: the explorer's account page
-    /// used to scan the whole chain on the node's only thread for every request
-    acct_index: HashMap<Address, Vec<(u64, u32)>>,
-    /// the newest API_LIST_MAX transactions, oldest first
-    recent_txs: std::collections::VecDeque<(u64, u32)>,
-    block_index: HashMap<Hash, u64>,
-    total_txs: u64,
-    /// receipts of contract transactions: tx id -> (height, receipt); the newest MAX_RECEIPTS kept
-    receipts: HashMap<Hash, (u64, crate::vm::Receipt)>,
-    receipt_order: VecDeque<Hash>,
     /// pending transactions per sender (kept in step with `mempool`; avoids an O(mempool) scan per tx)
     pending_by: HashMap<Address, usize>,
     eng: Engine,
@@ -528,7 +514,7 @@ fn sync_reply(blocks: &crate::blocklog::BlockLog, from: u64) -> Option<Vec<Block
 
 /// Atomically replace tip.bin (newest block, with its votes): temporary file, fsync, rename, then
 /// fsync the directory so the rename itself survives a power cut.
-fn write_tip(dir: &Path, b: &Block) -> std::io::Result<()> {
+pub(crate) fn write_tip(dir: &Path, b: &Block) -> std::io::Result<()> {
     let tmp = dir.join("tip.bin.tmp");
     let mut f = File::create(&tmp)?;
     f.write_all(&crate::codec::to_vec(b).map_err(std::io::Error::other)?)?;
@@ -563,6 +549,11 @@ fn storage_fatal(what: &str, e: impl std::fmt::Display) -> ! {
          start the node again."
     );
     std::process::exit(74)
+}
+
+/// Milliseconds since the Unix epoch (file names in quarantine/ and layout copies).
+pub(crate) fn now_ms_pub() -> u64 {
+    now_ms()
 }
 
 fn now_ms() -> u64 {
@@ -650,56 +641,6 @@ impl Node {
         *self.pending_by.entry(who).or_default() += 1;
         self.broadcast(Msg::Tx(tx.clone()), None);
         tx
-    }
-    fn index_receipts(&mut self, height: u64, rs: &[crate::vm::Receipt]) {
-        for r in rs {
-            if self.receipts.insert(r.tx, (height, r.clone())).is_none() {
-                self.receipt_order.push_back(r.tx);
-            }
-            if self.receipt_order.len() > MAX_RECEIPTS
-                && let Some(old) = self.receipt_order.pop_front()
-            {
-                self.receipts.remove(&old);
-            }
-        }
-    }
-    fn index_block(&mut self, b: &Block) {
-        self.block_index.insert(b.header.hash(), b.header.height);
-        for (i, t) in b.txs.iter().enumerate() {
-            let at = (b.header.height, i as u32);
-            self.tx_index.insert(t.id(), at);
-            let mut who = vec![t.sender()];
-            match &t.body.kind {
-                TxKind::Transfer { to, .. } => who.push(*to),
-                TxKind::Delegate { validator, .. }
-                | TxKind::Undelegate { validator, .. }
-                | TxKind::ClaimRewards { validator } => who.push(*validator),
-                TxKind::Evidence(e) => who.push(e.offender),
-                TxKind::ProposalEvidence(e) => who.push(e.offender),
-                TxKind::Call { contract, .. } | TxKind::Upgrade { contract, .. } => {
-                    who.push(*contract)
-                }
-                // the new admin sees the hand-over (or the deploy that named it) in its history
-                TxKind::SetAdmin { contract, admin } => {
-                    who.extend([Some(*contract), *admin].into_iter().flatten())
-                }
-                TxKind::Deploy { admin, .. } => {
-                    who.push(crate::vm::contract_address(&t.body.from, t.body.nonce));
-                    who.extend(*admin);
-                }
-                _ => {}
-            }
-            who.sort();
-            who.dedup();
-            for a in who {
-                self.acct_index.entry(a).or_default().push(at);
-            }
-            self.recent_txs.push_back(at);
-            if self.recent_txs.len() > API_LIST_MAX {
-                self.recent_txs.pop_front();
-            }
-        }
-        self.total_txs += b.txs.len() as u64;
     }
     fn pending(&self, a: &Address) -> usize {
         self.pending_by.get(a).copied().unwrap_or(0)
@@ -899,39 +840,41 @@ impl Node {
             }
             return false;
         }
-        self.index_block(&b);
         let rs = self.chain.state.v3.receipts.clone();
-        self.index_receipts(b.header.height, &rs);
-        if !rs.is_empty() {
-            let bytes = crate::codec::to_vec(&(b.header.height, &rs)).unwrap();
-            if let Err(e) = append_record(&mut self.receipts_log, &bytes) {
-                storage_fatal("receipts.bin", e);
-            }
-        }
-        // disk layout: blocks.bin = finalized blocks WITHOUT their votes (certificate is in the next block),
-        // tip.bin = the newest block with its own votes. Order matters for crash safety.
+        // on disk, in this order (crash-safe at every step, docs/STORAGE.md): (1) the block before
+        // the tip is appended to the block log WITHOUT its votes (its certificate is this block's
+        // last_commit) and synced; (2) tip.bin = this block with its votes; (3) one database
+        // transaction records (1)'s location, this block as committed, and the indexes.
         let n = self.chain.blocks.len();
+        let mut stored = None;
         if n >= 3 {
             let prev = self
                 .chain
                 .blocks
                 .get_ref(n - 2)
                 .expect("block before the tip is in memory");
-            let bytes = crate::codec::to_vec(prev).unwrap();
-            let at = match self.store.metadata() {
-                Ok(m) => m.len(),
-                Err(e) => storage_fatal("blocks.bin", e),
-            };
-            if let Err(e) =
-                append_record(&mut self.store, &bytes).and_then(|_| self.store.sync_data())
-            {
-                storage_fatal("blocks.bin", e);
+            match self.store.append(prev) {
+                Ok(loc) => stored = Some(((n - 2) as u64, loc)),
+                Err(e) => storage_fatal("block log", e),
             }
-            // the block is on disk now: memory may drop the oldest one (see blocklog.rs)
-            self.chain.blocks.note_written(n - 2, at);
         }
+        crate::failpoint::hit("after_append", || {});
         if let Err(e) = write_tip(&self.data, &b) {
             storage_fatal("tip.bin", e);
+        }
+        crate::failpoint::hit("after_tip", || {});
+        let item = crate::store::Item {
+            stored,
+            block: &b,
+            receipts: &rs,
+        };
+        if let Err(e) = self.store.commit(&[item]) {
+            storage_fatal("state.redb", e);
+        }
+        crate::failpoint::hit("after_db_commit", || {});
+        if n >= 3 {
+            // the block is in the log and the database now: memory may drop the oldest one
+            self.chain.blocks.note_written(n - 2);
         }
         if let Some(parent) = parent {
             self.write_snapshot(parent);
@@ -1765,7 +1708,7 @@ impl Node {
                 self.send(pid, m)
             }
             Msg::GetReceipt(id) => {
-                let r = self.receipts.get(&id).cloned();
+                let r = self.store.receipt(&id);
                 self.send(pid, Msg::Receipt(r));
             }
             Msg::View {
@@ -1835,7 +1778,8 @@ impl Node {
                     "supply": s.supply(),
                     "minted": s.minted,
                     "burned": s.burned,
-                    "total_txs": self.total_txs,
+                    "total_txs": self.store.role.indexes().then(|| self.store.tx_count()),
+                    "storage_role": self.store.role.name(),
                     "avg_block_ms": avg_block_ms,
                     "faucet": self.faucet.as_ref().map(|f| serde_json::json!({
                         "address": hex::encode(f.address()),
@@ -1856,8 +1800,8 @@ impl Node {
                     .collect();
                 ok_json(serde_json::json!(list))
             }
-            ApiReq::TxById(id) => match self.tx_index.get(&id) {
-                Some(&(h, i)) => {
+            ApiReq::TxById(id) => match self.store.tx_loc(&id) {
+                Some((h, i)) => {
                     let Some(b) = self.chain.blocks.get(h as usize) else {
                         return err(404, "block not readable");
                     };
@@ -1870,8 +1814,8 @@ impl Node {
                     v["bytes"] =
                         serde_json::json!(crate::codec::to_vec(t).map(|x| x.len()).unwrap_or(0));
                     v["carries_pubkey"] = serde_json::json!(t.pk.is_some());
-                    if let Some((rh, r)) = self.receipts.get(&id) {
-                        v["receipt"] = crate::api::receipt_json(r, *rh);
+                    if let Some((rh, r)) = self.store.receipt(&id) {
+                        v["receipt"] = crate::api::receipt_json(&r, rh);
                     }
                     ok_json(v)
                 }
@@ -1881,6 +1825,10 @@ impl Node {
                     v["pending"] = serde_json::json!(true);
                     ok_json(v)
                 }
+                None if !self.store.role.indexes() => err(
+                    404,
+                    "transaction lookup is not enabled on this node (--role validator); ask an RPC node",
+                ),
                 None => err(404, "no transaction with that id"),
             },
             ApiReq::Search(q) => {
@@ -1893,11 +1841,11 @@ impl Node {
                     return err(404, "that block height does not exist yet");
                 }
                 match parse_addr(&q) {
-                    Some(x) if self.tx_index.contains_key(&x) || self.mempool_ids.contains(&x) => {
+                    Some(x) if self.store.tx_loc(&x).is_some() || self.mempool_ids.contains(&x) => {
                         hit("tx", q)
                     }
-                    Some(x) if self.block_index.contains_key(&x) => {
-                        hit("block", self.block_index[&x].to_string())
+                    Some(x) if self.store.height_of(&x).is_some() => {
+                        hit("block", self.store.height_of(&x).unwrap_or(0).to_string())
                     }
                     Some(_) => hit("address", q),
                     None => err(
@@ -1949,17 +1897,15 @@ impl Node {
                 )
             }
             ApiReq::AccountTxs(a) => {
+                if !self.store.role.indexes() {
+                    return err(
+                        404,
+                        "account history is not enabled on this node (--role validator); ask an RPC node",
+                    );
+                }
                 let out: Vec<_> = self
-                    .acct_index
-                    .get(&a)
-                    .map(|v| {
-                        v.iter()
-                            .rev()
-                            .take(API_LIST_MAX)
-                            .copied()
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default()
+                    .store
+                    .addr_txs(&a, API_LIST_MAX)
                     .into_iter()
                     .filter_map(|(h, i)| {
                         let b = self.chain.blocks.get(h as usize)?;
@@ -1970,11 +1916,10 @@ impl Node {
             }
             ApiReq::RecentTxs { limit } => {
                 let out: Vec<_> = self
-                    .recent_txs
-                    .iter()
-                    .rev()
-                    .take(limit.clamp(1, API_LIST_MAX))
-                    .filter_map(|&(h, i)| {
+                    .store
+                    .recent_txs(limit.clamp(1, API_LIST_MAX))
+                    .into_iter()
+                    .filter_map(|(h, i)| {
                         let b = self.chain.blocks.get(h as usize)?;
                         Some(tx_row(&b, b.txs.get(i as usize)?))
                     })
@@ -1999,12 +1944,16 @@ impl Node {
                     "height": self.chain.height(),
                 }))
             }
-            ApiReq::Receipt(id) => match self.receipts.get(&id) {
-                Some((h, r)) => ok_json(crate::api::receipt_json(r, *h)),
+            ApiReq::Receipt(id) => match self.store.receipt(&id) {
+                Some((h, r)) => ok_json(crate::api::receipt_json(&r, h)),
                 None if self.mempool_ids.contains(&id) => err(404, "transaction is still pending"),
+                None if !self.store.role.indexes() => err(
+                    404,
+                    "receipts are not kept on this node (--role validator); ask an RPC node",
+                ),
                 None => err(
                     404,
-                    "no receipt for that transaction (not a contract transaction, or not kept)",
+                    "no receipt for that transaction (not a contract transaction)",
                 ),
             },
             ApiReq::Contract(a) => {
@@ -2090,22 +2039,22 @@ impl Node {
 }
 
 /// Default memory budget for blocks kept in RAM (`--block-cache-mb`); older blocks are read back
-/// from blocks.bin (blocklog.rs). 64 MiB holds about 5,000 idle blocks or about 50 full ones.
+/// from the block log (blocklog.rs, store.rs). 64 MiB holds about 5,000 idle blocks or about 50 full ones.
 pub const BLOCK_CACHE_MB: usize = 64;
 /// A state snapshot every this many blocks lets a restart skip re-executing the chain before it.
 pub const SNAPSHOT_EVERY: u64 = 1000;
 /// 2: the snapshot carries the parent state (v1, never released, carried an unchecked validator set).
 const SNAPSHOT_VERSION: u32 = 2;
-/// Unreadable bytes after the last good record of blocks.bin that a start sets aside on its own:
+/// Unreadable bytes after the last good record of a v0.20 blocks.bin that `db migrate` accepts:
 /// one torn write leaves at most one partial record (a block is at most a few MiB). More means
 /// damage inside the file, and the node refuses to start without `--repair-store`.
-const MAX_TORN_TAIL: u64 = 16 << 20;
-/// Largest blocks.bin / receipts.bin record read back (a damaged length must not allocate gigabytes).
+pub(crate) const MAX_TORN_TAIL: u64 = 16 << 20;
+/// Largest v0.20 blocks.bin record read back (a damaged length must not allocate gigabytes).
 const MAX_RECORD: usize = 64 << 20;
 
 /// The node's own copy of the state after block `height` (`snapshot.bin`), and of the state after
 /// block `height - 1` (`parent`). Nothing in it is trusted: a restart uses it only if both states'
-/// roots equal the state roots in the headers of those two blocks as stored in `blocks.bin` /
+/// roots equal the state roots in the headers of those two blocks as stored in the block log /
 /// `tip.bin` (`load_snapshot`). The parent state is what proves the validator set that certified
 /// block `height` (`Chain::prev_active`), which execution of the next block depends on; it is
 /// computed from the verified parent state, never stored. Every later block is re-executed.
@@ -2122,7 +2071,7 @@ struct StateSnapshot {
 }
 
 /// Read one length-prefixed record (u32 big-endian length, then the bytes).
-fn read_record(r: &mut impl Read) -> Option<Vec<u8>> {
+pub(crate) fn read_record(r: &mut impl Read) -> Option<Vec<u8>> {
     let mut len = [0u8; 4];
     r.read_exact(&mut len).ok()?;
     let len = u32::from_be_bytes(len) as usize;
@@ -2134,9 +2083,9 @@ fn read_record(r: &mut impl Read) -> Option<Vec<u8>> {
     Some(buf)
 }
 
-/// One pass over blocks.bin: (start, end) of each good record, heights 1, 2, … in order, stopping
+/// One pass over a v0.20 blocks.bin (for `db migrate`): (start, end) of each good record, heights 1, 2, … in order, stopping
 /// at the first damaged one. Blocks are decoded to check them but not kept: the file can be large.
-fn scan_blocks(path: &Path) -> (Vec<(u64, u64)>, bool) {
+pub(crate) fn scan_blocks(path: &Path) -> (Vec<(u64, u64)>, bool) {
     let Ok(f) = File::open(path) else {
         return (vec![], false);
     };
@@ -2171,54 +2120,9 @@ fn scan_blocks(path: &Path) -> (Vec<(u64, u64)>, bool) {
     (out, damaged)
 }
 
-/// Records of blocks.bin from byte `from`, `count` of them, in order.
-fn read_blocks(path: &Path, from: u64, count: usize) -> impl Iterator<Item = Block> {
-    let mut r = File::open(path).ok().map(std::io::BufReader::new);
-    if let Some(r) = &mut r {
-        let _ = std::io::Seek::seek(r, std::io::SeekFrom::Start(from));
-    }
-    let mut left = count;
-    std::iter::from_fn(move || {
-        if left == 0 {
-            return None;
-        }
-        left -= 1;
-        de::<Block>(&read_record(r.as_mut()?)?)
-    })
-}
-
-/// receipts.bin: (height, receipts) records, heights increasing. The API's receipt index, kept
-/// on disk so a restart from a snapshot (which does not re-execute old blocks) still serves them.
-/// Returns the newest records holding at most MAX_RECEIPTS receipts, and where each record ends.
-type ReceiptLog = (VecDeque<(u64, Vec<crate::vm::Receipt>)>, Vec<(u64, u64)>);
-
-fn read_receipt_log(path: &Path) -> ReceiptLog {
-    let (mut recs, mut ends) = (VecDeque::new(), vec![]);
-    let Ok(f) = File::open(path) else {
-        return (recs, ends);
-    };
-    let mut r = std::io::BufReader::new(f);
-    let (mut at, mut held) = (0u64, 0usize);
-    while let Some(buf) = read_record(&mut r) {
-        let Some((h, rs)) = de::<(u64, Vec<crate::vm::Receipt>)>(&buf) else {
-            break;
-        };
-        at += 4 + buf.len() as u64;
-        ends.push((h, at));
-        held += rs.len();
-        recs.push_back((h, rs));
-        while held > MAX_RECEIPTS
-            && let Some((_, old)) = recs.pop_front()
-        {
-            held -= old.len();
-        }
-    }
-    (recs, ends)
-}
-
 /// One length-prefixed record in a single write (a crash cannot leave the length without its bytes
 /// in a separate write; a torn record is still possible and is cut off at the next start).
-fn append_record(f: &mut File, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn append_record(f: &mut File, bytes: &[u8]) -> std::io::Result<()> {
     let mut rec = Vec::with_capacity(4 + bytes.len());
     rec.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
     rec.extend_from_slice(bytes);
@@ -2236,7 +2140,7 @@ fn quarantine_path(data: &Path, name: &str) -> PathBuf {
 }
 
 /// Copy bytes `from..` of `path` into the quarantine (streamed: the tail may be large), synced.
-fn set_aside_tail(data: &Path, path: &Path, from: u64, name: &str) {
+pub(crate) fn set_aside_tail(data: &Path, path: &Path, from: u64, name: &str) {
     let to = quarantine_path(data, name);
     let res = (|| -> std::io::Result<u64> {
         let mut src = File::open(path)?;
@@ -2254,7 +2158,7 @@ fn set_aside_tail(data: &Path, path: &Path, from: u64, name: &str) {
 }
 
 /// Move `data/name` into the quarantine, if it exists.
-fn set_aside_file(data: &Path, name: &str) {
+pub(crate) fn set_aside_file(data: &Path, name: &str) {
     let from = data.join(name);
     if !from.exists() {
         return;
@@ -2266,54 +2170,383 @@ fn set_aside_file(data: &Path, name: &str) {
     println!("set aside {name} in {}", to.display());
 }
 
-/// Re-execute stored blocks `start..` (blocks.bin, then tip.bin) on `chain`, appending to the
-/// receipts log the receipts of heights it does not hold yet. Returns the first height that did
-/// not apply and why; `None` when every stored block from `start` on applied.
-#[allow(clippy::too_many_arguments)]
+/// Re-execute stored blocks `start..=on_log` (from the block log), then `tipb`, on `chain`, and
+/// record them in the database in batches (committed height, and the indexes the role keeps).
+/// Returns the first height that did not apply and why; `None` when every stored block from `start`
+/// on applied.
 fn replay_stored(
     chain: &mut Chain,
-    path: &Path,
-    recs: &[(u64, u64)],
+    store: &crate::store::Store,
+    on_log: u64,
     tipb: &Option<Block>,
     start: u64,
     stored: u64,
-    rpath: &Path,
-    rfile: &mut File,
 ) -> Option<(u64, String)> {
-    let rlog_max = read_receipt_log(rpath).1.last().map_or(0, |e| e.0);
-    let from = recs.get(start as usize - 1).map_or(0, |r| r.0);
-    let n_disk = recs.len().saturating_sub(start as usize - 1);
-    let mut it = read_blocks(path, from, n_disk).chain(tipb.clone());
-    let mut cur = it.next();
-    while let Some(mut b) = cur.take() {
-        let next = it.next();
+    const BATCH: u64 = 256;
+    let mut done: Vec<(Block, Vec<crate::vm::Receipt>)> = vec![];
+    let flush = |done: &mut Vec<(Block, Vec<crate::vm::Receipt>)>| {
+        let items: Vec<crate::store::Item> = done
+            .iter()
+            .map(|(b, r)| crate::store::Item {
+                stored: None,
+                block: b,
+                receipts: r,
+            })
+            .collect();
+        if let Err(e) = store.commit(&items) {
+            storage_fatal("state.redb", e);
+        }
+        done.clear();
+    };
+    let mut h = start;
+    let mut pending: VecDeque<Block> = VecDeque::new();
+    let mut tip_queued = false;
+    let mut read_err: Option<(u64, String)> = None;
+    loop {
+        // keep two blocks ahead: the next block's last_commit is this block's certificate
+        while pending.len() < 2 && read_err.is_none() {
+            if h <= on_log {
+                let end = (h + BATCH).min(on_log + 1);
+                match store.read_blocks(h, end) {
+                    Ok(v) => {
+                        pending.extend(v);
+                        h = end;
+                    }
+                    Err(_) => {
+                        // find the first unreadable block; the ones before it still apply
+                        while h < end {
+                            match store.read_block(h) {
+                                Ok(b) => pending.push_back(b),
+                                Err(e) => {
+                                    read_err = Some((h, format!("{e}")));
+                                    break;
+                                }
+                            }
+                            h += 1;
+                        }
+                    }
+                }
+            } else if !tip_queued {
+                tip_queued = true;
+                if let Some(t) = tipb
+                    && t.header.height >= start
+                {
+                    pending.push_back(t.clone());
+                }
+            } else {
+                break;
+            }
+        }
+        let Some(mut b) = pending.pop_front() else {
+            if let Some(e) = read_err {
+                flush(&mut done);
+                return Some(e);
+            }
+            break;
+        };
         if b.votes.is_empty()
-            && let Some(n) = &next
+            && let Some(n) = pending.front()
         {
             b.votes = n.last_commit.clone();
         }
-        let h = b.header.height;
-        if let Err(e) = chain.commit(b) {
-            return Some((h, format!("{e:?}")));
-        }
-        if let Some(r) = recs.get(h as usize - 1) {
-            chain.blocks.note_written(h as usize, r.0);
-        }
-        let rs = &chain.state.v3.receipts;
-        if !rs.is_empty()
-            && h > rlog_max
-            && let Err(e) = append_record(rfile, &crate::codec::to_vec(&(h, rs)).unwrap())
+        let bh = b.header.height;
+        if b.votes.is_empty()
+            && pending.is_empty()
+            && let Some((eh, e)) = &read_err
         {
-            storage_fatal("receipts.bin", e);
+            // its certificate is in the unreadable block: it cannot be applied either
+            flush(&mut done);
+            return Some((
+                bh,
+                format!("its certificate is in block {eh}, which cannot be read: {e}"),
+            ));
         }
-        cur = next;
+        if let Err(e) = chain.commit(b.clone()) {
+            flush(&mut done);
+            return Some((bh, format!("{e:?}")));
+        }
+        // keeps blocks in memory within the cache budget (they are all in the log already)
+        chain.blocks.note_written(bh as usize);
+        done.push((b, chain.state.v3.receipts.clone()));
+        if done.len() as u64 >= BATCH {
+            flush(&mut done);
+        }
+        if bh >= stored {
+            break;
+        }
     }
+    flush(&mut done);
     (chain.height() < stored).then(|| {
         (
             chain.height() + 1,
             "the record could not be read back".to_string(),
         )
     })
+}
+
+/// Open the node's store and bring `chain` (fresh from genesis, checkpoints loaded) to the stored
+/// tip: from a verified state snapshot if there is one, re-executing every stored block after it.
+/// Exits with a message when the directory needs the operator (legacy layout, damage, another
+/// process). See docs/STORAGE.md.
+fn restore(
+    data: &Path,
+    g: &Genesis,
+    protocol: u32,
+    mut chain: Chain,
+    o: &NodeOpts,
+) -> (Chain, Arc<crate::store::Store>) {
+    let genesis_block = chain.tip().clone();
+    let store = match crate::store::Store::open(
+        data,
+        g.chain_id,
+        genesis_block.header.hash(),
+        o.role,
+        true,
+    ) {
+        Ok(s) => Arc::new(s),
+        Err(e) => {
+            eprintln!("refusing to start: {e}");
+            std::process::exit(3);
+        }
+    };
+    let on = store.on_disk();
+    let refuse = |what: String| -> ! {
+        eprintln!(
+            "refusing to start: {what}. Cutting it could discard finalized blocks: this means disk \
+             damage or a software bug, not a crash. Copy the node directory for inspection, then \
+             run `qchain db verify` or start with --repair-store to set the damaged part aside in \
+             quarantine/ and re-sync those blocks from peers."
+        );
+        std::process::exit(3);
+    };
+    // the newest referenced record must read back (each read checks its CRC); older damage is found
+    // when a block is read (replay, sync, explorer) and by `qchain db verify`
+    let mut damaged_from: Option<u64> = None;
+    if on > 0
+        && let Err(e) = store.read_block(on)
+    {
+        if !o.repair_store {
+            refuse(format!("stored block {on} cannot be read ({e})"));
+        }
+        damaged_from = Some(on);
+    }
+    // records after the last referenced one (a crash between append and database commit)
+    let (tail, tail_state, _) = if damaged_from.is_none() {
+        store.scan_tail()
+    } else {
+        (vec![], crate::store::Tail::Clean, (0, 0))
+    };
+    if tail_state == crate::store::Tail::Damaged && !o.repair_store {
+        refuse(format!(
+            "the block log has a damaged record after block {}",
+            on + tail.len() as u64
+        ));
+    }
+    let mut recs_n = damaged_from.map_or(on + tail.len() as u64, |h| h - 1);
+    let tip_raw = fs::read(data.join("tip.bin")).ok();
+    let mut tipb: Option<Block> = tip_raw.as_ref().and_then(|x| de::<Block>(x));
+    if let Some(t) = &tipb {
+        // records the tip already covers (crash between the two writes) are not used
+        recs_n = recs_n.min(t.header.height.saturating_sub(1));
+        let links = recs_n == 0
+            || (if recs_n <= on {
+                store.loc(recs_n).map(|l| l.hash)
+            } else {
+                tail.get((recs_n - on - 1) as usize).map(|(_, l)| l.hash)
+            }) == Some(t.header.prev);
+        if t.header.height != recs_n + 1 || !links {
+            tipb = None; // gap or another fork: cannot trust it
+        }
+    }
+    if tipb.is_none() {
+        recs_n = recs_n.saturating_sub(1); // last stored block has no certificate without a tip
+    }
+    // the log is cut back to what will be used; what is cut is copied to quarantine/ first
+    let cut_to = |store: &crate::store::Store, h: u64| {
+        let at = if h == 0 {
+            (store.segments().first().copied().unwrap_or(0), 0)
+        } else {
+            match store.loc(h) {
+                Some(l) => (l.seg, l.end()),
+                None => {
+                    let l = tail[(h - on - 1) as usize].1;
+                    (l.seg, l.end())
+                }
+            }
+        };
+        if store.bytes_after(at) > 0 {
+            println!("[{}] cutting the block log back to block {h}", o.key);
+            let mut keep = |p: &Path, from: u64| set_aside_tail(data, p, from, "block-log");
+            if let Err(e) = store.cut(at, h, &mut keep) {
+                storage_fatal("block log", e);
+            }
+        }
+    };
+    cut_to(&store, recs_n);
+    // adopt verified tail records into the database before anything reads them by height
+    let adopt: Vec<(u64, crate::store::Loc)> = tail
+        .iter()
+        .filter(|(b, _)| b.header.height <= recs_n)
+        .map(|(b, l)| (b.header.height, *l))
+        .collect();
+    if let Err(e) = store.add_locs(&adopt) {
+        storage_fatal("state.redb", e);
+    }
+    let stored = recs_n + u64::from(tipb.is_some());
+    let block_at = |h: u64| -> Option<Block> {
+        if h == 0 {
+            return Some(genesis_block.clone());
+        }
+        match &tipb {
+            Some(t) if t.header.height == h => Some(t.clone()),
+            _ if h <= recs_n => store.read_block(h).ok(),
+            _ => None,
+        }
+    };
+    let index_height = store.index_height();
+    let snap = if o.verify_all || !data.join("snapshot.bin").exists() {
+        None
+    } else {
+        let usable = if tipb.is_some() {
+            stored
+        } else {
+            stored.saturating_sub(1)
+        };
+        let s = fs::read(data.join("snapshot.bin"))
+            .ok()
+            .and_then(|b| de::<StateSnapshot>(&b));
+        let checked = match &s {
+            None => Err("it cannot be decoded".to_string()),
+            Some(s) => check_snapshot(
+                s,
+                g.chain_id,
+                protocol,
+                block_at,
+                usable,
+                &chain.checkpoints,
+            ),
+        };
+        match (checked, s) {
+            (Ok(()), Some(s)) if store.role.indexes() && s.height > index_height => {
+                println!(
+                    "[{}] the indexes end at block {index_height}, the snapshot is at {}: re-executing \
+                     from genesis to build them",
+                    o.key, s.height
+                );
+                None
+            }
+            (Ok(()), s) => s,
+            (Err(why), _) => {
+                println!("[{}] state snapshot not used: {why}", o.key);
+                set_aside_file(data, "snapshot.bin");
+                None
+            }
+        }
+    };
+    let cache = o.block_cache_mb << 20;
+    let checkpoints = chain.checkpoints.clone();
+    let reader: Arc<dyn crate::blocklog::BlockReader> = store.clone();
+    let fresh = || {
+        let mut c = Chain::from_genesis_protocol(g, protocol);
+        c.checkpoints = checkpoints.clone();
+        c.blocks.attach_disk(reader.clone(), recs_n as usize, cache);
+        c
+    };
+    let mut start = 1u64;
+    let used_snapshot = snap.is_some();
+    if let Some(s) = snap {
+        let mut b = block_at(s.height).expect("checked by check_snapshot");
+        if b.votes.is_empty() {
+            b.votes = block_at(s.height + 1)
+                .map(|n| n.last_commit)
+                .unwrap_or_default();
+        }
+        println!(
+            "[{}] state snapshot at height {} matches the stored blocks; re-executing the {} blocks after it",
+            o.key,
+            s.height,
+            stored - s.height
+        );
+        // the validators that certified block `height`: from the verified parent state
+        chain.prev_active = s.parent.active_set();
+        chain.state = s.state;
+        chain
+            .blocks
+            .attach_disk(reader.clone(), recs_n as usize, cache);
+        chain.blocks.push(b);
+        start = s.height + 1;
+    } else {
+        chain
+            .blocks
+            .attach_disk(reader.clone(), recs_n as usize, cache);
+    }
+    let t0 = Instant::now();
+    let mut failed = replay_stored(&mut chain, &store, recs_n, &tipb, start, stored);
+    if used_snapshot && let Some((h, why)) = &failed {
+        // the stored blocks are the record, not the snapshot: never cut blocks because of it
+        println!(
+            "[{}] stored block {h} did not apply on top of the state snapshot ({why}); setting the \
+             snapshot aside and re-executing from genesis",
+            o.key
+        );
+        set_aside_file(data, "snapshot.bin");
+        chain = fresh();
+        start = 1;
+        failed = replay_stored(&mut chain, &store, recs_n, &tipb, 1, stored);
+    }
+    if chain.height() >= start {
+        println!(
+            "[{}] replayed {} blocks in {:?}",
+            o.key,
+            chain.height() + 1 - start,
+            t0.elapsed()
+        );
+    }
+    if let Some((h, why)) = failed {
+        // only the tip may fail without the operator's say (its certificate can be lost in a crash)
+        if h != stored && !o.repair_store {
+            refuse(format!(
+                "stored block {h} failed verification ({why}); the {} stored blocks from it on would be cut",
+                stored - h + 1
+            ));
+        }
+        println!("[{}] stored block {h} not used ({why})", o.key);
+    }
+    let h = chain.height();
+    if damaged_from.is_some() || h.saturating_sub(1) < recs_n {
+        cut_to(&store, h.saturating_sub(1));
+        chain.blocks.truncate_disk(h.saturating_sub(1) as usize);
+    }
+    if h >= 1 {
+        let new_tip = crate::codec::to_vec(chain.tip()).unwrap();
+        if let Some(old) = &tip_raw
+            && *old != new_tip
+        {
+            set_aside_file(data, "tip.bin");
+        }
+        if let Err(e) = write_tip(data, chain.tip()) {
+            storage_fatal("tip.bin", e);
+        }
+    }
+    match store.set_committed(h) {
+        Err(e) => storage_fatal("state.redb", e),
+        Ok(true) => {
+            // blocks that were indexed were cut: the indexes were dropped; build them again now by
+            // re-executing from genesis (the directory is consistent at this point)
+            println!(
+                "[{}] indexes covered blocks that were cut: rebuilding them from genesis",
+                o.key
+            );
+            drop(chain);
+            drop(reader);
+            drop(store);
+            let mut c = Chain::from_genesis_protocol(g, protocol);
+            c.checkpoints = checkpoints;
+            return restore(data, g, protocol, c, o);
+        }
+        Ok(false) => {}
+    }
+    (chain, store)
 }
 
 /// The snapshot in `data`, if it checks out against this chain's stored blocks; otherwise why not.
@@ -2394,7 +2627,7 @@ pub struct NodeOpts {
     pub verify_all: bool,
     /// write snapshot.bin every this many blocks (0 = never)
     pub snapshot_every: u64,
-    /// most MiB of blocks kept in memory (older ones are read from blocks.bin)
+    /// most MiB of blocks kept in memory (older ones are read from the block log)
     pub block_cache_mb: usize,
     /// set aside (in quarantine/) stored blocks that fail verification instead of refusing to start
     pub repair_store: bool,
@@ -2402,6 +2635,8 @@ pub struct NodeOpts {
     /// empty block (node policy, not consensus)
     pub block_time_ms: u64,
     pub idle_block_ms: u64,
+    /// storage role (None = the one recorded in STORAGE, `rpc` for a new directory)
+    pub role: Option<crate::store::Role>,
 }
 
 pub fn run(dir: &Path, o: NodeOpts) {
@@ -2445,227 +2680,8 @@ pub fn run(dir: &Path, o: NodeOpts) {
             chain.checkpoints.keys().last().unwrap()
         );
     }
-    let path = data.join("blocks.bin");
-    // blocks.bin: heights 1..h-1 without votes; tip.bin: block h with its votes. Read record by
-    // record: only where each starts is kept, never the whole file (it grows with the chain).
-    let (mut recs, damaged) = scan_blocks(&path);
-    let file_len = fs::metadata(&path).map_or(0, |m| m.len());
-    let unreadable = file_len - recs.last().map_or(0, |r| r.1);
-    if (damaged || unreadable > MAX_TORN_TAIL) && !o.repair_store {
-        eprintln!(
-            "refusing to start: blocks.bin has {unreadable} unreadable bytes after block {}, {}. \
-             Cutting them could discard finalized blocks. Copy the node directory for inspection, \
-             then start with --repair-store to set the bytes aside in quarantine/ and re-sync those \
-             blocks from peers.",
-            recs.len(),
-            if damaged {
-                "starting with a complete record that is not the next block (damage, not a torn write)"
-            } else {
-                "more than one torn write leaves"
-            }
-        );
-        std::process::exit(3);
-    }
-    let tip_raw = fs::read(data.join("tip.bin")).ok();
-    let mut tipb: Option<Block> = tip_raw.as_ref().and_then(|x| de::<Block>(x));
-    if let Some(t) = &tipb {
-        // drop records the tip already covers (crash between the two writes)
-        recs.truncate(recs.len().min((t.header.height as usize).saturating_sub(1)));
-        if t.header.height != recs.len() as u64 + 1 {
-            tipb = None; // gap: cannot trust it
-        }
-    }
-    if tipb.is_none() {
-        recs.pop(); // last stored block has no certificate without a tip
-    }
-    // heights 1..=stored can be replayed; a block needs the next one's last_commit (or tip.bin's votes)
-    let stored = recs.len() as u64 + u64::from(tipb.is_some());
-    let genesis_block = chain.tip().clone();
-    let block_at = |h: u64| -> Option<Block> {
-        if h == 0 {
-            return Some(genesis_block.clone());
-        }
-        match &tipb {
-            Some(t) if t.header.height == h => Some(t.clone()),
-            _ => recs
-                .get((h as usize).checked_sub(1)?)
-                .and_then(|r| read_blocks(&path, r.0, 1).next()),
-        }
-    };
-    let snap = if o.verify_all || !data.join("snapshot.bin").exists() {
-        None
-    } else {
-        let usable = if tipb.is_some() {
-            stored
-        } else {
-            stored.saturating_sub(1)
-        };
-        let s = fs::read(data.join("snapshot.bin"))
-            .ok()
-            .and_then(|b| de::<StateSnapshot>(&b));
-        let checked = match &s {
-            None => Err("it cannot be decoded".to_string()),
-            Some(s) => check_snapshot(
-                s,
-                g.chain_id,
-                protocol,
-                block_at,
-                usable,
-                &chain.checkpoints,
-            ),
-        };
-        match checked {
-            Ok(()) => s,
-            Err(why) => {
-                println!("[{}] state snapshot not used: {why}", o.key);
-                set_aside_file(&data, "snapshot.bin");
-                None
-            }
-        }
-    };
-    let cache = o.block_cache_mb << 20;
-    let checkpoints = chain.checkpoints.clone();
-    let fresh = || {
-        let mut c = Chain::from_genesis_protocol(&g, protocol);
-        c.checkpoints = checkpoints.clone();
-        c.blocks.attach_disk(path.clone(), vec![], cache);
-        c
-    };
-    let mut start = 1u64;
-    let used_snapshot = snap.is_some();
-    if let Some(s) = snap {
-        let mut b = block_at(s.height).expect("checked by check_snapshot");
-        if b.votes.is_empty() {
-            b.votes = block_at(s.height + 1)
-                .map(|n| n.last_commit)
-                .unwrap_or_default();
-        }
-        println!(
-            "[{}] state snapshot at height {} matches the stored blocks; re-executing the {} blocks after it",
-            o.key,
-            s.height,
-            stored - s.height
-        );
-        // the validators that certified block `height`: from the verified parent state
-        chain.prev_active = s.parent.active_set();
-        chain.state = s.state;
-        let disk = recs.iter().take(s.height as usize).map(|r| r.0).collect();
-        chain.blocks.attach_disk(path.clone(), disk, cache);
-        chain.blocks.push(b);
-        start = s.height + 1;
-    } else {
-        chain.blocks.attach_disk(path.clone(), vec![], cache);
-    }
-    // receipts already in receipts.bin are not written again
-    let rpath = data.join("receipts.bin");
-    let mut rfile = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&rpath)
-        .unwrap_or_else(|e| storage_fatal("receipts.bin", e));
-    // replay (full re-validation of every block after the snapshot, or after genesis)
-    let t0 = Instant::now();
-    let mut failed = replay_stored(
-        &mut chain, &path, &recs, &tipb, start, stored, &rpath, &mut rfile,
-    );
-    if used_snapshot && let Some((h, why)) = &failed {
-        // the stored blocks are the record, not the snapshot: never cut blocks because of it
-        println!(
-            "[{}] stored block {h} did not apply on top of the state snapshot ({why}); setting the \
-             snapshot aside and re-executing from genesis",
-            o.key
-        );
-        set_aside_file(&data, "snapshot.bin");
-        chain = fresh();
-        start = 1;
-        failed = replay_stored(
-            &mut chain, &path, &recs, &tipb, 1, stored, &rpath, &mut rfile,
-        );
-    }
-    if chain.height() >= start {
-        println!(
-            "[{}] replayed {} blocks in {:?}",
-            o.key,
-            chain.height() + 1 - start,
-            t0.elapsed()
-        );
-    }
-    if let Some((h, why)) = failed {
-        // only the tip may fail without the operator's say: a block whose certificate cannot be
-        // checked any more (tip.bin lost or older than blocks.bin) is the normal crash case
-        let tip_only = h == stored;
-        if !tip_only && !o.repair_store {
-            eprintln!(
-                "refusing to start: stored block {h} failed verification ({why}); the {} stored blocks \
-                 from it on would be cut. This means disk corruption or a software bug, not a crash. \
-                 Copy the node directory for inspection, then start with --repair-store to set those \
-                 blocks aside in quarantine/ and re-sync them from peers.",
-                stored - h + 1
-            );
-            std::process::exit(3);
-        }
-        println!("[{}] stored block {h} not used ({why})", o.key);
-    }
-    // normalize disk to what the chain accepted; what is cut is set aside first, never just deleted
-    {
-        let h = chain.height() as usize;
-        let keep = if h >= 2 {
-            recs.get(h - 2).map(|r| r.1).unwrap_or(0)
-        } else {
-            0
-        };
-        // NOT truncate(true): the verified prefix of blocks.bin is kept; set_len below cuts the rest
-        let f = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(&path)
-            .unwrap_or_else(|e| storage_fatal("blocks.bin", e));
-        let len = f.metadata().map_or(0, |m| m.len());
-        if len > keep {
-            println!(
-                "[{}] cutting blocks.bin back to the verified chain (height {})",
-                o.key,
-                h.saturating_sub(1)
-            );
-            set_aside_tail(&data, &path, keep, "blocks.bin");
-            if let Err(e) = f.set_len(keep).and_then(|_| f.sync_all()) {
-                storage_fatal("blocks.bin", e);
-            }
-        }
-        chain.blocks.truncate_disk(h.saturating_sub(1));
-        if h >= 1 {
-            let new_tip = crate::codec::to_vec(chain.tip()).unwrap();
-            if let Some(old) = &tip_raw
-                && *old != new_tip
-            {
-                set_aside_file(&data, "tip.bin");
-            }
-            if let Err(e) = write_tip(&data, chain.tip()) {
-                storage_fatal("tip.bin", e);
-            }
-        }
-        // receipts of blocks the chain no longer has are set aside too (derived data)
-        let (_, ends) = read_receipt_log(&rpath);
-        let rkeep = ends
-            .iter()
-            .take_while(|(rh, _)| *rh <= h as u64)
-            .last()
-            .map_or(0, |e| e.1);
-        if rfile.metadata().map_or(0, |m| m.len()) > rkeep {
-            set_aside_tail(&data, &rpath, rkeep, "receipts.bin");
-            if let Err(e) = rfile.set_len(rkeep) {
-                storage_fatal("receipts.bin", e);
-            }
-        }
-    }
-    // the newest receipts (bounded), for the API index
-    let rlog = read_receipt_log(&rpath).0;
-    let store = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-        .unwrap_or_else(|e| storage_fatal("blocks.bin", e));
+    let (chain_restored, store) = restore(&data, &g, protocol, chain, &o);
+    let chain = chain_restored;
     let me = key.address();
     let is_val = chain.state.is_active(&me);
     // address we tell peers to dial: --external, else the listen address if it is concrete
@@ -2791,7 +2807,6 @@ pub fn run(dir: &Path, o: NodeOpts) {
         genesis_bytes,
         data,
         store,
-        receipts_log: rfile,
         snapshot_every: o.snapshot_every,
         block_time: Duration::from_millis(o.block_time_ms),
         idle_block: Duration::from_millis(o.idle_block_ms.max(o.block_time_ms)),
@@ -2800,13 +2815,6 @@ pub fn run(dir: &Path, o: NodeOpts) {
         known_peers: known,
         mempool: vec![],
         mempool_ids: HashSet::new(),
-        tx_index: HashMap::new(),
-        acct_index: HashMap::new(),
-        recent_txs: std::collections::VecDeque::new(),
-        receipts: HashMap::new(),
-        receipt_order: VecDeque::new(),
-        block_index: HashMap::new(),
-        total_txs: 0,
         pending_by: HashMap::new(),
         eng: Engine::new(None, 0, vec![], [0; 32]).0,
         persisted: None,
@@ -2827,16 +2835,6 @@ pub fn run(dir: &Path, o: NodeOpts) {
         faucet,
         faucet_given: HashMap::new(),
     };
-    // indexes for the explorer and API, from every stored block (read in batches from disk)
-    let len = n.chain.blocks.len();
-    for at in (0..len).step_by(1000) {
-        for b in n.chain.blocks.range(at, (at + 1000).min(len)) {
-            n.index_block(&b);
-        }
-    }
-    for (h, rs) in rlog {
-        n.index_receipts(h, &rs);
-    }
     n.new_height(true);
     loop {
         match evrx.recv_timeout(Duration::from_millis(100)) {

@@ -7,7 +7,7 @@ You need: 1-3 small Linux VPS (1 vCPU / 1 GB is plenty, about $5/month each), a 
     # on the server
     curl https://sh.rustup.rs -sSf | sh && source ~/.cargo/env
     git clone https://github.com/alishaikh909090/qchain && cd qchain && cargo build --release
-    ./target/release/qchain --version      # every node of a network must print the same version (now 0.20.0)
+    ./target/release/qchain --version      # every node of a network must print the same version (now 0.21.0)
     sudo cp target/release/qchain /usr/local/bin/
 
     # create the network ONCE (on your own machine is safer; keep keys/ private)
@@ -92,11 +92,25 @@ Your node finds the rest of the network from the seed by itself.
 - Check health with `qchain status`; with >1/3 of stake offline the chain halts by design and resumes when the
   validators return.
 
-## Storage (v0.20)
+## Storage (v0.20, v0.21)
 
-- Upgrading from v0.19.2 needs no migration: the block files are unchanged, and a v0.19.2 binary still
-  starts on the directory afterwards (rollback). Upgrade one node at a time. A mixed network stays in
-  consensus; idle blocks then come at the pace of the v0.19.2 nodes.
+- **Upgrading to v0.21 converts each node directory once.** Stop the node, then run
+  `qchain db migrate --dir <dir> --key <key>`.
+  - It copies and re-executes every block, then checks the copy against the original.
+  - It keeps the old files in `node-<key>/legacy-v0.20/`.
+  - If it fails or is interrupted, the old files are unchanged; run it again.
+
+  A v0.21 node refuses an unconverted directory and names this command. On Windows, `update.bat` does
+  it for `pubnet` and `pubnet-protocol2`. Upgrade one node at a time: v0.19.2, v0.20 and v0.21 nodes run
+  in one network.
+- **Rollback:** stop the node, run `qchain db export-legacy --dir <dir> --key <key>`, then start the older
+  binary.
+- **Check a stopped node:** `qchain db verify --dir <dir> --key <key>` reads every stored block.
+  `--deep` also re-executes the chain. If `state.redb` is damaged, run `qchain db rebuild`; it holds only
+  data rebuilt from the blocks.
+- `--role validator` keeps only what consensus needs. The default `rpc` also keeps the explorer's
+  transaction, account-history and receipt indexes. Run the public explorer on an `rpc` node.
+- Only one process can use a node directory at a time (`LOCK`).
 - With no pending transactions a chain now makes one empty block per 30 s (`--idle-block-ms`), and a
   transaction is still final within about a second. `--block-time-ms` (1 s) is the least time between
   blocks.

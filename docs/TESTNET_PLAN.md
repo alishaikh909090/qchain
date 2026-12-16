@@ -1,6 +1,6 @@
 # Plan: an independently operated public testnet
 
-Status (v0.20.0): **not reached.** Today's networks are run by one person: the laptop testnet's four
+Status (v0.21.0): **not reached.** Today's networks are run by one person: the laptop testnet's four
 validator keys were all created by `qchain init` on one machine, its P2P port is closed by design (only
 the web page is reachable, through a Cloudflare tunnel), so nobody else can run a validator on it. This
 document is the plan to change that; nothing in it has happened unless a section says so.
@@ -29,7 +29,7 @@ software safe for value, and coins on it have none.
 | 1 | A node could not sync past heavy blocks (sync replies exceeded the 16 MiB frame) | **Fixed in v0.19.2** (R2), tested live |
 | 2 | Free read-only calls could stop finality (views ran on the consensus thread) | **Fixed in v0.19.2** (R1), tested live |
 | 3 | `fetch-genesis` did not check the genesis hash | **Fixed in v0.19.2** (`--sha3`) |
-| 4 | Every block stayed in memory and startup replayed the whole chain | **Mostly fixed in v0.20.0:** blocks are served from disk (64 MiB in memory), and restarts resume from a verified snapshot (10,000 blocks: 0.87 s instead of 15.0 s). Open: state and explorer indexes still grow in memory (358 B per block measured; storage Phases 1–2) |
+| 4 | Every block stayed in memory and startup replayed the whole chain | **Mostly fixed in v0.20.0–v0.21.0:** blocks are served from a checksummed log on disk (64 MiB in memory), explorer indexes live in `state.redb`, and restarts resume from a verified snapshot (10,000 blocks: 0.23 s instead of 14.6 s). Open: the state is still in memory, which is Phase 2. Memory over 10,000 blocks was flat with an 8 MiB block cache and still rising slowly (618 B per block) with the default 64 MiB (BENCHMARKS.md) |
 | 5 | Contract calls are underpriced about 2x on a laptop (AUDIT_PREP O11) | Open: protocol change, so decide before the public chain's genesis |
 | 6 | No fee priority or eviction in the mempool: it can be filled cheaply | Partly fixed (one pending tx per sender+nonce); ordering by fee is open |
 | 7 | Recovery after a long partition waits for TCP retransmission timers (46 s measured after 60 s) | Open: an application-level heartbeat would detect dead links sooner |

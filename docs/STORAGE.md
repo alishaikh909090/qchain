@@ -1,100 +1,124 @@
-# Node storage (v0.20.0)
+# Node storage (v0.21.0)
 
-What a qchain node keeps on disk, what it trusts at start, and what is still planned. The approved
-long-term design (block log segments, a redb state database, archive and RPC roles) is delivered in
-phases; this file describes what is implemented now. Phase 0 is v0.20.0. Nothing here is consensus:
-the files are the node's own, and the network protocol is unchanged.
+This file covers what a qchain node keeps on disk, what it trusts at start, how to migrate and roll
+back, and what is still planned. The approved long-term design is a block log, a database and node
+roles, delivered in phases:
+
+- Phase 0 (v0.20.0): bounded block memory, verified snapshots, idle pacing.
+- **Phase 1 (v0.21.0): checksummed block-log segments, a redb database for block locations and API
+  indexes, node roles, and migration and repair tools.**
+
+Nothing here is consensus. The files are the node's own; the network protocol and the block encoding
+are unchanged.
 
 ## Principle
 
 The finalized blocks are the record. Balances, nonces, contract code and storage, and the validator set
-are always a function of genesis and those blocks. A snapshot is only a shortcut to that function's
-result, and it is used only when it matches state roots in stored block headers. An address is
-SHA3(scheme byte ‖ public key): it comes from the key, not from storage, so no restart, migration or
-snapshot can change it.
+are always a function of genesis and those blocks. The database holds only what can be rebuilt from
+the blocks (`qchain db rebuild`). A snapshot is only a shortcut, used when it matches state roots in
+stored block headers. An address is SHA3(scheme byte ‖ public key): it comes from the key, not from
+storage, so no restart, migration or snapshot can change it.
 
 ## Files (`<dir>/node-<key>/`)
 
 | File | Contents | Written | Trusted at start? |
 |---|---|---|---|
-| `blocks.bin` | Finalized blocks 1 … h−1 without their votes (the next block's `last_commit` holds them), `u32 BE length ‖ encode(Block)` each | One write per block, then `sync_data` | Blocks after the snapshot are re-executed; earlier ones were validated when stored |
-| `tip.bin` | Block h with its votes | Temporary file, fsync, rename, directory fsync | Re-executed |
-| `consensus.bin` | Lock, valid value and own votes of the current height | Before any vote is sent; fsync, rename, directory fsync | Safety data, as before |
-| `snapshot.bin` | Version 2: chain id, genesis hash, height H, hash of block H, state after H−1, state after H | Every `--snapshot-every` blocks (1,000), on a background thread; temporary file per height, fsync, rename | Only after the checks below |
-| `receipts.bin` | `(height, receipts)` per block with contract transactions | Appended at each such block | Derived; cut back to the chain's height at start |
-| `quarantine/` | Anything a start cut off or would not use | Copied or moved, then fsynced | Never read by the node |
-
-The `blocks.bin`, `tip.bin` and `consensus.bin` formats are the same as in v0.15–v0.19.2. A v0.19.2
-binary therefore starts on a directory a v0.20 node wrote and ignores the new files (tested in
-`testnet-idle.sh`).
+| `STORAGE` | layout format (1), chain id, genesis hash, role, creating version | Once, last, when a directory is created or migrated | Must match the binary's format and the genesis |
+| `LOCK` | (empty) held with an OS file lock | At start | A second process on the directory is refused |
+| `blocks/seg-NNNNNN.qlog` | Blocks 1 … tip−1 without their votes, in records of `"QBLK" ‖ version ‖ height ‖ block hash ‖ length ‖ block ‖ CRC32C`. A new segment after 256 MiB | One record per block, then `sync_data` | Every read checks the CRC, the height and the hash; replayed blocks are re-executed |
+| `tip.bin` | The tip block with its votes | Temporary file, fsync, rename, directory fsync | Re-executed |
+| `state.redb` | redb 5.0.1: block locations and hashes, the committed height, and on the `rpc` role the transaction, account-history and receipt indexes | One durable transaction per block, with redb's quick-repair (reopening after a crash does not walk the file) | Derived; checked against the log |
+| `consensus.bin` | Lock, valid value and own votes of the current height | Before any vote is sent | Safety data, unchanged |
+| `snapshot.bin` | State after H−1 and after H, every 1,000 blocks | Background thread, temporary file, rename | Only after the Phase 0 checks (both roots match stored headers) |
+| `quarantine/` | Whatever a start cut off or would not use | Copied or moved, then fsynced | Never read by the node |
 
 ## Commit order
 
-For each finalized block h: the receipts of h are appended to `receipts.bin`; block h−1 is appended to
-`blocks.bin` and synced; `tip.bin` is replaced by block h (with its votes); every 1,000 blocks a
-snapshot is started. A crash between any two steps leaves files the next start recovers from: at most
-the tip is re-fetched from peers, and receipts beyond the stored chain are cut back. A failed write
-(disk full, I/O error) stops the node with `FATAL: storage write failed` and exit code 74, before it
-sends anything that depends on the write. Earlier versions panicked.
+For each finalized block h:
+
+1. Block h−1 is appended to the log and synced.
+2. `tip.bin` is replaced by block h.
+3. One redb transaction records block h−1's location, block h as committed, and its indexes.
+
+A crash leaves at most two blocks to re-execute at the next start:
+
+- between steps 1 and 3, the next start finds the record after the last one the database knows,
+  checks its CRC, height and link, and adopts it;
+- a record cut short by a crash is moved to `quarantine/`.
+
+A failed write stops the node with `FATAL: storage write failed` (exit code 74) before anything that
+depends on it is sent. Every crash point is tested in `tests/storage_crash.sh`.
 
 ## Start
 
-1. `blocks.bin` is scanned record by record; only offsets are kept, not blocks. A record cut short
-   (a torn final write), or a tail of zero bytes, is a normal crash and is cut off at the end. A
-   complete record that is not the next block means damage inside the file, and so does more than
-   16 MiB of unreadable data. In either case the node **refuses to start** and says why, unless it is
-   started with `--repair-store`.
-2. `snapshot.bin` is used only if all of these hold:
-   - its version, chain id and genesis block hash are this chain's;
-   - H is a stored, certified height;
-   - stored block H has the snapshot's hash and links to stored block H−1;
-   - the root of the state after H equals block H's header state root, and the root of the state
-     after H−1 equals block H−1's;
-   - every trusted checkpoint at or below H matches.
+1. Take `LOCK` and read `STORAGE`. A directory in the v0.20 layout (`blocks.bin`) is refused with the
+   migrate command; the node never converts on its own.
+2. Read the newest record the database references (CRC checked). Then read the records after it:
+   - A torn final write is cut automatically.
+   - A complete record that is not the next block is damage. The node **refuses to start** until it
+     is started with `--repair-store`.
+3. Use `snapshot.bin` if it passes the Phase 0 checks. On the `rpc` role, the snapshot must also not
+   be newer than the indexes; otherwise the node replays from genesis to build them.
+4. Re-execute every stored block after the snapshot.
+   - If a block fails on top of the snapshot, the snapshot is set aside and the node replays from
+     genesis.
+   - If a stored block other than the tip fails, or cannot be read (CRC), the node refuses to start
+     unless `--repair-store`. With it, the failing blocks are set aside and synced again from peers.
+     Blocks before the damaged one are kept.
 
-   The validator set that certified block H, which execution of block H+1 needs, is computed from
-   the verified state after H−1. It is never read from the file. `--verify-all` ignores the
-   snapshot. A snapshot that fails a check is moved to `quarantine/` and the reason is logged.
-3. Every stored block after H (after genesis without a snapshot) is re-executed and fully validated.
-   If one fails on top of the snapshot, the snapshot is set aside and the node replays from genesis:
-   the blocks are the record, not the snapshot.
-4. If a stored block other than the tip still fails, the node **refuses to start** unless started
-   with `--repair-store`. Only the tip may fail without it (its certificate can be lost in a crash).
-5. Whatever is cut from `blocks.bin`, `tip.bin` or `receipts.bin` is first copied to `quarantine/`.
+A refusal names the block and the reason. Copy the directory before using `--repair-store`.
 
-With `--repair-store`, the node sets the failing blocks aside and syncs them again from peers. Before
-using it, copy the node directory for inspection: a refusal means disk corruption or a software bug,
-not a crash.
+## Roles (`--role`, recorded in `STORAGE`)
+
+| | `validator` | `rpc` (default for a new directory) |
+|---|---|---|
+| Block log from genesis, block locations, snapshots | yes | yes |
+| Transactions by id, account history, every receipt since genesis | no: lookups answer "not enabled on this node" | yes, in `state.redb` |
+
+- Changing to `validator` drops the indexes.
+- Changing to `rpc` builds them at the next start by re-executing from genesis.
+- No role deletes finalized blocks.
+
+An `archive` role (state at any height) is Phase 3.
+
+## Tools (`qchain db …`, node stopped)
+
+| Command | What it does |
+|---|---|
+| `migrate --dir D --key K [--role R]` | v0.20 layout → this layout. Copies every record, re-encodes it and checks that the bytes are identical, and re-executes every block. It then checks that every copied block reads back with its original hash and that the tip and state root match. `STORAGE` is written last. The old files move to `legacy-v0.20/`, and nothing is deleted. An interrupted run leaves the old files untouched; the next run sets the leftovers aside and starts over. |
+| `verify --dir D --key K [--deep]` | Reads every record, checking CRC, height and link. Checks the database's locations and hash index, `tip.bin`, and the transaction index (on `rpc`). Reports any transaction id or (sender, nonce) that appears twice. `--deep` also re-executes the chain from genesis. Exit 1 on any problem. |
+| `export-legacy --dir D --key K` | Rollback. Writes `blocks.bin` from the log, so a v0.20.0 or v0.19.2 binary starts on the directory with every block. The new-layout files are moved to `layout-v0.21-<time>/`. |
+| `rebuild --dir D --key K` | Sets `state.redb` (and the snapshot) aside and rebuilds block locations from the log. The next start re-executes the chain and rebuilds the indexes. |
+
+The Windows `update.bat` runs `db migrate` once for each node folder of `pubnet` and
+`pubnet-protocol2` that is still in the old layout.
 
 ## Memory
 
-Blocks: the newest blocks within `--block-cache-mb` (64 MiB by default, counted as estimated heap bytes
-per block) stay in memory, plus always the tip and the block before it. Older blocks are read back
-from `blocks.bin` when needed (sync replies, explorer). State, the explorer indexes (transactions by id
-and by address, block hashes) and the newest 200,000 receipts are still in memory and grow with the
-chain. Moving them to disk is Phases 1 and 2. Measured over 10,000 blocks: see `docs/BENCHMARKS.md`.
+- **Blocks:** the newest blocks within `--block-cache-mb` (64 MiB) stay in memory; older ones are
+  read from the log.
+- **Indexes:** since v0.21 they are on disk. The `state.redb` page cache is 64 MiB.
+- **Still in memory:** the state (accounts, contracts, validators). It grows with the number of
+  accounts and contracts, not with the number of blocks. It moves to disk in Phase 2, for protocol 3
+  chains.
 
-## Idle pacing
+Measured numbers: `docs/BENCHMARKS.md`.
 
-With an empty mempool, a leader waits `--idle-block-ms` (30 s) before an empty block, and the other
-validators wait with it. A transaction ends the wait at once. With 4 validators this cuts idle disk
-growth from 13.3 KB per second to 13.3 KB per 30 s: about 38 MB a day instead of 1.15 GB. Test networks
-that need a block every second set `QCHAIN_IDLE_BLOCK_MS=1000`. Every live script in this repository
-does, except `testnet-idle.sh`, which tests the default.
+## Not yet
 
-## Not yet (later phases)
+- **Phase 2:** disk-backed state for protocol 3 chains, and a compact parent proof in snapshots in place
+  of the full parent state. redb was benchmarked at 1M and 10M accounts (BENCHMARKS.md):
+  - it stays, with quick-repair;
+  - at 10M accounts a 600-update block commits in about 0.25 s;
+  - public keys go in a write-once file rather than B-tree pages, which random inserts of 1,952-byte
+    values leave half full.
+- **Phase 3:** the archive role (balance and storage at any height), backup and restore, background
+  scrubbing, and disk-space monitoring with a storage halt.
 
-- **Phase 1:** checksummed block-log segments, an on-disk database for block locations and explorer
-  indexes, node roles, and a migration tool.
-- **Phase 2:** disk-backed state for protocol 3 chains, and a compact parent proof in place of the
-  full parent state in snapshots. Before redb is chosen for mainnet, it will be benchmarked with 1M
-  and 10M accounts.
-- **Phase 3:** archive history (balance at a height), `db verify`, backup and restore, and disk-space
-  monitoring with a storage halt.
+Known limits until then:
 
-Until then, these limits apply:
-
-- No checksum per record. A bit flip in a stored block below the snapshot height is found only by
-  `--verify-all`, or by a peer that rejects the block when it is served.
-- A snapshot holds two full states, so it is about twice the state's size.
-- Disk space is not watched in advance: a full disk stops the node cleanly when a write fails.
+- Damage in a stored block older than the newest one is found when that block is read, or by
+  `db verify`. It is not found at start, unless with `--verify-all`.
+- Disk space is not watched in advance.
+- Migrating a large `blocks.bin` takes about as long as replaying it (laptop contracts chain, 6,707
+  blocks, 92 MB: 10.9 s).

@@ -55,7 +55,10 @@ def sent_bytes():
 
 
 def disk(i):
-    p = f"{nf.node_dir(i)}/node-val{i}/blocks.bin"
+    d = f"{nf.node_dir(i)}/node-val{i}"
+    if os.path.isdir(f"{d}/blocks"):  # v0.21 block log segments
+        return sum(os.path.getsize(f"{d}/blocks/{f}") for f in os.listdir(f"{d}/blocks"))
+    p = f"{d}/blocks.bin"
     return os.path.getsize(p) if os.path.exists(p) else 0
 
 

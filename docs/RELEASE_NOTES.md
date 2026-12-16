@@ -1,5 +1,70 @@
 # Release notes
 
+## v0.21.0 — storage Phase 1: checksummed block log, on-disk indexes, migration tools (no protocol change)
+
+Not audited. Protocols 1–3, the block encoding and the wire format are unchanged. v0.19.2, v0.20.0 and
+v0.21.0 nodes run in one network: tested with a rolling migration of a live network
+(`tests/storage_migrate.sh`) and with v0.19.2 validators in `testnet-idle.sh`.
+
+**The on-disk layout changes.** Each node directory is converted once with `qchain db migrate --dir D
+--key K` (Windows: `update.bat` does it). A v0.21 node refuses an unconverted directory instead of
+converting it silently. `qchain db export-legacy` converts back. Findings: AUDIT_PREP.md F40–F44.
+
+- **Block log in segments (F40):** `blocks/seg-NNNNNN.qlog`, 256 MiB each. Each record carries height,
+  block hash and a CRC32C, checked on every read. Flipping any byte of a record is caught (unit test
+  over every byte); a new fuzz target, `store_record`, accepts a record only if it is its block's exact
+  encoding.
+- **Database `state.redb` (F41):** redb 5.0.1 (pinned). It holds block locations and hashes, the
+  committed height, and on the `rpc` role every transaction location, account history and receipt
+  since genesis. Before, these were in memory, and receipts were capped at 200,000. Each block is
+  appended to the log (synced), then `tip.bin` is written, then one durable database transaction runs.
+  `--role validator` keeps no indexes, and its API says so instead of returning empty results.
+- **One process per directory (F42):** an OS lock on `LOCK`.
+- **Tools (F43):**
+  - `db migrate`: copies, re-encodes with identical bytes, re-executes, reads back and compares,
+    writes `STORAGE` last, keeps the old files, and can be re-run after an interruption.
+  - `db verify [--deep]`: checks every record, the database and `tip.bin`, and reports duplicate
+    transactions.
+  - `db export-legacy`: rollback.
+  - `db rebuild`: rebuilds the database from the log.
+- **Crash injection (F44):** `--features failpoints` aborts at 5 points of the commit path, including
+  half a record written. `tests/storage_crash.sh` recovers from each, and `db verify --deep` is clean
+  afterwards with no duplicate transaction.
+- **Fixes found while testing:**
+  - A damaged block in the middle of a replay batch cut the log back to the start of the batch; now
+    the blocks before it are kept.
+  - Indexes could claim heights they lacked after a `--repair-store` cut; now indexing is contiguous,
+    and a cut through indexed blocks rebuilds them at once.
+- **redb at state scale (condition for Phase 2):** `examples/redb_bench.rs`, run at 1M accounts (all
+  with public keys) and 10M (20% with keys; 10M with every key would need about 57 GB, more than this
+  machine had).
+  - A 600-update block commits in 198 ms at 1M and 251–258 ms at 10M.
+  - Reads: 578,000 per second at 1M, 140,000 at 10M.
+  - Reopening after a kill took **115.7 s at 10 GB without quick-repair, 0.00 s with it**. So every
+    store write now uses redb's quick-repair.
+  - 1,952-byte public keys leave B-tree pages half full (about 2.5x the packed size). Phase 2 will
+    store them elsewhere.
+- Checks run on the final build:
+  - unit tests: 139 (release and debug);
+  - clippy (also with `failpoints`), fmt, selftest, and `cargo audit` (clean, redb and crc32c
+    included);
+  - JS vectors and NIST KATs, wallet bundle identical, example contracts identical;
+  - fuzzing 60–184 s each of `store_record`, `state_machine`, `codec_decode`, `p2p_handshake` and
+    `contract_exec`: 0 crashes;
+  - all 10 live scripts. `anchor-replay.sh` now migrates its v0.15.1 fixture first;
+  - `testnet-recovery.sh` 11/11, `testnet-idle.sh` 11/11, `tests/storage_crash.sh` 9/9,
+    `tests/storage_migrate.sh` 13/13;
+  - `tests/wallet_contracts_e2e.py` 14/14 and `tests/net_bench.py` (199.4 tx/s);
+  - laptop contracts chain copy: migrated, deep-verified, and exported back byte-identical.
+- **`tests/net_faults.py` is flaky:** 13/14, 13/14 and then 14/14 on the final build, with a different
+  check failing each time (B: +12 blocks in 30 s, needs 15; C: +4 in 15 s, needs 5). v0.20.0 in the same
+  harness also failed B (+11). These are timing thresholds with one validator missing; see
+  BENCHMARKS.md. The flakiness is not resolved.
+- **Memory:** with the default 64 MiB block cache, memory was still rising 618 bytes per block at
+  10,000 blocks. With an 8 MiB cache it was flat (58 bytes per block). Details in BENCHMARKS.md.
+- **Not done** (later phases): disk-backed state (Phase 2); archive history, backup and restore,
+  scrubbing, and disk-space monitoring (Phase 3).
+
 ## v0.20.0 — storage Phase 0: bounded block memory, verified snapshots, idle pacing (no protocol change)
 
 Not audited. Protocols 1–3, the encoding, the wire format and the block files are unchanged. v0.19.2 and
@@ -42,7 +107,7 @@ design (docs/STORAGE.md). Findings: AUDIT_PREP.md F34–F39 and O16.
   - fuzzing: `state_machine` 83 s, `codec_decode` 61 s, `p2p_handshake` 61 s, `contract_exec` 153 s, with
     0 crashes;
   - all 10 live scripts, plus `testnet-recovery.sh` (9/9) and `testnet-idle.sh` (11/11);
-  - `tests/net_faults.py` (14/14), `tests/wallet_contracts_e2e.py` (15/15), and `tests/net_bench.py`
+  - `tests/net_faults.py` (14/14), `tests/wallet_contracts_e2e.py` (14/14; first reported as 15/15, a miscount that included the summary line), and `tests/net_bench.py`
     (206.7 tx/s, BENCHMARKS.md).
 - Not done (later phases): checksums per record, on-disk state and indexes, the redb benchmark at 1M and
   10M accounts, disk-space monitoring, and a test on a really full disk.

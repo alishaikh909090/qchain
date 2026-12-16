@@ -17,6 +17,44 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+enum DbCmd {
+    /// Convert a v0.20 node directory (blocks.bin) to this layout: copies, re-executes and checks
+    /// every block, keeps the old files in legacy-v0.20/
+    Migrate {
+        #[arg(long, default_value = "net")]
+        dir: PathBuf,
+        #[arg(long)]
+        key: String,
+        #[arg(long, default_value = "rpc", value_parser = ["validator", "rpc"])]
+        role: String,
+    },
+    /// Check every stored block (checksum, height, links), the database and tip.bin, and look for
+    /// duplicate transactions; --deep also re-executes the chain from genesis. Exit 1 on problems.
+    Verify {
+        #[arg(long, default_value = "net")]
+        dir: PathBuf,
+        #[arg(long)]
+        key: String,
+        #[arg(long)]
+        deep: bool,
+    },
+    /// Rollback: write blocks.bin from the block log so a v0.20 or v0.19.2 binary can run here
+    ExportLegacy {
+        #[arg(long, default_value = "net")]
+        dir: PathBuf,
+        #[arg(long)]
+        key: String,
+    },
+    /// Set state.redb aside and rebuild it from the block log (the next start rebuilds indexes)
+    Rebuild {
+        #[arg(long, default_value = "net")]
+        dir: PathBuf,
+        #[arg(long)]
+        key: String,
+    },
+}
+
+#[derive(Subcommand)]
 enum Cmd {
     /// Create genesis + keys for a new network
     Init {
@@ -83,6 +121,15 @@ enum Cmd {
         /// (node policy; a transaction arriving ends the wait at once)
         #[arg(long, env = "QCHAIN_IDLE_BLOCK_MS", default_value_t = qchain::node::IDLE_BLOCK_MS, value_parser = clap::value_parser!(u64).range(100..=600_000))]
         idle_block_ms: u64,
+        /// storage role: "rpc" keeps transaction, account-history and receipt indexes (the default
+        /// for a new directory), "validator" keeps only what consensus needs; default: as recorded
+        #[arg(long, value_parser = ["validator", "rpc"])]
+        role: Option<String>,
+    },
+    /// Offline tools for a stopped node's directory (docs/STORAGE.md)
+    Db {
+        #[command(subcommand)]
+        action: DbCmd,
     },
     /// Create your own key on this machine (never leaves it) and print your address
     Keygen {
@@ -455,6 +502,7 @@ fn main() {
             repair_store,
             block_time_ms,
             idle_block_ms,
+            role,
         } => node::run(
             &dir,
             node::NodeOpts {
@@ -470,8 +518,32 @@ fn main() {
                 repair_store,
                 block_time_ms,
                 idle_block_ms: idle_block_ms.max(block_time_ms),
+                role: role.as_deref().and_then(qchain::store::Role::parse),
             },
         ),
+        Cmd::Db { action } => {
+            let r = match action {
+                DbCmd::Migrate { dir, key, role } => qchain::dbtool::migrate(
+                    &dir,
+                    &key,
+                    qchain::store::Role::parse(&role).unwrap_or(qchain::store::Role::Rpc),
+                )
+                .map(|_| 0),
+                DbCmd::Verify { dir, key, deep } => qchain::dbtool::verify(&dir, &key, deep),
+                DbCmd::ExportLegacy { dir, key } => {
+                    qchain::dbtool::export_legacy(&dir, &key).map(|_| 0)
+                }
+                DbCmd::Rebuild { dir, key } => qchain::dbtool::rebuild(&dir, &key).map(|_| 0),
+            };
+            match r {
+                Ok(0) => {}
+                Ok(_) => std::process::exit(1),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    std::process::exit(2);
+                }
+            }
+        }
         Cmd::Keygen {
             dir,
             name,

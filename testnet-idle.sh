@@ -3,7 +3,8 @@
 # --idle-block-ms (default 30 s) before an empty block, the other validators wait with it instead of
 # timing out the round, and a transaction ends the wait at once. Also checks that v0.19.2 nodes
 # (OLD=path to a v0.19.2 binary) still run in the same network, and that a v0.19.2 binary starts on
-# a node directory a v0.20 node wrote (rolling back).
+# a node directory a v0.21 node wrote after `qchain db export-legacy` (rolling back), and the
+# directory migrates forward again with `qchain db migrate`.
 set -u
 unset QCHAIN_IDLE_BLOCK_MS QCHAIN_BLOCK_TIME_MS   # this script tests the defaults
 FAILED=0
@@ -36,24 +37,26 @@ ok "all four nodes agree" "[ \"$(h 0) $(h 1) $(h 2) $(h 3)\" = \"$(h 0) $(h 0) $
 
 if [ -n "$OLD" ]; then
   echo "== mixed network: $( $OLD --help >/dev/null 2>&1 && echo v0.19.2 binary $OLD )"
-  kill -9 $(cat $D/pid3); sleep 1
-  start 3 $OLD          # v0.19.2 on the directory v0.20 wrote (rollback) and in the v0.20 network
+  kill $(cat $D/pid3); sleep 2
+  $B db export-legacy --dir $D --key val3 > /dev/null || { echo "  FAIL: export-legacy"; FAILED=1; }
+  start 3 $OLD          # v0.19.2 on the directory v0.21 wrote (rollback) and in the v0.21 network
   sleep 15
-  ok "v0.19.2 node starts on the v0.20 node directory and catches up" "[ -n \"$(h 3)\" ] && [ \$(( $(h 0) - $(h 3) )) -le 2 ]"
+  ok "v0.19.2 node starts on the exported v0.21 node directory and catches up" "[ -n \"$(h 3)\" ] && [ \$(( $(h 0) - $(h 3) )) -le 2 ]"
   ha=$(h 0); sleep 40; hb=$(h 0)
   echo "1 of 4 on v0.19.2, idle 40 s: $ha -> $hb"
   ok "mixed (1 old): chain keeps finalizing" "[ $hb -gt $ha ]"
   t=$(timed_send 3 6); echo "transfer via the v0.19.2 node: final after ${t} s"
   ok "mixed (1 old): transfer final in under 10 s" "[ \$(echo '$t < 10' | bc) = 1 ]"
-  kill -9 $(cat $D/pid2); sleep 1; start 2 $OLD; sleep 15
+  kill $(cat $D/pid2); sleep 2; $B db export-legacy --dir $D --key val2 > /dev/null; start 2 $OLD; sleep 15
   ha=$(h 0); sleep 40; hb=$(h 0)
   echo "2 of 4 on v0.19.2, idle 40 s: $ha -> $hb"
   ok "mixed (2 old): chain keeps finalizing" "[ $hb -gt $ha ]"
-  t=$(timed_send 0 7); echo "transfer via a v0.20 node: final after ${t} s"
+  t=$(timed_send 0 7); echo "transfer via a v0.21 node: final after ${t} s"
   ok "mixed (2 old): transfer final in under 10 s" "[ \$(echo '$t < 10' | bc) = 1 ]"
-  for i in 2 3; do kill -9 $(cat $D/pid$i); done; sleep 1
+  for i in 2 3; do kill $(cat $D/pid$i); done; sleep 2
+  for i in 2 3; do $B db migrate --dir $D --key val$i > $D/migrate$i.txt 2>&1 || { echo "  FAIL: migrate val$i"; FAILED=1; }; done
   for i in 2 3; do start $i $B; done; sleep 15
-  ok "back on v0.20: all four agree" "[ \"$(h 0) $(h 1) $(h 2) $(h 3)\" = \"$(h 0) $(h 0) $(h 0) $(h 0)\" ]"
+  ok "back on v0.21 (migrated forward again): all four agree" "[ \"$(h 0) $(h 1) $(h 2) $(h 3)\" = \"$(h 0) $(h 0) $(h 0) $(h 0)\" ]"
   ok "no panics" "! grep -qi panic $D/log*.txt"
 else
   echo "(OLD not set: mixed-version checks skipped)"

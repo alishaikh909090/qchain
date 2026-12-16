@@ -1,0 +1,48 @@
+## 1M accounts, public keys for 100% (bulk load non-durable, then full compaction; quick-repair off)
+redb 5.0.1 bench: 1000000 accounts, public keys for 100%, 2 tree nodes per account, cache 256 MiB
+  loaded   1000000 in   53.1 s, file   4.56 GB, RSS    335 MiB
+compaction: 89.6 s, file 4.37 GB -> 2.31 GB (2306 bytes per account)
+bulk load: 54.2 s (18464 accounts/s), file 4.37 GB (4368 bytes per account)
+reopen after a clean close: 0.00 s
+block commits (100 x 600 account updates + 13800 tree nodes, fsync each): p50 198.1 ms, p95 242.5 ms, max 283.8 ms, 5.7 blocks/s
+random account reads: 578407/s first pass, 659206/s same keys again
+RSS after the run: 377 MiB
+reopen after the writer was killed (SIGKILL) mid-commit: 4.14 s (repair ran); all sampled accounts present: true
+
+## 10M accounts, public keys for 20%, quick-repair off
+redb 5.0.1 bench: 10000000 accounts, public keys for 20%, 2 tree nodes per account, cache 256 MiB
+  loaded   1000000 in   23.2 s, file   2.28 GB, RSS    278 MiB
+  loaded   2000000 in   66.2 s, file   4.29 GB, RSS    285 MiB
+  loaded   3000000 in  123.0 s, file   4.29 GB, RSS    287 MiB
+  loaded   4000000 in  186.4 s, file   4.29 GB, RSS    297 MiB
+  loaded   5000000 in  256.4 s, file   6.47 GB, RSS    299 MiB
+  loaded   6000000 in  324.6 s, file   6.47 GB, RSS    299 MiB
+  loaded   7000000 in  404.7 s, file   8.59 GB, RSS    299 MiB
+  loaded   8000000 in  490.9 s, file   8.59 GB, RSS    299 MiB
+  loaded   9000000 in  584.1 s, file  10.75 GB, RSS    299 MiB
+  loaded  10000000 in  691.0 s, file  10.75 GB, RSS    300 MiB
+bulk load: 691.1 s (14470 accounts/s), file 10.75 GB (1075 bytes per account)
+reopen after a clean close: 0.00 s
+block commits (100 x 600 account updates + 13800 tree nodes, fsync each): p50 258.3 ms, p95 318.8 ms, max 337.5 ms, 4.1 blocks/s
+random account reads: 138587/s first pass, 184575/s same keys again
+RSS after the run: 300 MiB
+reopen after the writer was killed (SIGKILL) mid-commit: 115.69 s (repair ran); all sampled accounts present: true
+
+## 10M accounts, public keys for 20%, quick-repair on (block commits and the killed writer)
+redb 5.0.1 bench: 10000000 accounts, public keys for 20%, 2 tree nodes per account, cache 256 MiB, quick-repair on
+  loaded   1000000 in   22.3 s, file   2.28 GB, RSS    278 MiB
+  loaded   2000000 in   63.3 s, file   4.29 GB, RSS    285 MiB
+  loaded   3000000 in  110.4 s, file   4.29 GB, RSS    286 MiB
+  loaded   4000000 in  164.2 s, file   4.29 GB, RSS    298 MiB
+  loaded   5000000 in  224.5 s, file   6.47 GB, RSS    299 MiB
+  loaded   6000000 in  289.3 s, file   6.47 GB, RSS    299 MiB
+  loaded   7000000 in  365.2 s, file   8.59 GB, RSS    299 MiB
+  loaded   8000000 in  450.0 s, file   8.59 GB, RSS    299 MiB
+  loaded   9000000 in  544.8 s, file  10.75 GB, RSS    300 MiB
+  loaded  10000000 in  650.5 s, file  10.75 GB, RSS    300 MiB
+bulk load: 650.5 s (15372 accounts/s), file 10.75 GB (1075 bytes per account)
+reopen after a clean close: 0.00 s
+block commits (100 x 600 account updates + 13800 tree nodes, fsync each): p50 250.9 ms, p95 308.9 ms, max 317.6 ms, 4.2 blocks/s
+random account reads: 139937/s first pass, 177674/s same keys again
+RSS after the run: 300 MiB
+reopen after the writer was killed (SIGKILL) mid-commit: 0.00 s; all sampled accounts present: true

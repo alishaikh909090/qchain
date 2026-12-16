@@ -1,4 +1,4 @@
-# Benchmarks (v0.19.2 and v0.20.0)
+# Benchmarks (v0.19.2 – v0.21.0)
 
 Every number here was measured and the raw output is kept next to this file. None of it is a claim about
 a network of separate machines: **all four validators and the load client ran on one 2-vCPU machine**, so
@@ -75,6 +75,106 @@ sampled every 20 s. Raw data: `docs/memflat-v0.20.0.csv` and `docs/memflat-v0.20
 - Disk: 13.6 KB per idle block (4 validators). With the default idle pacing (one empty block per 30 s,
   `testnet-idle.sh`: 2 blocks in 60 s), that is about 39 MB a day, against 1.15 GB a day at one block per
   second.
+
+## v0.21.0: block log segments and on-disk indexes (same machine)
+
+**Network benchmark** (`tests/net_bench.py`, raw `docs/bench-v0.21.0-cloud.json`, idle pacing one block per
+second as before):
+
+- Load: 20,032 / 20,032 finalized, **199.4 tx/s** end to end (v0.20.0: 206.7; one run each).
+- Finality latency p50 1.01 s, p95 1.22 s.
+- Idle: 0.97 blocks/s, CPU 0.9 % per validator, 168 KB sent per validator per block, disk 13.35 KB per
+  block.
+- Peak memory under load 149.6–165.2 MB per validator.
+
+Each block now costs one more durable write (the database transaction). fsync on this virtual disk
+takes about 0.1 ms, so these numbers say nothing about a slow disk.
+
+**Memory over a long chain** (`tests/memory_flat.sh`, 4 validators idle at about 8 blocks per second):
+
+| Run | Height | RSS of validator 0 | Growth over the second half |
+|---|---:|---:|---|
+| v0.20.0, block cache 64 MiB | 10,077 | 77.9 MiB | 358 bytes per block |
+| v0.21.0, block cache 64 MiB | 10,114 | 88.3 MiB | 618 bytes per block (2.9 MiB over 4,932 blocks) |
+| v0.21.0, block cache 8 MiB | 6,079 | 24.5 MiB | **58 bytes per block** (0.2 MiB over 2,965 blocks) |
+
+Raw data: `docs/memflat-v0.21.0*.csv` and `.txt`.
+
+The second v0.21.0 row is not a clean "flat" result.
+
+- With the default 64 MiB cache, memory was still rising slowly at 10,000 blocks, faster than in
+  v0.20.0, and the plateau was about 10 MiB higher.
+- With an 8 MiB cache, which fills after a few hundred blocks, memory was flat. The remaining growth
+  (58 B per block) is below the growth of `state.redb` itself (about 140–220 B per block), whose pages
+  redb caches up to 64 MiB.
+- So no memory grows without limit per block in these runs. Not measured per component: what fills
+  the last ~10 MiB with the 64 MiB cache. Likely candidates are the block-size estimate and allocator
+  overhead.
+
+**Restart from a snapshot.**
+
+- Height 10,114: 0.23 s from the snapshot at 10,000. With `--verify-all` (every block from genesis):
+  14.6 s.
+- Height 6,079 with the 8 MiB cache: 0.24 s; 9.0 s with `--verify-all`.
+
+**Migration of a copy of the laptop contracts chain** (`pubnet`, node val0: 6,707 blocks, 92 MB
+`blocks.bin`):
+
+- `db migrate` took 10.9 s and `db verify --deep` took 8.5 s, with 0 problems.
+- Same tip hash and state root as v0.20.0 wrote.
+- `db export-legacy` gives back a `blocks.bin` and `tip.bin` with the same SHA-256 as the originals.
+- The older persistent testnet (`pubnet-protocol2`, 602 MB per node) could not be copied here (the
+  copy tool's limit is 400 MB per file) and is not tested.
+
+**Fault tests** (`tests/net_faults.py`):
+
+- Three runs on v0.21.0: run 1 failed check B (the other three validators made +12 blocks in 30 s; the
+  check wants 15). Run 2 failed check C (+4 blocks in 15 s; the check wants 5). Run 3, on the final
+  build, passed 14/14 (B +19, C +7).
+- One run on v0.20.0 in the same harness also failed check B (+11).
+- These checks count blocks while one validator is gone, so a quarter of the rounds wait for a missing
+  leader. Their thresholds are tight for that.
+- Not yet resolved: the check is flaky in both versions.
+
+## redb at state scale (1M and 10M accounts), the condition before Phase 2
+
+`cargo run --release --example redb_bench -- --accounts N ...` builds, on this machine, the tables Phase
+2 would keep:
+
+- per account: address → balance and nonce;
+- for a share of accounts, a 1,952-byte public key;
+- two Merkle tree nodes per account (35-byte key, 40-byte value).
+
+It then measures block commits (600 account updates and 13,800 tree-node writes, fsynced), random reads,
+and reopening after the writer is killed. The data is synthetic; the cache is 256 MiB. Raw output:
+`docs/redb-bench-v0.21.0.txt`. Each run was alone on the machine.
+
+| | 1M accounts, keys for 100% | 10M, keys for 20% | 10M, keys for 20%, quick-repair |
+|---|---|---|---|
+| Bulk load | 54 s | 691 s | 651 s |
+| File after the load | 4.37 GB (4,368 B per account) | 10.75 GB (1,075 B per account) | 10.75 GB |
+| File fully compacted | 2.31 GB (2,306 B per account) | not run | not run |
+| Block commit p50 / p95 / max | 198 / 243 / 284 ms | 258 / 319 / 338 ms | 251 / 309 / 318 ms |
+| Random account reads | 578,000 per s | 139,000 per s | 140,000 per s |
+| Resident memory | 377 MiB | 300 MiB | 300 MiB |
+| Reopen after the writer was killed | 4.1 s (repair) | **115.7 s (repair)** | **0.00 s** |
+
+What this decides:
+
+- **redb is kept for Phase 2, with quick-repair.** At 10M accounts a block of 600 updates commits in a
+  quarter of a second, with 1 block per second as the budget. Reads stay above 100,000 per second.
+  Memory stays at the cache size.
+- **Quick-repair (`set_quick_repair`) is required.** Without it, a node that crashes with a 10 GB
+  database spends about 2 minutes repairing before it can vote. The commit cost was within noise here.
+  The v0.21.0 store uses it for every write transaction.
+- **Public keys must not be stored as B-tree values.** Random inserts of 1,952-byte values leave pages
+  about half full, so the file is about 2.5x its packed size (5,704 vs 2,306 bytes per account at
+  200,000 accounts). Extrapolated, not measured: 10M accounts with every key would need about 57 GB
+  unpacked, which did not fit this machine's 33 GB of free disk. So the 10M runs used keys for 20% of
+  accounts. Phase 2 will keep public keys write-once in an append-only file (they never change)
+  referenced from the account, or measure a better layout first.
+- Not measured: a real chain's access pattern (these keys are uniformly random), disks slower than
+  this VM's (fsync about 0.1 ms here), more than 10M accounts, and RocksDB on the same benchmark.
 
 ## Earlier measurements (other machines)
 

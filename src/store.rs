@@ -1,0 +1,1244 @@
+//! Node storage, Phase 1 (docs/STORAGE.md): the block log in checksummed segment files, and one redb
+//! database (`state.redb`) for block locations, metadata and the API's indexes.
+//!
+//! The finalized blocks are the record; the database holds only what can be rebuilt from them and
+//! genesis (`qchain db rebuild`). Nothing here is consensus: the files are the node's own.
+//!
+//! Directory (`<dir>/node-<key>/`):
+//! - `STORAGE`: format version, chain id, genesis hash, role, version that created it. Written once,
+//!   last when a directory is created or migrated, so its presence means "this layout is complete".
+//! - `LOCK`: held (OS file lock) by the one process that uses the directory.
+//! - `blocks/seg-NNNNNN.qlog`: blocks 1 … tip−1 without their votes, appended in order, a new segment
+//!   after `SEGMENT_MAX` bytes. Sealed segments are never written again.
+//! - `state.redb`: the tables below.
+//!
+//! Record: `"QBLK" ‖ version (1) ‖ height (u64 BE) ‖ block hash (32) ‖ payload length (u32 BE) ‖
+//! encode(Block) ‖ CRC32C of everything before it (u32 BE)`. The CRC catches torn writes and bit flips
+//! on every read; the hash ties the record to `block_loc` and to the next block's `prev`.
+
+use crate::chain::{Block, Tx, TxKind};
+use crate::crypto::{Address, Hash, de};
+use redb::{
+    Database, Durability, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition,
+};
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+/// Directory layout version written to `STORAGE` and `meta`.
+pub const FORMAT: u32 = 1;
+/// A segment is sealed once it holds this many bytes.
+pub const SEGMENT_MAX: u64 = 256 << 20;
+const MAGIC: &[u8; 4] = b"QBLK";
+const REC_VERSION: u8 = 1;
+/// magic + version + height + hash + length
+const HEAD: usize = 4 + 1 + 8 + 32 + 4;
+/// Largest payload accepted when reading (a block is far smaller; a damaged length must not
+/// allocate gigabytes).
+const MAX_PAYLOAD: usize = 64 << 20;
+
+const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
+/// height -> segment (u32 BE) ‖ offset (u64 BE) ‖ record length (u32 BE) ‖ block hash
+const BLOCK_LOC: TableDefinition<u64, &[u8; 48]> = TableDefinition::new("block_loc");
+const BLOCK_BY_HASH: TableDefinition<&[u8; 32], u64> = TableDefinition::new("block_by_hash");
+/// tx id -> height (u64 BE) ‖ position (u32 BE)
+const TX_LOC: TableDefinition<&[u8; 32], &[u8; 12]> = TableDefinition::new("tx_loc");
+/// address ‖ height (BE) ‖ position (BE) -> ()   (an address's history is one ordered range)
+const ADDR_TXS: TableDefinition<&[u8; 44], ()> = TableDefinition::new("addr_txs");
+/// sequence number of the transaction in the chain -> height ‖ position (newest = last)
+const TX_SEQ: TableDefinition<u64, &[u8; 12]> = TableDefinition::new("tx_seq");
+/// tx id -> encode((height, receipt))
+const RECEIPTS: TableDefinition<&[u8; 32], &[u8]> = TableDefinition::new("receipts");
+
+/// What the node builds beyond blocks and their locations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    /// Blocks, locations, state snapshots: what consensus needs. Lookups by transaction id or address
+    /// answer "index not enabled".
+    Validator,
+    /// Also transactions by id, every address's history and every receipt since genesis.
+    Rpc,
+}
+
+impl Role {
+    pub fn parse(s: &str) -> Option<Role> {
+        match s {
+            "validator" => Some(Role::Validator),
+            "rpc" => Some(Role::Rpc),
+            _ => None,
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Role::Validator => "validator",
+            Role::Rpc => "rpc",
+        }
+    }
+    pub fn indexes(self) -> bool {
+        self == Role::Rpc
+    }
+}
+
+/// Where a record is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Loc {
+    pub seg: u32,
+    pub off: u64,
+    /// whole record, header and CRC included
+    pub len: u32,
+    pub hash: Hash,
+}
+
+impl Loc {
+    fn enc(&self) -> [u8; 48] {
+        let mut v = [0u8; 48];
+        v[..4].copy_from_slice(&self.seg.to_be_bytes());
+        v[4..12].copy_from_slice(&self.off.to_be_bytes());
+        v[12..16].copy_from_slice(&self.len.to_be_bytes());
+        v[16..].copy_from_slice(&self.hash);
+        v
+    }
+    fn dec(v: &[u8; 48]) -> Loc {
+        Loc {
+            seg: u32::from_be_bytes(v[..4].try_into().unwrap()),
+            off: u64::from_be_bytes(v[4..12].try_into().unwrap()),
+            len: u32::from_be_bytes(v[12..16].try_into().unwrap()),
+            hash: v[16..].try_into().unwrap(),
+        }
+    }
+    /// first byte after this record
+    pub fn end(&self) -> u64 {
+        self.off + self.len as u64
+    }
+}
+
+/// How the bytes after the last good record of a segment chain end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tail {
+    /// end of the last segment
+    Clean,
+    /// a record cut short (a crash during a write), or zero bytes (a file extended by a crash
+    /// before its data reached the disk): safe to cut
+    Torn,
+    /// a complete record that is not the next block (bad CRC, wrong height, bad link): damage
+    Damaged,
+}
+
+/// One block's worth of database writes (`Store::commit`).
+pub struct Item<'a> {
+    /// a record of the log the database does not reference yet: (height, where)
+    pub stored: Option<(u64, Loc)>,
+    /// the block that became final (tip): its hash is indexed, and on an indexing role its txs
+    pub block: &'a Block,
+    /// contract receipts of that block
+    pub receipts: &'a [crate::vm::Receipt],
+}
+
+pub fn io_err(e: impl std::fmt::Display) -> std::io::Error {
+    std::io::Error::other(e.to_string())
+}
+
+/// The parties a transaction shows up for in account histories (sender, recipient, validator,
+/// contract, new admin, offender).
+pub fn tx_parties(t: &Tx) -> Vec<Address> {
+    let mut who = vec![t.sender()];
+    match &t.body.kind {
+        TxKind::Transfer { to, .. } => who.push(*to),
+        TxKind::Delegate { validator, .. }
+        | TxKind::Undelegate { validator, .. }
+        | TxKind::ClaimRewards { validator } => who.push(*validator),
+        TxKind::Evidence(e) => who.push(e.offender),
+        TxKind::ProposalEvidence(e) => who.push(e.offender),
+        TxKind::Call { contract, .. } | TxKind::Upgrade { contract, .. } => who.push(*contract),
+        // the new admin sees the hand-over (or the deploy that named it) in its history
+        TxKind::SetAdmin { contract, admin } => {
+            who.extend([Some(*contract), *admin].into_iter().flatten())
+        }
+        TxKind::Deploy { admin, .. } => {
+            who.push(crate::vm::contract_address(&t.body.from, t.body.nonce));
+            who.extend(*admin);
+        }
+        _ => {}
+    }
+    who.sort();
+    who.dedup();
+    who
+}
+
+fn at12(h: u64, i: u32) -> [u8; 12] {
+    let mut v = [0u8; 12];
+    v[..8].copy_from_slice(&h.to_be_bytes());
+    v[8..].copy_from_slice(&i.to_be_bytes());
+    v
+}
+fn un12(v: &[u8; 12]) -> (u64, u32) {
+    (
+        u64::from_be_bytes(v[..8].try_into().unwrap()),
+        u32::from_be_bytes(v[8..].try_into().unwrap()),
+    )
+}
+fn addr_key(a: &Address, h: u64, i: u32) -> [u8; 44] {
+    let mut k = [0u8; 44];
+    k[..32].copy_from_slice(a);
+    k[32..].copy_from_slice(&at12(h, i));
+    k
+}
+
+pub fn segment_path(dir: &Path, seg: u32) -> PathBuf {
+    dir.join("blocks").join(format!("seg-{seg:06}.qlog"))
+}
+
+/// Encode one record.
+pub fn record(b: &Block) -> Vec<u8> {
+    let payload = crate::codec::to_vec(b).expect("encode block");
+    let mut r = Vec::with_capacity(HEAD + payload.len() + 4);
+    r.extend_from_slice(MAGIC);
+    r.push(REC_VERSION);
+    r.extend_from_slice(&b.header.height.to_be_bytes());
+    r.extend_from_slice(&b.header.hash());
+    r.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+    r.extend_from_slice(&payload);
+    let crc = crc32c::crc32c(&r);
+    r.extend_from_slice(&crc.to_be_bytes());
+    r
+}
+
+/// Result of reading one record at the reader's position.
+enum Rec {
+    Ok(Box<Block>, u32),
+    /// ran out of bytes inside the record, or the rest of the file is zeros
+    Torn,
+    /// a complete record that fails its checks
+    Bad(String),
+    /// end of file exactly at a record boundary
+    End,
+}
+
+fn read_rec(r: &mut impl Read) -> Rec {
+    let mut head = [0u8; HEAD];
+    let mut got = 0;
+    while got < HEAD {
+        match r.read(&mut head[got..]) {
+            Ok(0) => break,
+            Ok(n) => got += n,
+            Err(_) => return Rec::Torn,
+        }
+    }
+    if got == 0 {
+        return Rec::End;
+    }
+    if got < HEAD {
+        return Rec::Torn;
+    }
+    if head.iter().all(|&x| x == 0) {
+        // zeros where a record should start: a file extended by a crash; check the rest is zeros
+        let mut rest = vec![];
+        let _ = r.read_to_end(&mut rest);
+        return if rest.iter().all(|&x| x == 0) {
+            Rec::Torn
+        } else {
+            Rec::Bad("zero bytes followed by data".into())
+        };
+    }
+    if &head[..4] != MAGIC || head[4] != REC_VERSION {
+        return Rec::Bad("no record header".into());
+    }
+    let n = u32::from_be_bytes(head[45..49].try_into().unwrap()) as usize;
+    if n > MAX_PAYLOAD {
+        return Rec::Bad("record length out of range".into());
+    }
+    let mut body = vec![0u8; n + 4];
+    if r.read_exact(&mut body).is_err() {
+        return Rec::Torn;
+    }
+    let mut all = head.to_vec();
+    all.extend_from_slice(&body[..n]);
+    let crc = u32::from_be_bytes(body[n..].try_into().unwrap());
+    if crc32c::crc32c(&all) != crc {
+        return Rec::Bad("checksum mismatch".into());
+    }
+    let Some(b) = de::<Block>(&body[..n]) else {
+        return Rec::Bad("payload does not decode".into());
+    };
+    let h = u64::from_be_bytes(head[5..13].try_into().unwrap());
+    if b.header.height != h || b.header.hash()[..] != head[13..45] {
+        return Rec::Bad("payload does not match its header".into());
+    }
+    Rec::Ok(Box::new(b), (HEAD + n + 4) as u32)
+}
+
+/// What reading one record from `bytes` gives: the block and the record's length, or why not
+/// (`"torn"` or the damage). For the `store_record` fuzz target and tools.
+pub fn parse_record(bytes: &[u8]) -> Result<(Block, u32), String> {
+    match read_rec(&mut &bytes[..]) {
+        Rec::Ok(b, n) => Ok((*b, n)),
+        Rec::Torn => Err("torn".into()),
+        Rec::End => Err("empty".into()),
+        Rec::Bad(why) => Err(why),
+    }
+}
+
+struct Writer {
+    seg: u32,
+    file: File,
+    size: u64,
+}
+
+pub struct Store {
+    dir: PathBuf,
+    db: Database,
+    writer: Mutex<Option<Writer>>,
+    /// a segment is sealed at this size (SEGMENT_MAX; smaller in tests)
+    seg_max: u64,
+    pub role: Role,
+    _lock: File,
+}
+
+/// Contents of `STORAGE`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StorageFile {
+    pub format: u32,
+    pub chain_id: u32,
+    pub genesis: Hash,
+    pub role: Role,
+    pub created_by: String,
+}
+
+impl StorageFile {
+    pub fn read(dir: &Path) -> Result<Option<StorageFile>, String> {
+        let Ok(s) = fs::read_to_string(dir.join("STORAGE")) else {
+            return Ok(None);
+        };
+        let get = |k: &str| {
+            s.lines()
+                .find_map(|l| l.strip_prefix(&format!("{k}=")))
+                .map(str::trim)
+                .ok_or(format!("STORAGE has no {k}"))
+        };
+        Ok(Some(StorageFile {
+            format: get("format")?.parse().map_err(|_| "STORAGE: bad format")?,
+            chain_id: get("chain_id")?
+                .parse()
+                .map_err(|_| "STORAGE: bad chain_id")?,
+            genesis: hex::decode(get("genesis")?)
+                .ok()
+                .and_then(|v| v.try_into().ok())
+                .ok_or("STORAGE: bad genesis")?,
+            role: Role::parse(get("role")?).ok_or("STORAGE: bad role")?,
+            created_by: get("created_by")?.to_string(),
+        }))
+    }
+    /// Write it (temporary file, fsync, rename, directory fsync).
+    pub fn write(&self, dir: &Path) -> std::io::Result<()> {
+        let text = format!(
+            "# qchain node directory layout (docs/STORAGE.md). Do not edit.\nformat={}\nchain_id={}\ngenesis={}\nrole={}\ncreated_by={}\n",
+            self.format,
+            self.chain_id,
+            hex::encode(self.genesis),
+            self.role.name(),
+            self.created_by
+        );
+        let tmp = dir.join("STORAGE.tmp");
+        let mut f = File::create(&tmp)?;
+        f.write_all(text.as_bytes())?;
+        f.sync_all()?;
+        drop(f);
+        fs::rename(&tmp, dir.join("STORAGE"))?;
+        sync_dir(dir)
+    }
+}
+
+/// Make renames and new files in `dir` durable (a no-op where directories cannot be opened).
+pub fn sync_dir(dir: &Path) -> std::io::Result<()> {
+    match File::open(dir) {
+        Ok(d) => match d.sync_all() {
+            // Windows cannot fsync a directory handle; its renames are journaled by NTFS
+            Err(_) if cfg!(windows) => Ok(()),
+            r => r,
+        },
+        Err(_) if cfg!(windows) => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Take the directory's lock, or say who has it.
+pub fn lock(dir: &Path) -> Result<File, String> {
+    fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let f = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("LOCK"))
+        .map_err(|e| format!("LOCK: {e}"))?;
+    match f.try_lock() {
+        Ok(()) => Ok(f),
+        Err(_) => Err(format!(
+            "{} is in use by another qchain process (LOCK is held). One directory, one process: \
+             two nodes on the same validator key double-sign and get slashed.",
+            dir.display()
+        )),
+    }
+}
+
+impl Store {
+    /// Open the store of a node directory that has a `STORAGE` file (or create both when `create`
+    /// is given and the directory holds no blocks yet). Checks the chain, the format and the role.
+    pub fn open(
+        dir: &Path,
+        chain_id: u32,
+        genesis: Hash,
+        role: Option<Role>,
+        create: bool,
+    ) -> Result<Store, String> {
+        let lockf = lock(dir)?;
+        let sf = match StorageFile::read(dir)? {
+            Some(sf) => sf,
+            None if dir.join("blocks.bin").exists() || dir.join("tip.bin").exists() => {
+                return Err(format!(
+                    "{} holds blocks in the v0.20 layout (blocks.bin). Convert it once with \
+                     `qchain db migrate --dir <dir> --key <key>` (it copies, verifies, and keeps the \
+                     old files; see DEPLOY.md). The node does not convert on its own.",
+                    dir.display()
+                ));
+            }
+            None if !create => return Err(format!("{}: no STORAGE file", dir.display())),
+            None => {
+                if dir.join("state.redb").exists() || dir.join("blocks").exists() {
+                    return Err(format!(
+                        "{} has a database or block segments but no STORAGE file: an interrupted \
+                         migration or a damaged directory. Move them away and migrate again.",
+                        dir.display()
+                    ));
+                }
+                fs::create_dir_all(dir.join("blocks")).map_err(|e| e.to_string())?;
+                let sf = StorageFile {
+                    format: FORMAT,
+                    chain_id,
+                    genesis,
+                    role: role.unwrap_or(Role::Rpc),
+                    created_by: env!("CARGO_PKG_VERSION").into(),
+                };
+                let s = Store::open_db(dir, sf.role, lockf)?;
+                s.init_meta(&sf).map_err(|e| e.to_string())?;
+                sf.write(dir).map_err(|e| format!("STORAGE: {e}"))?;
+                return Ok(s);
+            }
+        };
+        if sf.format > FORMAT {
+            return Err(format!(
+                "this node directory uses storage format {} and this qchain {} reads format {FORMAT}: \
+                 use a newer qchain",
+                sf.format,
+                env!("CARGO_PKG_VERSION")
+            ));
+        }
+        if sf.chain_id != chain_id || sf.genesis != genesis {
+            return Err("this node directory belongs to another chain (STORAGE)".into());
+        }
+        if !dir.join("state.redb").exists() {
+            return Err(format!(
+                "{} has STORAGE but no state.redb. It holds only data rebuilt from the blocks: run \
+                 `qchain db rebuild --dir <dir> --key <key>`.",
+                dir.display()
+            ));
+        }
+        let role = role.unwrap_or(sf.role);
+        let s = Store::open_db(dir, role, lockf)?;
+        if s.meta_raw("format").is_none() {
+            return Err("state.redb is empty or incomplete: run `qchain db rebuild`".into());
+        }
+        if s.meta_raw("genesis").as_deref() != Some(&genesis[..]) {
+            return Err("state.redb belongs to another chain".into());
+        }
+        if role != sf.role {
+            if !role.indexes() {
+                s.clear_indexes().map_err(|e| e.to_string())?;
+            }
+            let sf2 = StorageFile { role, ..sf.clone() };
+            sf2.write(dir).map_err(|e| format!("STORAGE: {e}"))?;
+            println!(
+                "storage role changed from {} to {}{}",
+                sf.role.name(),
+                role.name(),
+                if role.indexes() {
+                    " (indexes are built from the blocks at start)"
+                } else {
+                    " (indexes dropped)"
+                }
+            );
+        }
+        Ok(s)
+    }
+
+    fn meta_raw(&self, k: &str) -> Option<Vec<u8>> {
+        let r = self.db.begin_read().ok()?;
+        let t = r.open_table(META).ok()?;
+        Some(t.get(k).ok()??.value().to_vec())
+    }
+
+    /// A new store in a directory without STORAGE, for a migration: STORAGE is written by
+    /// `finish` once everything is in place and checked.
+    pub fn create_unfinished(dir: &Path, sf: &StorageFile) -> Result<Store, String> {
+        let lockf = lock(dir)?;
+        if dir.join("STORAGE").exists() {
+            return Err(format!("{} already has STORAGE", dir.display()));
+        }
+        fs::create_dir_all(dir.join("blocks")).map_err(|e| e.to_string())?;
+        let s = Store::open_db(dir, sf.role, lockf)?;
+        s.init_meta(sf).map_err(|e| e.to_string())?;
+        Ok(s)
+    }
+
+    /// A new, empty database for a directory that has STORAGE (rebuild): the old file must already
+    /// have been moved away.
+    pub fn recreate_db(dir: &Path) -> Result<Store, String> {
+        let lockf = lock(dir)?;
+        let sf = StorageFile::read(dir)?.ok_or("no STORAGE file")?;
+        if dir.join("state.redb").exists() {
+            return Err("state.redb still exists".into());
+        }
+        let s = Store::open_db(dir, sf.role, lockf)?;
+        s.init_meta(&sf).map_err(|e| e.to_string())?;
+        Ok(s)
+    }
+
+    /// Write STORAGE: the directory is complete in this layout.
+    pub fn finish(&self, sf: &StorageFile) -> std::io::Result<()> {
+        sf.write(&self.dir)
+    }
+
+    fn open_db(dir: &Path, role: Role, lockf: File) -> Result<Store, String> {
+        let db = Database::builder()
+            .set_cache_size(64 << 20)
+            .create(dir.join("state.redb"))
+            .map_err(|e| {
+                format!(
+                    "state.redb cannot be opened ({e}). It holds only data rebuilt from the blocks: \
+                     run `qchain db rebuild --dir <dir> --key <key>` (it sets the file aside)."
+                )
+            })?;
+        Ok(Store {
+            dir: dir.to_path_buf(),
+            db,
+            writer: Mutex::new(None),
+            seg_max: SEGMENT_MAX,
+            role,
+            _lock: lockf,
+        })
+    }
+
+    fn init_meta(&self, sf: &StorageFile) -> Result<(), redb::Error> {
+        let w = self.write()?;
+        {
+            let mut m = w.open_table(META)?;
+            m.insert("format", &sf.format.to_be_bytes()[..])?;
+            m.insert("chain_id", &sf.chain_id.to_be_bytes()[..])?;
+            m.insert("genesis", &sf.genesis[..])?;
+            m.insert("committed_height", &0u64.to_be_bytes()[..])?;
+            m.insert("index_height", &0u64.to_be_bytes()[..])?;
+            m.insert("tx_count", &0u64.to_be_bytes()[..])?;
+            w.open_table(BLOCK_LOC)?;
+            w.open_table(BLOCK_BY_HASH)?;
+            w.open_table(TX_LOC)?;
+            w.open_table(ADDR_TXS)?;
+            w.open_table(TX_SEQ)?;
+            w.open_table(RECEIPTS)?;
+        }
+        w.commit()?;
+        Ok(())
+    }
+
+    /// A durable write transaction with redb's quick-repair: the allocator state is saved with each
+    /// commit (two-phase commit), so reopening after a crash does not walk the whole file (measured
+    /// on a 10.75 GB database: 115.7 s without, see docs/BENCHMARKS.md).
+    fn write(&self) -> Result<redb::WriteTransaction, redb::Error> {
+        let mut w = self.db.begin_write()?;
+        w.set_durability(Durability::Immediate)?;
+        w.set_quick_repair(true);
+        Ok(w)
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    fn meta_u64(&self, k: &str) -> u64 {
+        (|| -> Option<u64> {
+            let r = self.db.begin_read().ok()?;
+            let t = r.open_table(META).ok()?;
+            let v = t.get(k).ok()??;
+            Some(u64::from_be_bytes(v.value().try_into().ok()?))
+        })()
+        .unwrap_or(0)
+    }
+
+    /// Height of the newest block the database has recorded as final (the tip at that time).
+    pub fn committed_height(&self) -> u64 {
+        self.meta_u64("committed_height")
+    }
+    /// Blocks 1..=this are in the indexes (0 on a validator).
+    pub fn index_height(&self) -> u64 {
+        self.meta_u64("index_height")
+    }
+    /// Transactions indexed (the chain's total on an indexing role).
+    pub fn tx_count(&self) -> u64 {
+        self.meta_u64("tx_count")
+    }
+
+    /// Records the database references: heights 1..=this.
+    pub fn on_disk(&self) -> u64 {
+        (|| -> Option<u64> {
+            let r = self.db.begin_read().ok()?;
+            let t = r.open_table(BLOCK_LOC).ok()?;
+            Some(t.last().ok()??.0.value())
+        })()
+        .unwrap_or(0)
+    }
+
+    pub fn loc(&self, h: u64) -> Option<Loc> {
+        let r = self.db.begin_read().ok()?;
+        let t = r.open_table(BLOCK_LOC).ok()?;
+        Some(Loc::dec(t.get(h).ok()??.value()))
+    }
+
+    pub fn height_of(&self, hash: &Hash) -> Option<u64> {
+        let r = self.db.begin_read().ok()?;
+        let t = r.open_table(BLOCK_BY_HASH).ok()?;
+        Some(t.get(hash).ok()??.value())
+    }
+
+    /// Blocks `start..end` from the log, in order, each checked (CRC, height, hash = `block_loc`).
+    pub fn read_blocks(&self, start: u64, end: u64) -> std::io::Result<Vec<Block>> {
+        let mut out = vec![];
+        if start >= end {
+            return Ok(out);
+        }
+        let r = self.db.begin_read().map_err(io_err)?;
+        let t = r.open_table(BLOCK_LOC).map_err(io_err)?;
+        let mut cur: Option<(u32, std::io::BufReader<File>)> = None;
+        for row in t.range(start..end).map_err(io_err)? {
+            let (k, v) = row.map_err(io_err)?;
+            let (h, loc) = (k.value(), Loc::dec(v.value()));
+            if h != start + out.len() as u64 {
+                return Err(io_err(format!("block {h}: location missing before it")));
+            }
+            if cur.as_ref().map(|c| c.0) != Some(loc.seg) {
+                let f = File::open(segment_path(&self.dir, loc.seg))?;
+                cur = Some((loc.seg, std::io::BufReader::new(f)));
+            }
+            let rd = &mut cur.as_mut().unwrap().1;
+            rd.seek(SeekFrom::Start(loc.off))?;
+            match read_rec(rd) {
+                Rec::Ok(b, len)
+                    if b.header.height == h && b.header.hash() == loc.hash && len == loc.len =>
+                {
+                    out.push(*b)
+                }
+                Rec::Ok(..) => {
+                    return Err(io_err(format!(
+                        "block {h}: record does not match its location"
+                    )));
+                }
+                Rec::Bad(why) => return Err(io_err(format!("block {h}: record damaged ({why})"))),
+                Rec::Torn | Rec::End => return Err(io_err(format!("block {h}: record cut short"))),
+            }
+        }
+        if (out.len() as u64) < end - start {
+            return Err(io_err(format!(
+                "block {}: not on disk",
+                start + out.len() as u64
+            )));
+        }
+        Ok(out)
+    }
+
+    pub fn read_block(&self, h: u64) -> std::io::Result<Block> {
+        Ok(self.read_blocks(h, h + 1)?.remove(0))
+    }
+
+    /// Every segment, in order.
+    pub fn segments(&self) -> Vec<u32> {
+        let mut v: Vec<u32> = fs::read_dir(self.dir.join("blocks"))
+            .map(|d| {
+                d.flatten()
+                    .filter_map(|e| {
+                        let n = e.file_name().into_string().ok()?;
+                        n.strip_prefix("seg-")?.strip_suffix(".qlog")?.parse().ok()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        v.sort();
+        v
+    }
+
+    /// Records after the last one the database references (a crash between appending and
+    /// committing leaves at most a couple): each must be the next height and link to the one before.
+    /// Returns them with how the log ends and where its good part ends.
+    pub fn scan_tail(&self) -> (Vec<(Block, Loc)>, Tail, (u32, u64)) {
+        let last = self.on_disk();
+        let start = match self.loc(last) {
+            Some(l) if last > 0 => (l.seg, l.end(), Some(l.hash)),
+            _ => (self.segments().first().copied().unwrap_or(0), 0, None),
+        };
+        let mut out = vec![];
+        let (tail, end) = self.scan(start, last + 1, &mut |b, l| {
+            out.push((b, l));
+            true
+        });
+        (out, tail, end)
+    }
+
+    /// Read records in order from `(seg, off)` (heights `first`, `first + 1`, …; each must link to
+    /// `prev` and then to the record before it), across segments, calling `f` for each until it
+    /// returns false. Streams: nothing is kept. Returns how the log ends and where its good part ends.
+    pub fn scan(
+        &self,
+        from: (u32, u64, Option<Hash>),
+        first: u64,
+        f: &mut dyn FnMut(Block, Loc) -> bool,
+    ) -> (Tail, (u32, u64)) {
+        let (mut seg, mut off, mut prev_hash) = from;
+        let segs = self.segments();
+        let mut h = first;
+        let mut good_end = (seg, off);
+        loop {
+            let Ok(file) = File::open(segment_path(&self.dir, seg)) else {
+                return (Tail::Clean, good_end);
+            };
+            let mut r = std::io::BufReader::new(file);
+            if r.seek(SeekFrom::Start(off)).is_err() {
+                return (Tail::Torn, good_end);
+            }
+            loop {
+                match read_rec(&mut r) {
+                    Rec::Ok(b, len) => {
+                        let links = prev_hash.is_none_or(|p| b.header.prev == p);
+                        if b.header.height != h || !links {
+                            return (Tail::Damaged, good_end);
+                        }
+                        let loc = Loc {
+                            seg,
+                            off,
+                            len,
+                            hash: b.header.hash(),
+                        };
+                        prev_hash = Some(loc.hash);
+                        off = loc.end();
+                        good_end = (seg, off);
+                        h += 1;
+                        if !f(*b, loc) {
+                            return (Tail::Clean, good_end);
+                        }
+                    }
+                    Rec::End => break,
+                    Rec::Torn => {
+                        // a torn record can only be the last thing written: no later segment
+                        let later = segs.iter().any(|&s| s > seg);
+                        return (if later { Tail::Damaged } else { Tail::Torn }, good_end);
+                    }
+                    Rec::Bad(_) => return (Tail::Damaged, good_end),
+                }
+            }
+            match segs.iter().find(|&&s| s > seg) {
+                Some(&next) => {
+                    seg = next;
+                    off = 0;
+                }
+                None => return (Tail::Clean, good_end),
+            }
+        }
+    }
+
+    /// Bytes of the log after `(seg, off)`, in order: what a cut would remove.
+    pub fn bytes_after(&self, at: (u32, u64)) -> u64 {
+        self.segments()
+            .into_iter()
+            .filter(|&s| s >= at.0)
+            .map(|s| {
+                let n = fs::metadata(segment_path(&self.dir, s)).map_or(0, |m| m.len());
+                if s == at.0 { n.saturating_sub(at.1) } else { n }
+            })
+            .sum()
+    }
+
+    /// Cut the log back to `(seg, off)`, first copying what is cut with `keep(path, from)`, and drop
+    /// database references to heights above `height`. Used only at start.
+    pub fn cut(
+        &self,
+        at: (u32, u64),
+        height: u64,
+        keep: &mut dyn FnMut(&Path, u64),
+    ) -> std::io::Result<()> {
+        for s in self.segments().into_iter().filter(|&s| s >= at.0) {
+            let p = segment_path(&self.dir, s);
+            let len = fs::metadata(&p)?.len();
+            let from = if s == at.0 { at.1 } else { 0 };
+            if len > from {
+                keep(&p, from);
+                if from == 0 && s != at.0 {
+                    fs::remove_file(&p)?;
+                } else {
+                    let f = OpenOptions::new().write(true).open(&p)?;
+                    f.set_len(from)?;
+                    f.sync_all()?;
+                }
+            }
+        }
+        sync_dir(&self.dir.join("blocks"))?;
+        let w = self.write().map_err(io_err)?;
+        {
+            let mut t = w.open_table(BLOCK_LOC).map_err(io_err)?;
+            let mut hs = w.open_table(BLOCK_BY_HASH).map_err(io_err)?;
+            let gone: Vec<(u64, Hash)> = t
+                .range((height + 1)..)
+                .map_err(io_err)?
+                .flatten()
+                .map(|(k, v)| (k.value(), Loc::dec(v.value()).hash))
+                .collect();
+            for (h, hash) in gone {
+                t.remove(h).map_err(io_err)?;
+                hs.remove(&hash).map_err(io_err)?;
+            }
+        }
+        w.commit().map_err(io_err)?;
+        *self.writer.lock().unwrap() = None;
+        Ok(())
+    }
+
+    /// Append one record (block `h` without its votes) to the log and sync it.
+    pub fn append(&self, b: &Block) -> std::io::Result<Loc> {
+        let rec = record(b);
+        let mut g = self.writer.lock().unwrap();
+        if g.as_ref().is_none_or(|w| w.size >= self.seg_max) {
+            let seg = match g.as_ref() {
+                Some(w) => w.seg + 1,
+                None => self.segments().last().copied().unwrap_or(0),
+            };
+            let seg = match g.as_ref() {
+                None => {
+                    // reopen the last segment, unless it is already full
+                    let n = fs::metadata(segment_path(&self.dir, seg)).map_or(0, |m| m.len());
+                    if n >= self.seg_max { seg + 1 } else { seg }
+                }
+                Some(_) => seg,
+            };
+            fs::create_dir_all(self.dir.join("blocks"))?;
+            let file = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(segment_path(&self.dir, seg))?;
+            let size = file.metadata()?.len();
+            if size == 0 {
+                sync_dir(&self.dir.join("blocks"))?;
+            }
+            *g = Some(Writer { seg, file, size });
+        }
+        let w = g.as_mut().unwrap();
+        let off = w.size;
+        crate::failpoint::hit("mid_record", || {
+            let _ = w.file.write_all(&rec[..rec.len() / 2]);
+            let _ = w.file.sync_data();
+        });
+        w.file.write_all(&rec)?;
+        w.file.sync_data()?;
+        w.size += rec.len() as u64;
+        Ok(Loc {
+            seg: w.seg,
+            off,
+            len: rec.len() as u32,
+            hash: b.header.hash(),
+        })
+    }
+
+    /// Record blocks that became final, in order, in one durable transaction: their locations,
+    /// hashes, the tip (`committed_height`) and, on an indexing role, their transactions and
+    /// receipts. Heights at or below `index_height` are not indexed again.
+    pub fn commit(&self, items: &[Item]) -> Result<(), redb::Error> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        let idx_from = self.index_height();
+        let mut tx_count = self.tx_count();
+        let w = self.write()?;
+        let mut indexed = idx_from;
+        {
+            let mut m = w.open_table(META)?;
+            let mut locs = w.open_table(BLOCK_LOC)?;
+            let mut by_hash = w.open_table(BLOCK_BY_HASH)?;
+            let mut tx_loc = w.open_table(TX_LOC)?;
+            let mut addr = w.open_table(ADDR_TXS)?;
+            let mut seq = w.open_table(TX_SEQ)?;
+            let mut rec = w.open_table(RECEIPTS)?;
+            for it in items {
+                let h = it.block.header.height;
+                if let Some((sh, loc)) = it.stored {
+                    locs.insert(sh, &loc.enc())?;
+                    by_hash.insert(&loc.hash, sh)?;
+                }
+                by_hash.insert(&it.block.header.hash(), h)?;
+                // only contiguously: index_height = "blocks 1..=this are indexed"
+                if self.role.indexes() && h == indexed + 1 {
+                    for (i, t) in it.block.txs.iter().enumerate() {
+                        let at = at12(h, i as u32);
+                        tx_loc.insert(&t.id(), &at)?;
+                        for a in tx_parties(t) {
+                            addr.insert(&addr_key(&a, h, i as u32), ())?;
+                        }
+                        seq.insert(tx_count, &at)?;
+                        tx_count += 1;
+                    }
+                    for r in it.receipts {
+                        rec.insert(&r.tx, crate::codec::to_vec(&(h, r)).unwrap().as_slice())?;
+                    }
+                    indexed = h;
+                }
+                m.insert("committed_height", &h.to_be_bytes()[..])?;
+            }
+            m.insert("index_height", &indexed.to_be_bytes()[..])?;
+            m.insert("tx_count", &tx_count.to_be_bytes()[..])?;
+        }
+        crate::failpoint::hit("before_db_commit", || {});
+        w.commit()?;
+        Ok(())
+    }
+
+    /// Reference log records the database does not know yet (found after a crash, verified by
+    /// `scan_tail`, or written by a migration or rebuild).
+    pub fn add_locs(&self, locs: &[(u64, Loc)]) -> Result<(), redb::Error> {
+        if locs.is_empty() {
+            return Ok(());
+        }
+        let w = self.write()?;
+        {
+            let mut t = w.open_table(BLOCK_LOC)?;
+            let mut hs = w.open_table(BLOCK_BY_HASH)?;
+            for (h, l) in locs {
+                t.insert(*h, &l.enc())?;
+                hs.insert(&l.hash, *h)?;
+            }
+        }
+        w.commit()?;
+        Ok(())
+    }
+
+    /// Record `h` as the committed tip (after a start cut the chain back, or rebuilt it). Returns
+    /// true if indexes of blocks above `h` existed and all indexes were dropped (they are rebuilt by
+    /// re-executing from genesis).
+    pub fn set_committed(&self, h: u64) -> Result<bool, redb::Error> {
+        let w = self.write()?;
+        {
+            let mut m = w.open_table(META)?;
+            m.insert("committed_height", &h.to_be_bytes()[..])?;
+            let idx = m
+                .get("index_height")?
+                .map(|v| u64::from_be_bytes(v.value().try_into().unwrap_or([0; 8])))
+                .unwrap_or(0);
+            if idx > h {
+                // indexes of blocks the chain no longer has are rebuilt from scratch
+                drop(m);
+                w.abort()?;
+                self.clear_indexes()?;
+                self.set_committed(h)?;
+                return Ok(true);
+            }
+        }
+        w.commit()?;
+        Ok(false)
+    }
+
+    /// Drop every index (role change to validator, or before a full reindex).
+    pub fn clear_indexes(&self) -> Result<(), redb::Error> {
+        let w = self.write()?;
+        w.delete_table(TX_LOC)?;
+        w.delete_table(ADDR_TXS)?;
+        w.delete_table(TX_SEQ)?;
+        w.delete_table(RECEIPTS)?;
+        {
+            let mut m = w.open_table(META)?;
+            m.insert("index_height", &0u64.to_be_bytes()[..])?;
+            m.insert("tx_count", &0u64.to_be_bytes()[..])?;
+            w.open_table(TX_LOC)?;
+            w.open_table(ADDR_TXS)?;
+            w.open_table(TX_SEQ)?;
+            w.open_table(RECEIPTS)?;
+        }
+        w.commit()?;
+        Ok(())
+    }
+
+    // ---------- API lookups (indexing role) ----------
+
+    pub fn tx_loc(&self, id: &Hash) -> Option<(u64, u32)> {
+        let r = self.db.begin_read().ok()?;
+        let t = r.open_table(TX_LOC).ok()?;
+        Some(un12(t.get(id).ok()??.value()))
+    }
+
+    /// Newest first, at most `limit`.
+    pub fn addr_txs(&self, a: &Address, limit: usize) -> Vec<(u64, u32)> {
+        (|| -> Option<Vec<(u64, u32)>> {
+            let r = self.db.begin_read().ok()?;
+            let t = r.open_table(ADDR_TXS).ok()?;
+            let lo = addr_key(a, 0, 0);
+            let hi = addr_key(a, u64::MAX, u32::MAX);
+            Some(
+                t.range(&lo..=&hi)
+                    .ok()?
+                    .rev()
+                    .take(limit)
+                    .flatten()
+                    .map(|(k, _)| un12(k.value()[32..].try_into().unwrap()))
+                    .collect(),
+            )
+        })()
+        .unwrap_or_default()
+    }
+
+    /// The newest `limit` transactions of the chain, newest first.
+    pub fn recent_txs(&self, limit: usize) -> Vec<(u64, u32)> {
+        (|| -> Option<Vec<(u64, u32)>> {
+            let r = self.db.begin_read().ok()?;
+            let t = r.open_table(TX_SEQ).ok()?;
+            Some(
+                t.iter()
+                    .ok()?
+                    .rev()
+                    .take(limit)
+                    .flatten()
+                    .map(|(_, v)| un12(v.value()))
+                    .collect(),
+            )
+        })()
+        .unwrap_or_default()
+    }
+
+    pub fn receipt(&self, id: &Hash) -> Option<(u64, crate::vm::Receipt)> {
+        let r = self.db.begin_read().ok()?;
+        let t = r.open_table(RECEIPTS).ok()?;
+        de(t.get(id).ok()??.value())
+    }
+
+    /// (entries, bytes on disk) of the database, for status and tools.
+    pub fn db_stats(&self) -> (u64, u64) {
+        let n = (|| -> Option<u64> {
+            let r = self.db.begin_read().ok()?;
+            r.open_table(BLOCK_LOC).ok()?.len().ok()
+        })()
+        .unwrap_or(0);
+        (
+            n,
+            fs::metadata(self.dir.join("state.redb")).map_or(0, |m| m.len()),
+        )
+    }
+}
+
+impl crate::blocklog::BlockReader for Store {
+    fn read_range(&self, start: usize, end: usize) -> std::io::Result<Vec<Block>> {
+        self.read_blocks(start as u64, end as u64)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chain::{Chain, Genesis, TxKind};
+    use crate::crypto::Keypair;
+    use crate::demo::{CID, next};
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("qchain-store-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        d
+    }
+
+    /// 30 blocks with a transfer each (and a block's worth of others), as the node stores them.
+    fn blocks() -> (Vec<Block>, Vec<Keypair>) {
+        let vals: Vec<Keypair> = (0..4).map(|_| Keypair::generate()).collect();
+        let user = Keypair::generate();
+        let g = Genesis {
+            chain_id: CID,
+            validators: vals.iter().map(|v| (v.pk.clone(), 100_000)).collect(),
+            alloc: vec![(user.address(), 1_000_000)],
+        };
+        let mut c = Chain::from_genesis_protocol(&g, 3);
+        for h in 1..=30u64 {
+            let nonce = c.state.acct(&user.address()).nonce;
+            let tx = crate::chain::Tx::build(
+                &user,
+                TxKind::Transfer {
+                    to: vals[(h % 4) as usize].address(),
+                    amount: h,
+                },
+                10,
+                nonce,
+                CID,
+            );
+            let (b, _) = next(&c, &vals, &[tx], &[0, 1, 2, 3]);
+            c.commit(b).unwrap();
+        }
+        (c.blocks.range(0, c.blocks.len()), vals)
+    }
+
+    fn open(d: &Path, g: &Block, role: Role) -> Store {
+        Store::open(d, CID, g.header.hash(), Some(role), true).unwrap()
+    }
+
+    #[test]
+    fn records_round_trip_and_every_flipped_byte_is_caught() {
+        let (bs, _) = blocks();
+        let r = record(&bs[5]);
+        match read_rec(&mut &r[..]) {
+            Rec::Ok(b, len) => {
+                assert_eq!(b.header.hash(), bs[5].header.hash());
+                assert_eq!(len as usize, r.len());
+            }
+            _ => panic!("good record refused"),
+        }
+        for i in 0..r.len() {
+            let mut bad = r.clone();
+            bad[i] ^= 0x01;
+            assert!(
+                !matches!(read_rec(&mut &bad[..]), Rec::Ok(..)),
+                "flip at byte {i} of {} accepted",
+                r.len()
+            );
+        }
+        // every prefix is a torn write, never a good record and never "damage"
+        for n in 1..r.len() {
+            assert!(matches!(read_rec(&mut &r[..n]), Rec::Torn), "prefix {n}");
+        }
+        assert!(matches!(read_rec(&mut &[0u8; 300][..]), Rec::Torn), "zeros");
+    }
+
+    #[test]
+    fn log_database_and_indexes() {
+        let (bs, vals) = blocks();
+        let d = tmp("log");
+        let mut s = open(&d, &bs[0], Role::Rpc);
+        s.seg_max = 20_000; // several segments
+        // commit like the node: block h-1 into the log, block h as the tip
+        for h in 1..bs.len() {
+            let stored = if h >= 2 {
+                let mut prev = bs[h - 1].clone();
+                prev.votes = vec![];
+                Some(((h - 1) as u64, s.append(&prev).unwrap()))
+            } else {
+                None
+            };
+            s.commit(&[Item {
+                stored,
+                block: &bs[h],
+                receipts: &[],
+            }])
+            .unwrap();
+        }
+        assert!(s.segments().len() > 3, "{:?}", s.segments());
+        assert_eq!(s.on_disk(), 29);
+        assert_eq!(s.committed_height(), 30);
+        let back = s.read_blocks(1, 30).unwrap();
+        for (i, b) in back.iter().enumerate() {
+            assert_eq!(b.header.hash(), bs[i + 1].header.hash());
+        }
+        assert!(
+            s.read_blocks(1, 31).is_err(),
+            "block 30 is the tip, not in the log"
+        );
+        assert_eq!(s.height_of(&bs[30].header.hash()), Some(30));
+        // indexes
+        let t = &bs[7].txs[0];
+        assert_eq!(s.tx_loc(&t.id()), Some((7, 0)));
+        assert_eq!(s.tx_count(), 30);
+        let mine = s.addr_txs(&vals[1].address(), 100);
+        assert!(
+            !mine.is_empty() && mine.windows(2).all(|w| w[0] > w[1]),
+            "newest first"
+        );
+        assert_eq!(s.recent_txs(3), vec![(30, 0), (29, 0), (28, 0)]);
+        // the tail: nothing after the last referenced record
+        let (tail, state, _) = s.scan_tail();
+        assert!(tail.is_empty() && state == Tail::Clean);
+        // a record appended but not committed (crash between the two) is found and verified
+        let mut b30 = bs[30].clone();
+        b30.votes = vec![];
+        let l = s.append(&b30).unwrap();
+        let (tail, state, end) = s.scan_tail();
+        assert_eq!((tail.len(), state), (1, Tail::Clean));
+        assert_eq!(tail[0].1, l);
+        assert_eq!(end, (l.seg, l.end()));
+        // torn write after it
+        let p = segment_path(&d, l.seg);
+        let rec = record(&bs[3]);
+        let mut f = OpenOptions::new().append(true).open(&p).unwrap();
+        f.write_all(&rec[..rec.len() / 3]).unwrap();
+        drop(f);
+        assert_eq!(s.scan_tail().1, Tail::Torn);
+        // cut back to block 20: locations above it go, what is cut is handed over first
+        let mut kept = 0u64;
+        s.cut(
+            (s.loc(20).unwrap().seg, s.loc(20).unwrap().end()),
+            20,
+            &mut |p, from| kept += fs::metadata(p).unwrap().len() - from,
+        )
+        .unwrap();
+        assert!(kept > 0);
+        assert_eq!(s.on_disk(), 20);
+        assert_eq!(s.scan_tail().0.len(), 0);
+        assert_eq!(s.read_blocks(1, 21).unwrap().len(), 20);
+        // appending continues right after block 20
+        let mut b21 = bs[21].clone();
+        b21.votes = vec![];
+        let l21 = s.append(&b21).unwrap();
+        assert_eq!(s.scan_tail().0.len(), 1);
+        s.add_locs(&[(21, l21)]).unwrap();
+        assert_eq!(
+            s.read_block(21).unwrap().header.hash(),
+            bs[21].header.hash()
+        );
+        drop(s);
+        // a second process cannot open the directory
+        let a = open(&d, &bs[0], Role::Rpc);
+        let e = Store::open(&d, CID, bs[0].header.hash(), None, true)
+            .err()
+            .unwrap();
+        assert!(e.contains("in use"), "{e}");
+        drop(a);
+        // another chain, a newer format
+        assert!(Store::open(&d, CID, [7; 32], None, true).is_err());
+        let sf = StorageFile::read(&d).unwrap().unwrap();
+        StorageFile {
+            format: FORMAT + 1,
+            ..sf.clone()
+        }
+        .write(&d)
+        .unwrap();
+        let e = Store::open(&d, CID, bs[0].header.hash(), None, true)
+            .err()
+            .unwrap();
+        assert!(e.contains("format"), "{e}");
+        sf.write(&d).unwrap();
+        // switching to the validator role drops the indexes
+        let v = open(&d, &bs[0], Role::Validator);
+        assert_eq!(v.tx_loc(&t.id()), None);
+        assert_eq!(v.index_height(), 0);
+        assert_eq!(v.read_block(7).unwrap().header.hash(), bs[7].header.hash());
+        drop(v);
+        fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn a_legacy_directory_is_never_converted_silently() {
+        let (bs, _) = blocks();
+        let d = tmp("legacy");
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("blocks.bin"), b"old").unwrap();
+        let e = Store::open(&d, CID, bs[0].header.hash(), None, true)
+            .err()
+            .unwrap();
+        assert!(e.contains("db migrate"), "{e}");
+        assert_eq!(fs::read(d.join("blocks.bin")).unwrap(), b"old");
+        assert!(!d.join("STORAGE").exists());
+        fs::remove_dir_all(&d).ok();
+    }
+}

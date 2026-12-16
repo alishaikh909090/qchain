@@ -1,6 +1,6 @@
-# qchain protocol specification (v0.20.0)
+# qchain protocol specification (v0.21.0)
 
-Status: describes what qchain v0.20.0 does, so that an auditor can check the code against it and another
+Status: describes what qchain v0.21.0 does, so that an auditor can check the code against it and another
 team could write a compatible client. Not audited. Where this document and the code disagree, the code
 is what runs today and the disagreement is a bug to report.
 
@@ -376,27 +376,46 @@ list, unbonding, delegations, minted, burned }`, [15] `Ack(String)`. A peer that
 
 ## 11. Storage and sync
 
-- `blocks.bin`: final blocks 1 … h−1 without `votes`, each as `u32 BE length ‖ encode(Block)`;
-  `tip.bin`: block h with its certificate; `consensus.bin`: the consensus snapshot of the current
-  height. These formats are unchanged since v0.15, so a v0.19.2 node starts on a v0.20 node directory.
-- Node files added in v0.20 (local, not consensus; a node that lacks them works as before):
-  `snapshot.bin` = `encode(version 2, chain_id, genesis block hash, height H, hash of block H, state
-  after H−1, state after H)`, written every `--snapshot-every` (default 1,000) blocks; `receipts.bin` =
-  `u32 BE length ‖ encode((height, receipts))` per block with contract receipts, for the API;
-  `quarantine/` = what a start cut off or would not use, copied or moved there, never deleted.
-- Start: the node reads `blocks.bin` record by record. If a complete record is not the next block (damage
-  inside the file, not a torn final write) or more than 16 MiB is unreadable, it refuses to start
-  unless `--repair-store`. It uses `snapshot.bin` only if the version, chain id and genesis hash match,
-  H is a stored, certified height, stored block H has the snapshot's hash and links to stored block
-  H−1, and the two states' roots equal those blocks' header state roots; the validator set that
-  certified block H is computed from the state after H−1. Every stored block after H (after genesis
-  without a snapshot, or with `--verify-all`) is re-executed and fully re-validated. Blocks at or below
-  H are not re-executed at start: they were validated when stored, and the snapshot is tied to them by
-  the header roots. If a block after the snapshot fails, the snapshot is set aside and the node replays
-  from genesis. If a stored block other than the tip fails, the node refuses to start unless
+Node files are local, not consensus. Another client may store blocks any way it likes. The layout of
+v0.21 (`docs/STORAGE.md`):
+
+- **Block log.** `blocks/seg-NNNNNN.qlog` holds final blocks 1 … h−1 without `votes`, one record each:
+  `"QBLK" ‖ 0x01 ‖ height (u64 BE) ‖ header hash (32) ‖ length (u32 BE) ‖ encode(Block) ‖ CRC32C of
+  everything before it (u32 BE)`. A new segment starts after 256 MiB.
+- **Other files.**
+  - `tip.bin`: block h with its certificate.
+  - `consensus.bin`: the consensus snapshot of the current height.
+  - `state.redb`: block locations and hashes, the committed height, and (role `rpc`) the transaction,
+    account-history and receipt indexes. It is rebuilt from the log by `qchain db rebuild`.
+  - `STORAGE`: layout format 1, chain id, genesis hash, role.
+  - `LOCK`: one process per directory.
+  - `snapshot.bin`: `encode(version 2, chain_id, genesis block hash, height H, hash of block H, state
+    after H−1, state after H)`, every `--snapshot-every` (1,000) blocks.
+  - `quarantine/`: whatever a start cut off or would not use. Never deleted by the node.
+
+  The v0.15–v0.20 layout (`blocks.bin` = `u32 BE length ‖ encode(Block)` records) is converted by
+  `qchain db migrate` and written back by `qchain db export-legacy`; the record payloads are the same
+  bytes.
+- **Commit order per block h:** append block h−1 to the log and sync it; replace `tip.bin`; then one
+  durable database transaction (location of h−1, committed height h, indexes).
+- **Start.** The node:
+  - reads the newest referenced record and every record after it (CRC, height, prev link). A torn final
+    record is cut, after it is copied to `quarantine/`. A complete record that is not the next block
+    makes the node refuse to start unless `--repair-store`;
+  - uses `snapshot.bin` only if the version, chain id and genesis hash match, H is a stored, certified
+    height, stored block H has the snapshot's hash and links to stored block H−1, and the two states'
+    roots equal those blocks' header state roots. The validator set that certified block H is computed
+    from the state after H−1;
+  - re-executes and fully re-validates every stored block after H (after genesis without a snapshot,
+    with `--verify-all`, or when the role's indexes need building). Blocks at or below H are not
+    re-executed at start: they were validated when stored, every later read checks their CRC, and the
+    snapshot is tied to them by the header roots.
+
+  If a block fails on top of the snapshot, the snapshot is set aside and the node replays from genesis.
+  If a stored block other than the tip fails or cannot be read, the node refuses to start unless
   `--repair-store`; what is cut is copied to `quarantine/` first.
-- A node keeps the newest blocks within `--block-cache-mb` (default 64 MiB, estimated heap bytes) in
-  memory and reads older ones back from `blocks.bin`.
+- **Memory.** A node keeps the newest blocks within `--block-cache-mb` (default 64 MiB, estimated heap
+  bytes) in memory and reads older ones from the log.
 - Sync: `GetBlocks { from }` is answered with stored blocks `from … from + 200` (and one more, whose
   `last_commit` certifies the last), cut to at most 8 MiB of encoded blocks but never fewer than two
   (v0.19.2; node policy, so that a reply fits one 16 MiB frame); the receiver restores each block's
@@ -430,7 +449,7 @@ leaves a contract transaction that does not fit the block's gas or byte budget, 
 transactions, for the next block. Read-only calls (`view_call`, `POST /api/view`, P2P `View`) run with
 `VIEW_GAS` on worker threads against a snapshot of the state at the current height, and are not part of
 consensus; when the workers are busy the node answers "busy". The mempool holds one transaction per
-(sender, nonce). A node keeps the newest 200,000 receipts for its API (all of them in `receipts.bin`).
+(sender, nonce). A node with the `rpc` storage role keeps every receipt, every transaction location and every account history since genesis in `state.redb` for its API; a `validator` keeps none (v0.21).
 Block pacing (v0.20): a leader proposes at least `--block-time-ms` (1 s) after the previous commit; in
 round 0 with an empty mempool it waits `--idle-block-ms` (30 s) unless a transaction arrives, and while
 its own mempool is empty a node stretches its round-0 propose timeout by the same wait (later rounds and

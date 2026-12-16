@@ -1,4 +1,4 @@
-# Pre-audit review (v0.15.0 – v0.20.0)
+# Pre-audit review (v0.15.0 – v0.21.0)
 
 An internal review done before engaging an external auditor. It is **not an audit**: it was done by the
 same team that wrote the code, in one pass, and it will have missed things. Its purpose is to remove the
@@ -187,6 +187,19 @@ and a v0.19.2 binary starts on a directory a v0.20.0 node wrote (`testnet-idle.s
 | F38 | Low | Storage / durability | `tip.bin` was renamed into place without a directory fsync, so a power cut could lose the rename. | Directory fsync after the rename (no-op on Windows, where NTFS journals renames). Snapshots too. | Code review |
 | F39 | Low (disk, bandwidth) | Node policy | An idle chain made an empty block every second: 1.15 GB of disk a day with 4 validators, and constant vote traffic. | With an empty mempool the leader waits `--idle-block-ms` (30 s), and the others stretch their round-0 propose timeout to match. A transaction ends the wait. | `testnet-idle.sh`: 2 blocks in 60 s idle, no round timeouts, transfer final in 0.2 s; mixed networks with 1 and 2 v0.19.2 validators keep finalizing |
 
+## Storage, v0.21.0 (Phase 1 of the storage design, docs/STORAGE.md)
+
+Node-only, like Phase 0: no consensus, encoding or wire change. A v0.20 directory is converted once with
+`qchain db migrate` and can be converted back with `qchain db export-legacy`.
+
+| # | Severity (our estimate) | Area | Finding | Fix | Test |
+|---|---|---|---|---|---|
+| F40 | Medium (was O16, part) | Storage / integrity | `blocks.bin` records had no checksum. A bit flip in a transaction amount still decoded, and was caught only when the block was re-executed. Below the snapshot it was not caught at all. | Block log in segments of CRC32C-checked records carrying height and block hash. Every read checks them, as does `qchain db verify`. | `records_round_trip_and_every_flipped_byte_is_caught` (every byte of a record flipped: none accepted; every prefix reads as torn); fuzz target `store_record` (a record is accepted only if it is exactly its block's own encoding); `testnet-recovery.sh` damaged-block case found by `db verify` |
+| F41 | Medium (was O16, part) | Storage / memory | Explorer indexes (transactions by id, account histories, block hashes, receipts) were in-memory maps that grew with every transaction, and receipts were capped at 200,000. | `state.redb` (redb 5.0.1, pinned): block locations, hash index, transaction locations, account histories and every receipt, written in the same durable transaction as the committed height. `--role validator` keeps none of the indexes. | `log_database_and_indexes`; `tests/wallet_contracts_e2e.py` and the explorer checks in the live scripts; memory over 10,000 blocks in BENCHMARKS.md |
+| F42 | Medium | Storage / operations | Two processes could run on one node directory: for a validator key that double-signs and gets slashed, and both processes would write the same files. | `LOCK`: an OS file lock held for the life of the process; a second start is refused. | `log_database_and_indexes`; `tests/storage_crash.sh` |
+| F43 | Low | Storage / operations | There was no way to check a stopped node's files, rebuild derived data, or move between layouts without a full re-sync. | `qchain db verify [--deep]`, `db rebuild`, `db migrate`, `db export-legacy`. `migrate` writes `STORAGE` last, keeps the old files, and is re-runnable after an interruption. A v0.20 directory is refused, never converted silently. | `tests/storage_migrate.sh` (rolling migration of a live v0.20 network, an interrupted migration, a rollback to v0.20); laptop contracts chain copy migrated (6,707 blocks) and exported back byte-identical |
+| F44 | Low | Storage / crash safety | Crash points between the log append, `tip.bin` and the database commit were reasoned about, not tested. | Crash injection (`failpoints` build feature) at 5 points, including half a record written. | `tests/storage_crash.sh`: every point recovers, `db verify` clean, no duplicate transaction id or (sender, nonce) after 5 injected crashes and 8 `kill -9` under load |
+
 ## Open (known, not fixed)
 
 | # | Severity (our estimate) | Area | Finding |
@@ -206,13 +219,14 @@ and a v0.19.2 binary starts on a directory a v0.20.0 node wrote (`testnet-idle.s
 | O13 | Low | Contracts | `OutOfSystemMemory` is the one engine trap that depends on the machine, not the code. With memory capped at 1 MiB per call it should not occur, but a node that ran out of host memory mid-call would compute a different result. |
 | O14 | — | Contracts / HTTP API | Fixed in v0.19.2 (F27): views run on worker threads. It had been rated Low; the live test showed it could stop finality. |
 | O15 | — | Contracts | By design for now: no self-destruct, no storage rent, unused gas is not refunded, a callee's error text is not passed to its caller (only a status). Upgrades (v0.19.0) are opt-in at deploy: an admin can replace the code, so an upgradeable contract is only as trustworthy as its admin; the admin can give the role up for good. |
-| O16 | Medium (was High; blocks and restarts fixed in v0.20.0, F34–F36) | Storage / long runs | Still in memory and growing with the chain: the state, the explorer indexes (transaction and account history, block hashes) and the newest 200,000 receipts. Measured growth after the block cache is full: see BENCHMARKS.md. `blocks.bin` records have no checksum: a bit flip in a block below the snapshot is found only by `--verify-all` or by a peer. Disk space is not watched in advance. A snapshot holds two full states. Plan: docs/STORAGE.md, Phases 1–3. |
+| O16 | Low (was High; F34–F36 in v0.20.0, F40–F44 in v0.21.0) | Storage / long runs | Still in memory: the state (accounts, contracts, validators), which grows with accounts and contracts rather than with blocks. Damage to an old record is found when it is read, or by `db verify`, not at start. Disk space is not watched in advance. A snapshot holds two full states. Plan: docs/STORAGE.md, Phases 2–3. |
 | O17 | **High** | Scale / bandwidth | Votes are full ML-DSA-65 signatures (3,309 B), each relayed once to every peer, own votes re-sent every 1.5 s: 166–169 KB sent per validator per idle block with 4 validators, growing roughly with validators². A large validator set needs vote aggregation or announce-then-fetch gossip. |
 | O18 | Medium | Mempool | (Partly fixed, F32.) Transactions are proposed by nonce, not fee, and a full mempool evicts nothing, so it can still be filled by many funded accounts. A fee-ordered, evicting mempool is node policy (no consensus change) and is not done. |
 | O19 | Medium | Wallet | The wallet is served by the node it talks to: its operator (or anyone on a plain-HTTP path) can serve JavaScript that steals keys. The vault lives in the browser storage of that one origin, so a new tunnel URL looks like an empty wallet (the 24 words restore it). Serve it over HTTPS from a node you trust, or run your own. |
 | O20 | Medium | Centralization | The running laptop testnet is not independent: its four validator keys were made by `init` on one machine, and its P2P port is closed, so nobody else can validate on it. `init --pubkeys` and `testnet-genesis.sh` show the independent way; see `docs/TESTNET_PLAN.md`. |
 | O21 | Low | Logs | Every rejected message is logged, so a client can grow a node's log file at up to its rate limit. Rotate logs. |
 | O22 | Low | Transport | The transport authenticates whoever answers, not a pinned key: an on-path attacker can terminate a connection as itself and read or delay gossip (all public), but cannot forge consensus messages, which are signed separately. |
+| O23 | Low | Tests | `tests/net_faults.py` checks B and C count blocks while one validator is missing, and their thresholds (15 in 30 s, 5 in 15 s) are close to what rounds waiting for the missing leader allow. In v0.20.0 and v0.21.0 they failed in 3 of 4 runs, once each (BENCHMARKS.md). A missing leader costs a 3 s round timeout; the thresholds should be derived from that, or the time per height measured instead. |
 
 ## What was checked and found sound (to the reviewer's reading)
 

@@ -1,4 +1,4 @@
-# Security assumptions and known limitations (v0.20.0)
+# Security assumptions and known limitations (v0.21.0)
 
 qchain is a research prototype. It has **not** been independently audited. Nothing here is a claim of
 production readiness. This file lists what the design assumes and what is known to be missing.
@@ -130,14 +130,17 @@ Networking
   accounts can still fill it.
 
 Storage and long runs
-- (v0.20) Old blocks are served from disk, with at most `--block-cache-mb` (64 MiB) of blocks in memory,
-  and a restart resumes from a state snapshot checked against two stored block headers. Still in memory
-  and growing with the chain: the state, the explorer indexes and the newest 200,000 receipts (O16, now
-  Medium; Phases 1–2 in docs/STORAGE.md). Records in `blocks.bin` have no checksum yet: a bit flip in a
-  block below the snapshot is found only by `--verify-all` or when a peer rejects it. A start that would
-  cut stored blocks other than the tip refuses and waits for the operator (`--repair-store`); whatever
-  is cut goes to `quarantine/`. A failed write stops the node (exit 74) instead of panicking; disk space
-  is not watched in advance.
+- Old blocks are served from disk, with at most `--block-cache-mb` (64 MiB) of blocks in memory (v0.20).
+  A restart resumes from a state snapshot checked against two stored block headers (v0.20).
+- Since v0.21 every stored block is a CRC32C-checked record, checked on every read. The explorer
+  indexes are on disk in `state.redb`.
+- The state (accounts, contracts) is still in memory, and grows with accounts and contracts, not with
+  blocks (O16, Phase 2 in docs/STORAGE.md).
+- Damage to an old record is found when it is read, or by `qchain db verify`, not at start. A start that
+  would cut stored blocks other than the tip refuses and waits for the operator (`--repair-store`).
+  Whatever is cut goes to `quarantine/`.
+- One process per directory (`LOCK`), so a second node on the same key cannot share the files.
+- A failed write stops the node (exit 74) instead of panicking. Disk space is not watched in advance.
 - Idle chains make one empty block per 30 s (node policy, `--idle-block-ms`): disk grows about 38 MB a day
   with 4 validators instead of 1.15 GB.
 - The faucet limits claims per IP only.

@@ -16,8 +16,8 @@ for case in delete_tip stale_tip garbage_tail; do
   cp $D/tip.bin $R/tip.old 2>/dev/null
   case $case in
    delete_tip) rm $D/tip.bin;;
-   stale_tip) sleep 4; cp $R/tip.old $D/tip.bin;;   # tip.bin older than blocks.bin tail
-   garbage_tail) head -c 777 /dev/urandom >> $D/blocks.bin;;
+   stale_tip) sleep 4; cp $R/tip.old $D/tip.bin;;   # tip.bin older than the block log's tail
+   garbage_tail) head -c 100 $D/blocks/seg-000000.qlog >> $(ls $D/blocks/seg-*.qlog | tail -1);;   # a torn write: the start of a record
   esac
   start c 9302 127.0.0.1:9300; sleep 9
   ha=$(h 9300 | cut -d= -f2); hc=$(h 9302 | cut -d= -f2)
@@ -51,20 +51,27 @@ for case in snapshot_restart corrupt_snapshot verify_all; do
 done
 # corrupt snapshot was set aside, not deleted
 ls $D/quarantine 2>/dev/null | grep -q snapshot.bin && echo "  PASS: unusable snapshot kept in quarantine/" || { echo "  FAIL: snapshot not in quarantine/"; FAILED=1; }
-# damage INSIDE blocks.bin (not a torn write): the node must refuse to start rather than cut
+# damage INSIDE the block log (not a torn write): the node must refuse to start rather than cut
 # finalized blocks; --repair-store sets them aside in quarantine/ and re-syncs them from peers
 kill -9 $(cat $R/c.pid); sleep 1
 python3 -c "
-import sys; p=sys.argv[1]; d=bytearray(open(p,'rb').read()); i=len(d)//3; d[i]^=0xff; open(p,'wb').write(d)" $D/blocks.bin
-before=$(stat -c %s $D/blocks.bin)
+import sys; p=sys.argv[1]; d=bytearray(open(p,'rb').read()); i=len(d)//3; d[i]^=0xff; open(p,'wb').write(d)" $D/blocks/seg-000000.qlog
+before=$(md5sum < $D/blocks/seg-000000.qlog)
 timeout 20 $B node --dir $R/c --key val --listen 127.0.0.1:9302 --seeds 127.0.0.1:9300 --verify-all > $R/c.run.log 2>&1; rc=$?
-after=$(stat -c %s $D/blocks.bin)
+after=$(md5sum < $D/blocks/seg-000000.qlog)
+$B db verify --dir $R/c --key val > $R/verify.log 2>&1; vrc=$?
+echo "db verify on the damaged log: exit $vrc | $(grep -m1 PROBLEM $R/verify.log)"
+if [ $vrc != 0 ]; then echo "  PASS: db verify finds the damage"; else echo "  FAIL: db verify missed the damage"; FAILED=1; fi
 echo "damaged_block: exit $rc | $(grep -m1 -o 'refusing to start: [^.]*' $R/c.run.log)"
-if [ $rc = 3 ] && [ "$before" = "$after" ]; then echo "  PASS: refused to start, blocks.bin untouched"; else echo "  FAIL: damaged_block (exit $rc, size $before -> $after)"; FAILED=1; fi
+if [ $rc = 3 ] && [ "$before" = "$after" ]; then echo "  PASS: refused to start, block log untouched"; else echo "  FAIL: damaged_block (exit $rc, size $before -> $after)"; FAILED=1; fi
 $B node --dir $R/c --key val --listen 127.0.0.1:9302 --seeds 127.0.0.1:9300 --verify-all --repair-store > $R/c.run.log 2>&1 & echo $! > $R/c.pid
 sleep 12
 ha=$(h 9300 | cut -d= -f2); hc=$(h 9302 | cut -d= -f2)
 echo "repair_store: a $ha c $hc | $(grep -m1 'set aside' $R/c.run.log)"
-if [ -n "$hc" ] && [ $((ha - hc)) -le 2 ] && ls $D/quarantine | grep -q blocks.bin && ! grep -qi panic $R/c.run.log; then echo "  PASS: repair_store recovered, cut blocks kept in quarantine/"; else echo "  FAIL: repair_store"; FAILED=1; fi
+if [ -n "$hc" ] && [ $((ha - hc)) -le 2 ] && ls $D/quarantine | grep -q block-log && ! grep -qi panic $R/c.run.log; then echo "  PASS: repair_store recovered, cut blocks kept in quarantine/"; else echo "  FAIL: repair_store"; FAILED=1; fi
+kill $(cat $R/c.pid); sleep 2
+$B db verify --dir $R/c --key val > $R/verify.log 2>&1; vrc=$?
+echo "db verify after the repair: exit $vrc | $(tail -1 $R/verify.log)"
+if [ $vrc = 0 ]; then echo "  PASS: db verify clean after the repair"; else echo "  FAIL: db verify after repair"; cat $R/verify.log | head; FAILED=1; fi
 pkill -f "qchain node"
 [ $FAILED = 0 ] && echo "ALL CHECKS PASSED" || { echo "SOME CHECKS FAILED"; exit 1; }

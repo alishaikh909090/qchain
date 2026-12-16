@@ -144,11 +144,17 @@ def logs_grep(pat):
     return n
 
 
+def block_log(i):
+    """A node's stored blocks: the v0.21 segment files in order (or a pre-v0.21 blocks.bin)."""
+    d = f"{node_dir(i)}/node-val{i}"
+    segs = sorted(f for f in os.listdir(f"{d}/blocks") if f.endswith(".qlog")) if os.path.isdir(f"{d}/blocks") else []
+    if segs:
+        return b"".join(open(f"{d}/blocks/{f}", "rb").read() for f in segs)
+    return open(f"{d}/blocks.bin", "rb").read() if os.path.exists(f"{d}/blocks.bin") else b""
+
+
 def chains_are_prefixes():
-    blobs = []
-    for i in range(N):
-        p = f"{node_dir(i)}/node-val{i}/blocks.bin"
-        blobs.append(open(p, "rb").read() if os.path.exists(p) else b"")
+    blobs = [block_log(i) for i in range(N)]
     m = min(len(b) for b in blobs)
     return all(b[:m] == blobs[0][:m] for b in blobs), m
 
@@ -156,12 +162,14 @@ def chains_are_prefixes():
 def main():
     need_root()
     users()
-    subprocess.run(["cargo", "build", "--release", "-q"], cwd=ROOT, check=True)
+    binary = os.environ.get("QCHAIN_BIN")  # test another build (e.g. an older release) instead
+    if not binary:
+        subprocess.run(["cargo", "build", "--release", "-q"], cwd=ROOT, check=True)
     for i in range(N):
         sh("pkill", "-f", f"{IP[i]}:{PORT}", check=False)
     shutil.rmtree(W, ignore_errors=True)
     os.makedirs(W)
-    shutil.copy(f"{ROOT}/target/release/qchain", f"{W}/qchain")
+    shutil.copy(binary or f"{ROOT}/target/release/qchain", f"{W}/qchain")
     os.chmod(W, 0o755)
     sh(f"{W}/qchain", "init", "--plaintext", "--dir", f"{W}/gen", "--validators", str(N), "--wallets", "alice")
     for i in range(N):

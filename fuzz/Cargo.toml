@@ -54,6 +54,13 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "store_record"
+path = "fuzz_targets/store_record.rs"
+test = false
+doc = false
+bench = false
+
 [profile.release]
 debug = 1
 overflow-checks = true

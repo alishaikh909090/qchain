@@ -1,10 +1,11 @@
 @echo off
-rem Build qchain v0.20.0, run the tests, then replace qchain.exe (and copy the example contracts).
+rem Build qchain v0.21.0, run the tests, then replace qchain.exe (and copy the example contracts).
 rem The old qchain.exe stays in place if the build fails. Stops running nodes. Log: logs\update.log
 setlocal
+set ROOT=%~dp0
 cd /d "%~dp0"
 if not exist logs mkdir logs
-set VER=0.20.0
+set VER=0.21.0
 set LOG=%~dp0logs\update.log
 set TC=stable-x86_64-pc-windows-gnu
 set PATH=%USERPROFILE%\.rustup\toolchains\%TC%\lib\rustlib\x86_64-pc-windows-gnu\bin\self-contained;%USERPROFILE%\.cargo\bin;%PATH%
@@ -32,4 +33,20 @@ copy /y contracts\build\*.wasm "%~dp0contracts\" >nul
 "%~dp0qchain.exe" --version >> "%LOG%" 2>&1
 "%~dp0qchain.exe" selftest > "%~dp0logs\selftest-v%VER%.log" 2>&1
 if errorlevel 1 (echo SELFTEST FAILED >> "%LOG%") else (echo SELFTEST OK >> "%LOG%")
+rem v0.21 storage layout: convert each node folder of the old layout once (it copies and checks
+rem every block; the old files stay in node-*\legacy-v0.20; a failed conversion changes nothing)
+for %%n in (pubnet pubnet-protocol2) do (
+  if exist "%ROOT%%%n\genesis.bin" for /d %%d in ("%ROOT%%%n\node-*") do call :migrate "%ROOT%%%n" "%%d"
+)
 echo [%date% %time%] UPDATE DONE >> "%LOG%"
+exit /b 0
+
+:migrate
+if not exist "%~2\blocks.bin" exit /b 0
+if exist "%~2\STORAGE" exit /b 0
+set NODE=%~nx2
+set KEY=%NODE:node-=%
+echo migrating %~1 %KEY% >> "%LOG%"
+"%ROOT%qchain.exe" db migrate --dir "%~1" --key %KEY% >> "%LOG%" 2>&1
+if errorlevel 1 (echo MIGRATION FAILED for %~1 %KEY%: that node folder is unchanged >> "%LOG%")
+exit /b 0

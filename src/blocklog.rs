@@ -1,30 +1,29 @@
-//! The blocks of a chain: the newest in memory, older ones read back from the node's `blocks.bin`.
+//! The blocks of a chain: the newest in memory, older ones read back from the node's block log.
 //!
 //! Until v0.19 every block stayed in memory for the life of the process (about 13 KB per idle block,
 //! ~1.1 GB a day at one block per second; AUDIT_PREP.md O16). A `BlockLog` keeps the genesis block
 //! and the newest blocks that fit in a byte budget in memory, and remembers, for every older height,
-//! where its record starts in `blocks.bin`; reading one back costs a seek and a decode. With a
+//! that it is in the block log; reading one back costs a lookup, a seek and a decode. With a
 //! budget of 0 (tests, the self-test, tools) every block stays in memory, exactly as before.
 //!
 //! The budget counts an estimate of each block's heap size (`heap_bytes`: its encoded size plus a
 //! fixed allowance per allocation), taken when the block is pushed. A count limit would not bound
 //! memory: 1,024 full blocks are over 1 GB, 1,024 idle ones 14 MB.
 //!
-//! `blocks.bin` is the node's own file: length-prefixed (u32 big-endian) encoded blocks of heights
+//! Older blocks come from a `BlockReader`: the node's block log (`store.rs`), which holds blocks
 //! 1, 2, 3, … in order, each without its finality votes (the next block's `last_commit` carries
 //! them). It is written by `node.rs`; this type only reads it. Nothing here is consensus: which
 //! blocks sit in memory never changes what the chain accepts.
 
 use crate::chain::Block;
-use crate::crypto::de;
 use std::collections::VecDeque;
-use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
-use std::path::PathBuf;
+use std::sync::Arc;
 
-/// Largest record accepted when reading `blocks.bin` back (a block is far smaller; this only stops
-/// a damaged length field from allocating gigabytes).
-const MAX_RECORD: usize = 64 << 20;
+/// Where blocks no longer in memory are read from.
+pub trait BlockReader: Send + Sync {
+    /// Blocks of heights `start..end`, in order, or an error (never fewer without one).
+    fn read_range(&self, start: usize, end: usize) -> std::io::Result<Vec<Block>>;
+}
 
 /// Estimated heap bytes of a block: its encoded size (every byte of every vector it holds) plus 64
 /// bytes per allocation (each transaction and vote owns a few vectors) and the struct itself.
@@ -45,8 +44,8 @@ pub struct BlockLog {
     held: usize,
     /// Most bytes of blocks after genesis kept in memory; 0 = no limit (everything stays).
     budget: usize,
-    /// `blocks.bin` and, for heights 1.., where each record starts in it.
-    disk: Option<(PathBuf, Vec<u64>)>,
+    /// The block log, and how many heights (1..=n) it holds.
+    disk: Option<(Arc<dyn BlockReader>, usize)>,
 }
 
 impl BlockLog {
@@ -110,7 +109,7 @@ impl BlockLog {
         }
     }
 
-    /// The block at height `h`, from memory or, if it was evicted, from `blocks.bin`.
+    /// The block at height `h`, from memory or, if it was evicted, from the block log.
     pub fn get(&self, h: usize) -> Option<Block> {
         if let Some(b) = self.get_ref(h) {
             return Some(b.clone());
@@ -150,10 +149,10 @@ impl BlockLog {
         self.mem.iter().rev().chain(std::iter::once(&self.genesis))
     }
 
-    /// Use `path` for heights the memory no longer holds. `offsets[i]` is where height `i + 1`
-    /// starts in it; `budget` = most bytes of blocks after genesis kept in memory (0 = no limit).
-    pub fn attach_disk(&mut self, path: PathBuf, offsets: Vec<u64>, budget: usize) {
-        self.disk = Some((path, offsets));
+    /// Read heights the memory no longer holds from `reader`, which holds heights 1..=`on_disk`;
+    /// `budget` = most bytes of blocks after genesis kept in memory (0 = no limit).
+    pub fn attach_disk(&mut self, reader: Arc<dyn BlockReader>, on_disk: usize, budget: usize) {
+        self.disk = Some((reader, on_disk));
         self.budget = budget;
         // blocks pushed before the budget was set were not measured
         self.sizes = self.mem.iter().map(heap_bytes).collect();
@@ -161,26 +160,26 @@ impl BlockLog {
         self.prune();
     }
 
-    /// Height `h` was appended to `blocks.bin` at byte `offset`.
-    pub fn note_written(&mut self, h: usize, offset: u64) {
-        if let Some((_, offs)) = &mut self.disk
-            && h == offs.len() + 1
+    /// Height `h` is now in the block log.
+    pub fn note_written(&mut self, h: usize) {
+        if let Some((_, n)) = &mut self.disk
+            && h == *n + 1
         {
-            offs.push(offset);
+            *n = h;
         }
         self.prune();
     }
 
-    /// `blocks.bin` was cut back to heights 1..=n.
+    /// The block log was cut back to heights 1..=n.
     pub fn truncate_disk(&mut self, n: usize) {
-        if let Some((_, offs)) = &mut self.disk {
-            offs.truncate(n);
+        if let Some((_, on)) = &mut self.disk {
+            *on = (*on).min(n);
         }
     }
 
-    /// Heights recorded in `blocks.bin` (they are 1..=this).
+    /// Heights in the block log (they are 1..=this).
     pub fn on_disk(&self) -> usize {
-        self.disk.as_ref().map_or(0, |(_, o)| o.len())
+        self.disk.as_ref().map_or(0, |(_, n)| *n)
     }
 
     /// Blocks after genesis now held in memory (for tests and the status page).
@@ -209,29 +208,19 @@ impl BlockLog {
 
     fn read_range(&self, start: usize, end: usize) -> std::io::Result<Vec<Block>> {
         let bad = |w: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, w.to_string());
-        let (path, offs) = self.disk.as_ref().ok_or_else(|| bad("no block file"))?;
-        if start == 0 || end > offs.len() + 1 || start >= end {
+        let (reader, n) = self.disk.as_ref().ok_or_else(|| bad("no block log"))?;
+        if start == 0 || end > n + 1 || start >= end {
             return Err(bad("height not on disk"));
         }
-        let mut f = File::open(path)?;
-        f.seek(SeekFrom::Start(offs[start - 1]))?;
-        let mut out = Vec::with_capacity(end - start);
-        for h in start..end {
-            let mut len = [0u8; 4];
-            f.read_exact(&mut len)?;
-            let len = u32::from_be_bytes(len) as usize;
-            if len > MAX_RECORD {
-                return Err(bad("record too large"));
-            }
-            let mut buf = vec![0u8; len];
-            f.read_exact(&mut buf)?;
-            let b: Block = de(&buf).ok_or_else(|| bad("bad record"))?;
-            if b.header.height as usize != h {
-                return Err(bad("record out of order"));
-            }
-            out.push(b);
+        let v = reader.read_range(start, end)?;
+        if v.len() != end - start
+            || v.iter()
+                .zip(start..)
+                .any(|(b, h)| b.header.height as usize != h)
+        {
+            return Err(bad("block log returned other heights"));
         }
-        Ok(out)
+        Ok(v)
     }
 }
 
@@ -239,7 +228,31 @@ impl BlockLog {
 mod tests {
     use super::*;
     use crate::chain::Header;
-    use std::io::Write;
+    use std::sync::Mutex;
+
+    /// Blocks "on disk" for the tests: kept encoded, decoded on every read.
+    #[derive(Default)]
+    struct Mem(Mutex<Vec<Vec<u8>>>);
+    impl Mem {
+        fn write(&self, b: &Block) {
+            self.0
+                .lock()
+                .unwrap()
+                .push(crate::codec::to_vec(b).unwrap());
+        }
+    }
+    impl BlockReader for Mem {
+        fn read_range(&self, start: usize, end: usize) -> std::io::Result<Vec<Block>> {
+            let v = self.0.lock().unwrap();
+            (start..end)
+                .map(|h| {
+                    v.get(h - 1)
+                        .and_then(|b| crate::crypto::de(b))
+                        .ok_or_else(|| std::io::Error::other("missing"))
+                })
+                .collect()
+        }
+    }
 
     fn block(h: u64) -> Block {
         Block {
@@ -264,24 +277,16 @@ mod tests {
     /// identical to what was pushed.
     #[test]
     fn memory_is_bounded_and_every_height_reads_back() {
-        let dir = std::env::temp_dir().join(format!("qchain-blocklog-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("blocks.bin");
-        let mut f = File::create(&path).unwrap();
+        let disk = Arc::new(Mem::default());
         let mut log = BlockLog::new(block(0));
         let budget = 10 * heap_bytes(&block(1));
-        log.attach_disk(path.clone(), vec![], budget);
-        let mut at = 0u64;
+        log.attach_disk(disk.clone(), 0, budget);
         for h in 1..=500u64 {
             log.push(block(h));
             // the node writes the block before the tip (it has no votes any more)
             if h >= 2 {
-                let bytes = crate::codec::to_vec(&block(h - 1)).unwrap();
-                f.write_all(&(bytes.len() as u32).to_be_bytes()).unwrap();
-                f.write_all(&bytes).unwrap();
-                f.flush().unwrap();
-                log.note_written((h - 1) as usize, at);
-                at += 4 + bytes.len() as u64;
+                disk.write(&block(h - 1));
+                log.note_written((h - 1) as usize);
             }
             assert!(
                 log.bytes_in_memory() <= budget && log.in_memory() <= 10,
@@ -305,17 +310,13 @@ mod tests {
         );
         assert_eq!(log.range(0, 3).len(), 3);
         assert_eq!(log.range(495, 900).len(), 6, "stops at the tip");
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// The budget is in bytes: a few large blocks push out many small ones, and the two newest
     /// blocks stay even when they alone exceed it.
     #[test]
     fn the_limit_is_bytes_not_blocks() {
-        let dir = std::env::temp_dir().join(format!("qchain-blocklog-b-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("blocks.bin");
-        let mut f = File::create(&path).unwrap();
+        let disk = Arc::new(Mem::default());
         let big = |h: u64| {
             let mut b = block(h);
             b.last_commit = (0..50)
@@ -332,20 +333,15 @@ mod tests {
         assert!(large > 50 * small);
         let budget = 3 * large;
         let mut log = BlockLog::new(block(0));
-        log.attach_disk(path.clone(), vec![], budget);
-        let mut at = 0u64;
+        log.attach_disk(disk.clone(), 0, budget);
         let mut stored = vec![];
         for h in 1..=200u64 {
             let b = if h % 10 == 0 { big(h) } else { block(h) };
             stored.push(b.clone());
             log.push(b);
             if h >= 2 {
-                let bytes = crate::codec::to_vec(&stored[h as usize - 2]).unwrap();
-                f.write_all(&(bytes.len() as u32).to_be_bytes()).unwrap();
-                f.write_all(&bytes).unwrap();
-                f.flush().unwrap();
-                log.note_written((h - 1) as usize, at);
-                at += 4 + bytes.len() as u64;
+                disk.write(&stored[h as usize - 2]);
+                log.note_written((h - 1) as usize);
             }
             assert!(
                 log.bytes_in_memory() <= budget || log.in_memory() <= 2,
@@ -361,7 +357,7 @@ mod tests {
         }
         // a budget smaller than one block still keeps the tip and the block before it
         let mut tiny = BlockLog::new(block(0));
-        tiny.attach_disk(path.clone(), vec![], 1);
+        tiny.attach_disk(Arc::new(Mem::default()), 0, 1);
         for h in 1..=5 {
             tiny.push(big(h));
         }
@@ -370,7 +366,6 @@ mod tests {
             5,
             "nothing on disk yet: nothing may be dropped"
         );
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

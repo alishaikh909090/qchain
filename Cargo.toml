@@ -1,6 +1,6 @@
 [package]
 name = "qchain"
-version = "0.20.0"
+version = "0.21.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/alishaikh909090/qchain"
@@ -12,11 +12,15 @@ chacha20poly1305 = "0.10"
 clap = { version = "4.6.10", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions", "env"] }
 fips203 = "0.5.0"
 fips204 = "0.5.1"
+crc32c = "=0.6.9"
 hex = "0.4.3"
 imbl = { version = "7.1.0", features = ["serde"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
 serde = { version = "1.0.229", features = ["derive", "rc"] }
 serde_json = "1.0.154"
+# Node database (block locations, indexes; docs/STORAGE.md). Pinned exactly: a file-format change
+# between versions is handled by rebuilding the database from the block log, never in place.
+redb = "=5.0.1"
 sha2 = "0.10"
 sha3 = "0.12.0"
 tiny_http = "0.12.0"
@@ -26,6 +30,10 @@ tiny_http = "0.12.0"
 # a long-running contract overflows the native stack and crashes the node.
 wasmi = { version = "=2.0.6", default-features = false, features = ["std", "validate", "portable-dispatch"] }
 x25519-dalek = { version = "3", features = ["static_secrets"] }
+
+[features]
+# crash injection for tests/storage_crash.py (src/failpoint.rs); never in release builds
+failpoints = []
 
 [profile.release]
 overflow-checks = true

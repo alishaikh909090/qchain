@@ -1,0 +1,9 @@
+restart from the snapshot: answering after .235569706 s; [val0] state snapshot at height 6000 matches the stored blocks; re-executing the 80 blocks after it [val0] replayed 80 blocks in 157.593178ms 
+restart with --verify-all (every block from genesis): answering after 8.973153816 s; [val0] replayed 6083 blocks in 8.75050613s
+37 samples, heights 164..6079 in 742 s
+  height    492: RSS    22.2 MiB, block log     6.7 MB
+  height   1470: RSS    24.2 MiB, block log    20.1 MB
+  height   2952: RSS    24.4 MiB, block log    40.3 MB
+  height   4434: RSS    24.4 MiB, block log    60.6 MB
+  height   6079: RSS    24.5 MiB, block log    83.1 MB
+RSS growth over the second half: 58 bytes per block (0.2 MiB over 2965 blocks)

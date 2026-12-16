@@ -17,6 +17,8 @@ cp tests/fixtures/chain-v0.15.1/genesis.bin "$D/"
 mkdir -p "$D/node-observer"
 cp tests/fixtures/chain-v0.15.1/{blocks.bin,tip.bin} "$D/node-observer/"
 $Q keygen --plaintext --dir "$D" --name observer > /dev/null
+# the fixture is in the v0.15-v0.20 layout: convert the copy once (v0.21; re-executes and checks every block)
+$Q db migrate --dir "$D" --key observer | tail -1
 PORT=${PORT:-9390}
 $Q node --dir "$D" --key observer --listen 127.0.0.1:$PORT > "$D/log.txt" 2>&1 &
 NODE=$!

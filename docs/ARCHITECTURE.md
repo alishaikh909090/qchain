@@ -1,4 +1,4 @@
-# qchain architecture (v0.20.0)
+# qchain architecture (v0.21.0)
 
 ## 1. Source map
 
@@ -59,21 +59,24 @@ block's `last_commit` so downtime tracking sees them.
 
 | File | Content |
 |---|---|
-| `blocks.bin` | finalized blocks 1..h-1 **without** votes (length-prefixed, `src/codec.rs` encoding) |
+| `blocks/seg-NNNNNN.qlog` | (v0.21) finalized blocks 1..h-1 **without** votes, one CRC32C-checked record each (`src/store.rs`) |
 | `tip.bin` | newest block **with** its certificate; atomically replaced |
+| `state.redb` | (v0.21) redb database: block locations and hashes, committed height, and on the `rpc` role the transaction, account-history and receipt indexes; rebuilt from the log by `qchain db rebuild` |
+| `STORAGE`, `LOCK` | (v0.21) layout format, chain, role; one process per directory |
 | `consensus.bin` | engine snapshot + locked/valid block bodies for the height in progress; atomically replaced, `fsync`ed |
 | `snapshot.bin` | (v0.20) state after height H and after H−1, every 1,000 blocks; used at start only if both roots match the stored headers |
-| `receipts.bin` | (v0.20) contract receipts per block, for the API |
 | `quarantine/` | (v0.20) whatever a start cut off or would not use; never deleted by the node |
 | `peers.txt` | known peer addresses |
 
-The certificate of block N is stored once, as block N+1's `last_commit`. On startup the node resumes from
-a verified snapshot (or genesis) and re-executes and re-verifies every stored block after it; a snapshot
-is trusted only through the state roots in stored headers. Torn tails are cut back to the verified chain
-and copied to `quarantine/` first; damage inside `blocks.bin`, or a stored block other than the tip that
-fails, makes the node refuse to start unless `--repair-store` (`testnet-recovery.sh`). Only the newest
-blocks within `--block-cache-mb` stay in memory (`src/blocklog.rs`). `consensus.bin` for a height that is
-no longer the next height is ignored. Details and what is still planned: `docs/STORAGE.md`.
+The certificate of block N is stored once, as block N+1's `last_commit`. Per block the node appends the
+previous block to the log (synced), replaces `tip.bin`, then commits one database transaction. On startup
+it resumes from a verified snapshot (or genesis) and re-executes and re-verifies every stored block after
+it; a snapshot is trusted only through the state roots in stored headers. Torn tails are cut back and
+copied to `quarantine/` first; a damaged record, or a stored block other than the tip that fails, makes
+the node refuse to start unless `--repair-store` (`testnet-recovery.sh`, `tests/storage_crash.sh`). Only
+the newest blocks within `--block-cache-mb` stay in memory (`src/blocklog.rs`). `consensus.bin` for a
+height that is no longer the next height is ignored. A v0.20 directory is converted by `qchain db
+migrate` and back by `qchain db export-legacy` (`src/dbtool.rs`). Details: `docs/STORAGE.md`.
 
 ## 5. Deterministic validation
 
