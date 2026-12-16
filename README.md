@@ -1,4 +1,4 @@
-# qchain: post-quantum proof-of-stake L1 prototype (v0.21.0)
+# qchain: post-quantum proof-of-stake L1 prototype (v0.21.1)
 
 > Research prototype. **Not audited, not production-ready.** Read `docs/SECURITY.md` for assumptions and known limitations before relying on anything here.
 
@@ -63,11 +63,16 @@ Closes the long-range attack: old validators who unstaked could secretly sign a 
     ./testnet-contracts.sh            # smart contracts live: token, failing call, coins held by a contract
     ./testnet-recovery.sh             # crashes, torn and damaged files, snapshots, --repair-store
     bash tests/storage_crash.sh       # crash injection at every commit step (needs: cargo build --release --features failpoints --target-dir target/failpoints)
-    OLD=<v0.20 binary> bash tests/storage_migrate.sh   # rolling v0.20 -> v0.21 migration of a live network, rollback
+    OLD=<v0.20 binary> bash tests/storage_migrate.sh   # rolling v0.20 -> v0.21 migration of a live network, rollback, second migration
+    bash tests/storage_corrupt.sh     # 8 kinds of file damage: refused or recovered, deep verify, API answers unchanged
+    KILLS=40 bash tests/storage_kill_loop.sh   # random SIGKILLs of a live validator, deep verify after each
+    bash tests/storage_roles.sh       # validators without indexes finalize; db rebuild reproduces the indexes
+    OLD=<v0.19.2 binary> bash tests/legacy_bigchain.sh   # ~550 MB protocol-2 chain: migrate, verify, export back, on copies
     qchain db verify --dir <dir> --key <key> [--deep]  # check a stopped node's files (also: db migrate, export-legacy, rebuild)
     OLD=<v0.19.2 binary> ./testnet-idle.sh   # 30 s idle blocks, instant wake on a tx, mixed v0.19.2 network
     BLOCKS=10000 bash tests/memory_flat.sh   # node memory over a long chain, restart from a snapshot
     sudo python3 tests/net_faults.py  # real packet loss (iptables): 2|2 split, isolation, crash, rolling restart
+    sudo python3 tests/net_faults_timing.py   # time per height under isolation and crash (round 0 <= 2.5 s, round 1 <= 5.5 s)
     sudo python3 tests/net_bench.py   # throughput, finality latency, CPU, memory, bandwidth, disk per node
     python3 tests/wallet_contracts_e2e.py   # browser wallet's Contracts tab in headless Chrome
     cargo run --release --example view_flood   # attack tools from the v0.19.2 review (also sync_probe, dup_nonce;

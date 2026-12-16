@@ -2301,3 +2301,100 @@ mod fast_path_tests {
         }
     }
 }
+
+#[cfg(all(test, target_os = "linux", target_env = "gnu"))]
+mod memory_tests {
+    use super::*;
+    use crate::blocklog::BlockReader;
+    use std::sync::{Arc, Mutex};
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct MallInfo2 {
+        arena: usize,
+        ordblks: usize,
+        smblks: usize,
+        hblks: usize,
+        hblkhd: usize,
+        usmblks: usize,
+        fsmblks: usize,
+        uordblks: usize,
+        fordblks: usize,
+        keepcost: usize,
+    }
+    unsafe extern "C" {
+        fn mallinfo2() -> MallInfo2;
+    }
+    fn heap() -> usize {
+        let m = unsafe { mallinfo2() };
+        m.uordblks + m.hblkhd
+    }
+    #[derive(Default)]
+    struct Mem(Mutex<Vec<Vec<u8>>>);
+    impl BlockReader for Mem {
+        fn read_range(&self, s: usize, e: usize) -> std::io::Result<Vec<Block>> {
+            let v = self.0.lock().unwrap();
+            Ok((s..e)
+                .map(|h| crate::crypto::de(&v[h - 1]).unwrap())
+                .collect())
+        }
+    }
+
+    /// Phase 1 review, item 2: does a chain that commits idle blocks keep growing its heap once
+    /// the block cache is full, with no network and no database? (glibc heap in use, sampled.)
+    #[test]
+    #[ignore]
+    fn chain_heap_after_the_block_cache_is_full() {
+        let vals: Vec<Keypair> = (0..4).map(|_| Keypair::generate()).collect();
+        let g = Genesis {
+            chain_id: CID,
+            validators: vals.iter().map(|v| (v.pk.clone(), 100_000)).collect(),
+            alloc: vec![],
+        };
+        for protocol in [3u32] {
+            let mut c = Chain::from_genesis_protocol(&g, protocol);
+            let disk = Arc::new(Mem::default());
+            c.blocks.attach_disk(disk.clone(), 0, 8 << 20);
+            let mut samples = vec![];
+            for h in 1..=6000u64 {
+                let (b, _) = next(&c, &vals, &[], &[0, 1, 2, 3]);
+                c.commit(b).unwrap();
+                let n = c.blocks.len();
+                if n >= 3 {
+                    let mut prev = c.blocks.get_ref(n - 2).unwrap().clone();
+                    prev.votes = vec![];
+                    disk.0
+                        .lock()
+                        .unwrap()
+                        .push(crate::codec::to_vec(&prev).unwrap());
+                    c.blocks.note_written(n - 2);
+                }
+                if h % 1000 == 0 {
+                    samples.push((h, heap(), c.blocks.in_memory(), c.blocks.bytes_in_memory()));
+                }
+            }
+            // the "disk" itself grows (it is in memory here): subtract it
+            let disk_bytes = |upto: u64| -> usize {
+                disk.0.lock().unwrap()[..upto as usize - 2]
+                    .iter()
+                    .map(|v| v.capacity() + 24)
+                    .sum()
+            };
+            for (h, hp, n, est) in &samples {
+                println!(
+                    "p{protocol} height {h}: heap {:.2} MiB, minus the in-memory 'disk' {:.2} MiB, cache {n} blocks / {:.2} MiB",
+                    *hp as f64 / 1048576.0,
+                    (*hp - disk_bytes(*h)) as f64 / 1048576.0,
+                    *est as f64 / 1048576.0
+                );
+            }
+            let (h1, a1, ..) = samples[1];
+            let (h2, a2, ..) = samples[samples.len() - 1];
+            let grow =
+                ((a2 - disk_bytes(h2)) as f64 - (a1 - disk_bytes(h1)) as f64) / (h2 - h1) as f64;
+            println!(
+                "p{protocol}: heap growth without the disk, heights {h1}..{h2}: {grow:.0} bytes per block"
+            );
+        }
+    }
+}

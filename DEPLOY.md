@@ -7,7 +7,7 @@ You need: 1-3 small Linux VPS (1 vCPU / 1 GB is plenty, about $5/month each), a 
     # on the server
     curl https://sh.rustup.rs -sSf | sh && source ~/.cargo/env
     git clone https://github.com/alishaikh909090/qchain && cd qchain && cargo build --release
-    ./target/release/qchain --version      # every node of a network must print the same version (now 0.21.0)
+    ./target/release/qchain --version      # every node of a network must print the same version (now 0.21.1)
     sudo cp target/release/qchain /usr/local/bin/
 
     # create the network ONCE (on your own machine is safer; keep keys/ private)
@@ -116,8 +116,13 @@ Your node finds the rest of the network from the seed by itself.
   blocks.
 - A restart resumes from `snapshot.bin` (every `--snapshot-every` 1,000 blocks) after checking it against
   the stored block headers. `--verify-all` re-executes every block from genesis instead.
-- `--block-cache-mb` (64) bounds the memory used for blocks. The state and the explorer indexes still
-  grow with the chain (docs/STORAGE.md).
+- `--block-cache-mb` (64) bounds the memory used for blocks, and `--db-cache-mb` (64, or
+  `QCHAIN_DB_CACHE_MB`) the database's page cache; plan for about both plus 30 MiB (docs/STORAGE.md,
+  "Memory"). On a small machine lower both, e.g. 16 each. The state (accounts, contracts) is still in
+  memory and grows with accounts, not blocks. The explorer indexes are on disk.
+- **If the node refuses to start because `state.redb` is damaged** ("state.redb cannot be opened" or "is
+  damaged"), run `qchain db rebuild --dir <dir> --key <key>` with the node stopped. The file only holds
+  data rebuilt from the block log; rebuild sets it aside and the next start rebuilds it.
 - **If the node refuses to start** with "refusing to start: … stored block … failed verification" or
   "unreadable bytes", the files are damaged or a bug was hit; it is not an ordinary crash. Copy the whole
   `node-<key>/` directory first, then start once with `--repair-store`. The node copies what it cuts into

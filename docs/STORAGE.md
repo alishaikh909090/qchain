@@ -1,4 +1,4 @@
-# Node storage (v0.21.0)
+# Node storage (v0.21.1)
 
 This file covers what a qchain node keeps on disk, what it trusts at start, how to migrate and roll
 back, and what is still planned. The approved long-term design is a block log, a database and node
@@ -95,14 +95,27 @@ The Windows `update.bat` runs `db migrate` once for each node folder of `pubnet`
 
 ## Memory
 
-- **Blocks:** the newest blocks within `--block-cache-mb` (64 MiB) stay in memory; older ones are
-  read from the log.
-- **Indexes:** since v0.21 they are on disk. The `state.redb` page cache is 64 MiB.
+A node has two caches, sized separately. Its steady-state memory is about the sum of both, plus
+network queues and a baseline of about 20 MiB, not the block cache alone. With the defaults that is
+roughly 150–170 MiB once both caches are full.
+
+| Cache | Option (environment variable) | Default | What fills it |
+|---|---|---|---|
+| Blocks | `--block-cache-mb` | 64 MiB | The newest blocks; older ones are read back from the log. Full after about 5,000 idle blocks |
+| Database (redb page cache: read cache and write buffer of `state.redb`) | `--db-cache-mb` (`QCHAIN_DB_CACHE_MB`), also on `qchain db …` | 64 MiB (unchanged from v0.21.0) | Pages of `state.redb` as the file grows. A validator's file grows about 180 B per block, so this cache fills only after a few hundred thousand blocks; an RPC node with indexes fills it sooner |
+
+The node prints both sizes at start (`caches: blocks … MiB, database … MiB`).
+
+- **Network queues:** each peer has an outbound queue of up to 4,096 messages, and frames being
+  written are held until the write returns. This part varies with timing and load.
+- **Indexes:** since v0.21 they are on disk, in `state.redb`.
 - **Still in memory:** the state (accounts, contracts, validators). It grows with the number of
   accounts and contracts, not with the number of blocks. It moves to disk in Phase 2, for protocol 3
   chains.
+- **Small machines:** lower both caches, for example `--block-cache-mb 16 --db-cache-mb 16`. Neither
+  setting affects consensus or the data written; they only change how much is read back from disk.
 
-Measured numbers: `docs/BENCHMARKS.md`.
+How this was measured (v0.21.1 review): `docs/BENCHMARKS.md`, "Where the memory goes".
 
 ## Not yet
 

@@ -1,4 +1,4 @@
-# Benchmarks (v0.19.2 – v0.21.0)
+# Benchmarks (v0.19.2 – v0.21.1)
 
 Every number here was measured and the raw output is kept next to this file. None of it is a claim about
 a network of separate machines: **all four validators and the load client ran on one 2-vCPU machine**, so
@@ -107,9 +107,27 @@ The second v0.21.0 row is not a clean "flat" result.
 - With an 8 MiB cache, which fills after a few hundred blocks, memory was flat. The remaining growth
   (58 B per block) is below the growth of `state.redb` itself (about 140–220 B per block), whose pages
   redb caches up to 64 MiB.
-- So no memory grows without limit per block in these runs. Not measured per component: what fills
-  the last ~10 MiB with the 64 MiB cache. Likely candidates are the block-size estimate and allocator
-  overhead.
+- So no memory grows without limit per block in these runs. The per-component measurement is in
+  "Where the memory goes" below: the remaining growth is redb's own 64 MiB cache filling as
+  `state.redb` grows, plus network messages in flight, not the block cache.
+
+### Where the memory goes (v0.21.1 review, same machine)
+
+| Measurement | Result | What it rules out |
+|---|---|---|
+| One malloc arena (`MALLOC_ARENA_MAX=1`), 5,014 blocks, 64 MiB cache | still +531 B/block, 86 MiB, no plateau yet | Fragmentation across malloc arenas |
+| `examples/blockcache_mem.rs`: 10,122 real blocks through the block cache alone | estimate accurate (13.7 KB actual vs 13.95 KB estimated per block); heap flat once full; RSS +0.7 MiB over 5,000 blocks | Block cache accounting or eviction |
+| Ignored test `chain_heap_after_the_block_cache_is_full` (`cargo test --release chain_heap -- --ignored --nocapture`): 4 validators, 6,000 blocks, consensus + state + block cache, no network, no database | **29 B/block** | Chain state and block cache |
+| heaptrack of a live validator, 5,500 vs 8,000 blocks | growth in `p2p::Writer::send` frames (+6.35 MB, in flight at the moment of measurement) and redb (+0.6 MB) | — |
+
+`state.redb` of a validator was 1.43 MB at 8,000 blocks (about 180 B/block), which matches the redb
+heap. redb caches its pages up to `--db-cache-mb` (64 MiB by default), separately from the block
+cache, so memory keeps rising slowly until the file passes that size.
+
+Conclusion: no unbounded growth was found. Steady-state memory is about block cache + database
+cache + network queues + about 20 MiB, roughly 150–170 MiB with the defaults. Not yet done: a run
+long enough for `state.redb` to pass 64 MiB, which would show the plateau, and a direct count of
+queued network messages.
 
 **Restart from a snapshot.**
 
@@ -134,7 +152,48 @@ The second v0.21.0 row is not a clean "flat" result.
 - One run on v0.20.0 in the same harness also failed check B (+11).
 - These checks count blocks while one validator is gone, so a quarter of the rounds wait for a missing
   leader. Their thresholds are tight for that.
-- Not yet resolved: the check is flaky in both versions.
+- Not yet resolved: the check is flaky in both versions. It is left unchanged; v0.21.1 adds
+  deterministic timing checks next to it (below).
+
+## v0.21.1 review: crashes, damage, a large legacy chain, fault timing (same machine)
+
+**Crashes.**
+
+- `cargo run --release --example redb_crash_check`: a redb writer killed at 200 random moments with
+  quick-repair off and 200 with it on. 165,702 and 98,975 commits survived; 0 problems and 0 reported
+  commits lost in both. Slowest reopen 166 ms off, 2.4 ms on. Quick-repair made small commits about 40%
+  slower; qchain commits once per block.
+- `tests/storage_kill_loop.sh`: 4 validators, transfers flowing, validator c SIGKILLed 40 times after a
+  random 0.5–4 s. `db verify --deep` clean 40/40; 0 blocks reported final but not stored; 0 hashes
+  different from validator a.
+- Not covered: power loss. SIGKILL leaves the OS page cache to be written.
+
+**Damage** (`tests/storage_corrupt.sh`, 33/33): flipped bytes, zeroed header, truncation or deletion of
+`state.redb`; garbage or deleted `tip.bin`; deleted `STORAGE`; a flipped byte in the last segment
+record. Each was refused with the fix named (`db rebuild` or `--repair-store`) or recovered on its own;
+afterwards the node caught up, `db verify --deep` was clean, and the explorer API answered the same as an
+untouched node for every transaction in the same block range.
+
+**A large protocol-2 legacy chain** (`tests/legacy_bigchain.sh`), a stand-in for the laptop's 602 MB
+`pubnet-protocol2`: built by v0.19.2 with 100,032 transfers (185 tx/s end to end), 438 blocks,
+`blocks.bin` 549,067,521 bytes. All steps on a copy:
+
+| Step | Result |
+|---|---|
+| `db migrate` | 36.9 s, peak 379 MB, 3 segments |
+| `db verify --deep` | 0 problems, 28.7 s; peak 579 MB in v0.21.0, **149 MB in v0.21.1**, same state root |
+| v0.21 node starts on it | replayed 438 blocks in 28.3 s, same height |
+| `db export-legacy` | `blocks.bin` and `tip.bin` byte-identical to the originals |
+| Original directory | unchanged |
+
+**Fault timing** (`tests/net_faults_timing.py`): for every height in 120 s, round 0 within 2.5 s, round 1
+within 5.5 s, never round 2 or later with one validator missing.
+
+| Scenario | Heights | Round 0 | Round 1 | Round ≥ 2 | Slowest |
+|---|---|---|---|---|---|
+| Baseline | 56 | 56 | 0 | 0 | 1.05 s |
+| One validator isolated | 94 | 87 | 7 | 0 | 4.16 s |
+| One validator killed and restarted | 66 | 49 | 17 | 0 | 4.17 s |
 
 ## redb at state scale (1M and 10M accounts), the condition before Phase 2
 
@@ -173,8 +232,13 @@ What this decides:
   unpacked, which did not fit this machine's 33 GB of free disk. So the 10M runs used keys for 20% of
   accounts. Phase 2 will keep public keys write-once in an append-only file (they never change)
   referenced from the account, or measure a better layout first.
-- Not measured: a real chain's access pattern (these keys are uniformly random), disks slower than
-  this VM's (fsync about 0.1 ms here), more than 10M accounts, and RocksDB on the same benchmark.
+- What it proves, on this machine: redb 5.0.1 holds 10M accounts in one file; a block-sized commit
+  stays near a quarter of a second at that size; memory follows the cache size, not the account count;
+  quick-repair turns a two-minute reopen after a crash into an instant one.
+- What it does not prove: a real chain's access pattern (these keys are uniformly random); disks
+  slower than this VM's (fsync about 0.1 ms here) or the Windows laptop; durability across power loss;
+  speed with RPC readers running at the same time; more than 10M accounts, or 10M that all hold keys;
+  anything about RocksDB (not run); the real state layout (the bulk load is synthetic).
 
 ## Earlier measurements (other machines)
 

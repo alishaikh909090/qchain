@@ -1,4 +1,4 @@
-# Pre-audit review (v0.15.0 – v0.21.0)
+# Pre-audit review (v0.15.0 – v0.21.1)
 
 An internal review done before engaging an external auditor. It is **not an audit**: it was done by the
 same team that wrote the code, in one pass, and it will have missed things. Its purpose is to remove the
@@ -200,6 +200,24 @@ Node-only, like Phase 0: no consensus, encoding or wire change. A v0.20 director
 | F43 | Low | Storage / operations | There was no way to check a stopped node's files, rebuild derived data, or move between layouts without a full re-sync. | `qchain db verify [--deep]`, `db rebuild`, `db migrate`, `db export-legacy`. `migrate` writes `STORAGE` last, keeps the old files, and is re-runnable after an interruption. A v0.20 directory is refused, never converted silently. | `tests/storage_migrate.sh` (rolling migration of a live v0.20 network, an interrupted migration, a rollback to v0.20); laptop contracts chain copy migrated (6,707 blocks) and exported back byte-identical |
 | F44 | Low | Storage / crash safety | Crash points between the log append, `tip.bin` and the database commit were reasoned about, not tested. | Crash injection (`failpoints` build feature) at 5 points, including half a record written. | `tests/storage_crash.sh`: every point recovers, `db verify` clean, no duplicate transaction id or (sender, nonce) after 5 injected crashes and 8 `kill -9` under load |
 
+## Storage, v0.21.1 (Phase 1 engineering review)
+
+Found by the Phase 1 review (crash, kill, corruption, migration and memory tests). Node and tool only:
+no consensus, encoding or wire change; v0.21.0 and v0.21.1 nodes run together.
+
+| # | Severity (our estimate) | Area | Finding | Fix | Test |
+|---|---|---|---|---|---|
+| F45 | Medium | Storage / availability | redb panicked opening a `state.redb` with flipped bytes (index out of bounds in its allocator). The node exited with 101 on every restart, a crash loop with no hint of the fix. | redb checks every page at open (`set_check_integrity_on_open`), and the open is wrapped in `catch_unwind`; an error or a caught panic refuses the start and names `qchain db rebuild`. | `tests/storage_corrupt.sh` (20 random bytes flipped, header zeroed, truncated, deleted: all refused, rebuilt, deep verify clean, API answers equal an untouched node's) |
+| F46 | Medium | HTTP API / integrity | `/tx/<id>` took the block position from the index and indexed the block's transactions directly: a stale or damaged index could panic the handler or answer with another transaction. Receipts were looked up the same way. | The transaction at the indexed position must exist and have the requested id; otherwise the node logs it and answers HTTP 500 "transaction index is inconsistent". Receipt lookups check the receipt's transaction id. | Unit tests; API comparisons in `tests/storage_corrupt.sh` and `tests/storage_roles.sh` |
+| F47 | Medium | Storage / operations | A directory whose `STORAGE` file was deleted was taken for a v0.20 directory (it has `tip.bin`), and the node pointed to `db migrate`, which would move the block log aside. | `Store::open` checks first: no `STORAGE` but `state.redb` or `blocks/` present is refused with `db rebuild`, which writes `STORAGE` again after checking chain id and genesis. | `tests/storage_corrupt.sh` (STORAGE deleted) |
+| F48 | Medium | Storage / preservation | After a rollback (`db export-legacy`), a second `db migrate` replaced `legacy-v0.20/blocks.bin`, the untouched copy of the original file. | `db migrate` writes to `legacy-v0.20-<time>/` when `legacy-v0.20/` exists; nothing earlier is replaced. | `tests/storage_migrate.sh` (second migration keeps the first copy byte for byte; deep verify clean; node rejoins) |
+| F49 | Low | Tools / memory | `db verify --deep` kept every re-executed block in memory: 579 MB for a 549 MB chain. | The block log is attached with the block-cache budget and read 32 blocks at a time: 149 MB on the same chain, same state root. | `tests/legacy_bigchain.sh` |
+
+Also in v0.21.1: redb's page cache is an explicit option, `--db-cache-mb` (`QCHAIN_DB_CACHE_MB`, also on
+`qchain db …`), default 64 MiB as before. Memory documentation now states the real bound: block cache +
+database cache + network queues (STORAGE.md, BENCHMARKS.md "Where the memory goes"). Not covered by any
+test: power loss (SIGKILL keeps the OS page cache).
+
 ## Open (known, not fixed)
 
 | # | Severity (our estimate) | Area | Finding |
@@ -219,14 +237,16 @@ Node-only, like Phase 0: no consensus, encoding or wire change. A v0.20 director
 | O13 | Low | Contracts | `OutOfSystemMemory` is the one engine trap that depends on the machine, not the code. With memory capped at 1 MiB per call it should not occur, but a node that ran out of host memory mid-call would compute a different result. |
 | O14 | — | Contracts / HTTP API | Fixed in v0.19.2 (F27): views run on worker threads. It had been rated Low; the live test showed it could stop finality. |
 | O15 | — | Contracts | By design for now: no self-destruct, no storage rent, unused gas is not refunded, a callee's error text is not passed to its caller (only a status). Upgrades (v0.19.0) are opt-in at deploy: an admin can replace the code, so an upgradeable contract is only as trustworthy as its admin; the admin can give the role up for good. |
-| O16 | Low (was High; F34–F36 in v0.20.0, F40–F44 in v0.21.0) | Storage / long runs | Still in memory: the state (accounts, contracts, validators), which grows with accounts and contracts rather than with blocks. Damage to an old record is found when it is read, or by `db verify`, not at start. Disk space is not watched in advance. A snapshot holds two full states. Plan: docs/STORAGE.md, Phases 2–3. |
+| O16 | Low (was High; F34–F36 in v0.20.0, F40–F44 in v0.21.0, F45–F49 in v0.21.1) | Storage / long runs | Still in memory: the state (accounts, contracts, validators), which grows with accounts and contracts rather than with blocks. Damage to an old record is found when it is read, or by `db verify`, not at start. Disk space is not watched in advance. A snapshot holds two full states. Plan: docs/STORAGE.md, Phases 2–3. |
 | O17 | **High** | Scale / bandwidth | Votes are full ML-DSA-65 signatures (3,309 B), each relayed once to every peer, own votes re-sent every 1.5 s: 166–169 KB sent per validator per idle block with 4 validators, growing roughly with validators². A large validator set needs vote aggregation or announce-then-fetch gossip. |
 | O18 | Medium | Mempool | (Partly fixed, F32.) Transactions are proposed by nonce, not fee, and a full mempool evicts nothing, so it can still be filled by many funded accounts. A fee-ordered, evicting mempool is node policy (no consensus change) and is not done. |
 | O19 | Medium | Wallet | The wallet is served by the node it talks to: its operator (or anyone on a plain-HTTP path) can serve JavaScript that steals keys. The vault lives in the browser storage of that one origin, so a new tunnel URL looks like an empty wallet (the 24 words restore it). Serve it over HTTPS from a node you trust, or run your own. |
 | O20 | Medium | Centralization | The running laptop testnet is not independent: its four validator keys were made by `init` on one machine, and its P2P port is closed, so nobody else can validate on it. `init --pubkeys` and `testnet-genesis.sh` show the independent way; see `docs/TESTNET_PLAN.md`. |
 | O21 | Low | Logs | Every rejected message is logged, so a client can grow a node's log file at up to its rate limit. Rotate logs. |
 | O22 | Low | Transport | The transport authenticates whoever answers, not a pinned key: an on-path attacker can terminate a connection as itself and read or delay gossip (all public), but cannot forge consensus messages, which are signed separately. |
-| O23 | Low | Tests | `tests/net_faults.py` checks B and C count blocks while one validator is missing, and their thresholds (15 in 30 s, 5 in 15 s) are close to what rounds waiting for the missing leader allow. In v0.20.0 and v0.21.0 they failed in 3 of 4 runs, once each (BENCHMARKS.md). A missing leader costs a 3 s round timeout; the thresholds should be derived from that, or the time per height measured instead. |
+| O23 | Low | Tests | `tests/net_faults.py` checks B and C count blocks while one validator is missing, and their thresholds (15 in 30 s, 5 in 15 s) are close to what rounds waiting for the missing leader allow. In v0.20.0 and v0.21.0 they failed in 3 of 4 runs, once each (BENCHMARKS.md). They are left unchanged. v0.21.1 adds `tests/net_faults_timing.py`, which measures the time per height instead: round 0 within 2.5 s, round 1 within 5.5 s, never round 2 or later with one validator missing (passed in all three scenarios). Still open: the count checks remain timing-dependent, and one earlier run saw a height need round 2 at the moment of a crash, not reproduced since. |
+| O24 | Medium | Storage / durability | Power loss and kernel crashes are not tested: every crash test kills the process, which leaves the OS page cache to be written. The block log and redb both fsync, but a lost or reordered write is not simulated (planned: LazyFS built from source, or dm-log-writes). The storage suites have also not been run on Windows. |
+| O25 | Low | Storage / memory | The memory plateau (block cache + database cache + network queues) is derived from measurements but not yet observed: no run has grown `state.redb` past the 64 MiB database cache, and queued network messages were not counted directly. Integrity checking at open reads the whole database, not yet timed on a large file. |
 
 ## What was checked and found sound (to the reviewer's reading)
 

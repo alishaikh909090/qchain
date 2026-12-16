@@ -1806,7 +1806,18 @@ impl Node {
                         return err(404, "block not readable");
                     };
                     let b = &b;
-                    let t = &b.txs[i as usize];
+                    // the index is derived data: check it points at this very transaction
+                    let Some(t) = b.txs.get(i as usize).filter(|t| t.id() == id) else {
+                        self.log(format!(
+                            "index of tx {} points at block {h} position {i}, which holds another \
+                             transaction: run `qchain db verify`",
+                            short(&id)
+                        ));
+                        return err(
+                            500,
+                            "transaction index is inconsistent; the operator was told",
+                        );
+                    };
                     let mut v = tx_row(b, t);
                     v["index"] = serde_json::json!(i);
                     v["block_hash"] = serde_json::json!(hex::encode(b.header.hash()));
@@ -2700,6 +2711,13 @@ pub fn run(dir: &Path, o: NodeOpts) {
         is_val,
         advertise.as_deref().unwrap_or("none"),
         o.http.as_deref().unwrap_or("off")
+    );
+    println!(
+        "[{}] caches: blocks {} MiB, database {} MiB (steady-state memory is about both plus \
+         network queues)",
+        o.key,
+        o.block_cache_mb,
+        crate::store::Store::db_cache_bytes() >> 20
     );
 
     let mut known = BTreeSet::new();

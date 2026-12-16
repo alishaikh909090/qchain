@@ -9,6 +9,8 @@
 # 3. A migration interrupted halfway (crash injection) leaves the old files untouched; running it
 #    again succeeds.
 # 4. Rollback of one node: `qchain db export-legacy`, then the v0.20 binary starts on it and catches up.
+# 5. Migrating that node forward again keeps the first migration's moved-aside legacy-v0.20/ copy
+#    byte for byte (the new copy goes to legacy-v0.20-<time>/), and the node rejoins on v0.21.
 set -u
 export QCHAIN_IDLE_BLOCK_MS=${QCHAIN_IDLE_BLOCK_MS:-1000}
 B=./target/release/qchain; F=./target/failpoints/release/qchain; OLD=${OLD:?set OLD to a v0.20.0 binary}
@@ -55,6 +57,17 @@ $B db export-legacy --dir $D --key val0 > $D/export.txt 2>&1; erc=$?
 start 0 $OLD; sleep 12
 ok "rollback: export-legacy (exit $erc), the v0.20 binary starts on it and catches up" \
    "[ $erc = 0 ] && [ -n \"$(h 0)\" ] && [ \$(( $(h 1) - $(h 0) )) -le 2 ]"
+# migrate val0 forward a second time: the first copy of the original blocks.bin must survive
+kill $(cat $D/pid0); sleep 2
+first=$(sha256sum < $D/node-val0/legacy-v0.20/blocks.bin)
+$B db migrate --dir $D --key val0 > $D/mig0-again.txt 2>&1; mrc=$?
+second=$(ls -d $D/node-val0/legacy-v0.20-* 2>/dev/null | head -1)
+ok "second migration (exit $mrc) keeps legacy-v0.20/blocks.bin unchanged and uses a new folder" \
+   "[ $mrc = 0 ] && [ '$first' = \"\$(sha256sum < $D/node-val0/legacy-v0.20/blocks.bin)\" ] && [ -s '$second/blocks.bin' ]"
+$B db verify --dir $D --key val0 --deep > $D/ver0-again.txt 2>&1; vrc=$?
+start 0 $B; sleep 12
+ok "after the second migration: db verify --deep clean (exit $vrc), back on v0.21 and caught up" \
+   "[ $vrc = 0 ] && [ -n \"\$(h 0)\" ] && [ \$(( \$(h 1) - \$(h 0) )) -le 2 ]"
 kill $LOAD 2>/dev/null
 ok "no panics" "! grep -qi panic $D/log*.txt"
 pkill -f "qchain node"

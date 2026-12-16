@@ -245,8 +245,13 @@ pub fn migrate(dir: &Path, key: &str, role: Role) -> Result<(), String> {
     if root != chain.tip().header.state_root {
         return Err("state root after migration differs from the tip header".into());
     }
-    // tip.bin is kept in place (same format); a copy goes with the old files
-    let old = data.join("legacy-v0.20");
+    // tip.bin is kept in place (same format); a copy goes with the old files. An earlier
+    // migration's legacy-v0.20/ (before a rollback) is never overwritten: a new folder is used.
+    let old = if data.join("legacy-v0.20").exists() {
+        data.join(format!("legacy-v0.20-{}", crate::node::now_ms_pub()))
+    } else {
+        data.join("legacy-v0.20")
+    };
     fs::create_dir_all(&old).map_err(|e| e.to_string())?;
     if let Some(t) = &tip_raw {
         fs::write(old.join("tip.bin"), t).map_err(|e| e.to_string())?;
@@ -275,7 +280,11 @@ pub fn verify(dir: &Path, key: &str, deep: bool) -> Result<usize, String> {
     let data = node_dir(dir, key);
     let mut chain = fresh_chain(dir)?;
     let genesis = chain.tip().header.hash();
-    let store = Store::open(&data, chain.chain_id, genesis, None, false)?;
+    let store = std::sync::Arc::new(Store::open(&data, chain.chain_id, genesis, None, false)?);
+    // re-executed blocks are all in the log already: keep only the cache budget in memory
+    chain
+        .blocks
+        .attach_disk(store.clone(), 0, crate::node::BLOCK_CACHE_MB << 20);
     let t0 = Instant::now();
     let mut problems = 0usize;
     let mut bad = |what: String| {
@@ -380,7 +389,7 @@ pub fn verify(dir: &Path, key: &str, deep: bool) -> Result<usize, String> {
         loop {
             while q.len() < 2 {
                 if h <= on {
-                    let end = (h + 256).min(on + 1);
+                    let end = (h + 32).min(on + 1);
                     q.extend(store.read_blocks(h, end).map_err(|e| e.to_string())?);
                     h = end;
                 } else if !tip_q {
@@ -400,6 +409,9 @@ pub fn verify(dir: &Path, key: &str, deep: bool) -> Result<usize, String> {
             if let Err(e) = chain.commit(b) {
                 bad(format!("block {bh} does not re-execute: {e:?}"));
                 break;
+            }
+            if bh <= on {
+                chain.blocks.note_written(bh as usize);
             }
         }
         println!(
@@ -435,7 +447,7 @@ pub fn export_legacy(dir: &Path, key: &str) -> Result<(), String> {
     let mut f = fs::File::create(&tmp).map_err(|e| e.to_string())?;
     let mut h = 1;
     while h <= on {
-        let end = (h + 256).min(on + 1);
+        let end = (h + 32).min(on + 1);
         for b in store.read_blocks(h, end).map_err(|e| e.to_string())? {
             append_record(
                 &mut f,
@@ -470,8 +482,25 @@ pub fn rebuild(dir: &Path, key: &str) -> Result<(), String> {
     let data = node_dir(dir, key);
     let chain = fresh_chain(dir)?;
     let genesis = chain.tip().header.hash();
-    if StorageFile::read(&data)?.is_none() {
-        return Err(format!("{}: no STORAGE file", data.display()));
+    let restore = StorageFile {
+        format: crate::store::FORMAT,
+        chain_id: chain.chain_id,
+        genesis,
+        role: Role::Rpc,
+        created_by: env!("CARGO_PKG_VERSION").into(),
+    };
+    match StorageFile::read(&data)? {
+        Some(sf) if sf.chain_id != chain.chain_id || sf.genesis != genesis => {
+            return Err("this node directory belongs to another chain (STORAGE)".into());
+        }
+        Some(_) => {}
+        None if data.join("blocks").exists() => {}
+        None => {
+            return Err(format!(
+                "{}: no STORAGE file and no block log",
+                data.display()
+            ));
+        }
     }
     {
         // take the lock before touching anything
@@ -479,7 +508,7 @@ pub fn rebuild(dir: &Path, key: &str) -> Result<(), String> {
     }
     set_aside_file(&data, "state.redb");
     set_aside_file(&data, "snapshot.bin");
-    let store = Store::recreate_db(&data)?;
+    let store = Store::recreate_db(&data, Some(restore))?;
     let mut locs = vec![];
     let mut n = 0u64;
     let mut err: Option<String> = None;

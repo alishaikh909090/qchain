@@ -30,6 +30,10 @@ use std::sync::Mutex;
 pub const FORMAT: u32 = 1;
 /// A segment is sealed once it holds this many bytes.
 pub const SEGMENT_MAX: u64 = 256 << 20;
+/// Default MiB of redb's page cache (`--db-cache-mb`); the value v0.21.0 used, unchanged.
+pub const DB_CACHE_MB: usize = 64;
+static DB_CACHE: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(DB_CACHE_MB << 20);
 const MAGIC: &[u8; 4] = b"QBLK";
 const REC_VERSION: u8 = 1;
 /// magic + version + height + hash + length
@@ -392,8 +396,17 @@ impl Store {
         create: bool,
     ) -> Result<Store, String> {
         let lockf = lock(dir)?;
+        let new_layout_files = dir.join("state.redb").exists() || dir.join("blocks").exists();
         let sf = match StorageFile::read(dir)? {
             Some(sf) => sf,
+            None if new_layout_files => {
+                return Err(format!(
+                    "{} has block segments or a database but no STORAGE file (deleted, or an \
+                     interrupted migration). `qchain db rebuild --dir <dir> --key <key>` writes \
+                     STORAGE again from genesis.bin and rebuilds the database from the block log.",
+                    dir.display()
+                ));
+            }
             None if dir.join("blocks.bin").exists() || dir.join("tip.bin").exists() => {
                 return Err(format!(
                     "{} holds blocks in the v0.20 layout (blocks.bin). Convert it once with \
@@ -404,13 +417,6 @@ impl Store {
             }
             None if !create => return Err(format!("{}: no STORAGE file", dir.display())),
             None => {
-                if dir.join("state.redb").exists() || dir.join("blocks").exists() {
-                    return Err(format!(
-                        "{} has a database or block segments but no STORAGE file: an interrupted \
-                         migration or a damaged directory. Move them away and migrate again.",
-                        dir.display()
-                    ));
-                }
                 fs::create_dir_all(dir.join("blocks")).map_err(|e| e.to_string())?;
                 let sf = StorageFile {
                     format: FORMAT,
@@ -491,10 +497,23 @@ impl Store {
     }
 
     /// A new, empty database for a directory that has STORAGE (rebuild): the old file must already
-    /// have been moved away.
-    pub fn recreate_db(dir: &Path) -> Result<Store, String> {
+    /// have been moved away. A missing STORAGE is written again from `restore` (the chain's own
+    /// genesis), when the directory has block segments.
+    pub fn recreate_db(dir: &Path, restore: Option<StorageFile>) -> Result<Store, String> {
         let lockf = lock(dir)?;
-        let sf = StorageFile::read(dir)?.ok_or("no STORAGE file")?;
+        let sf = match (StorageFile::read(dir)?, restore) {
+            (Some(sf), _) => sf,
+            (None, Some(sf)) if dir.join("blocks").exists() => {
+                sf.write(dir).map_err(|e| format!("STORAGE: {e}"))?;
+                println!(
+                    "STORAGE was missing: written again (format {}, role {})",
+                    sf.format,
+                    sf.role.name()
+                );
+                sf
+            }
+            (None, _) => return Err("no STORAGE file and no block segments".into()),
+        };
         if dir.join("state.redb").exists() {
             return Err("state.redb still exists".into());
         }
@@ -508,16 +527,41 @@ impl Store {
         sf.write(&self.dir)
     }
 
+    /// Bytes of redb's own page cache (read cache and write buffer) used by every database this
+    /// process opens: `--db-cache-mb`, default [`DB_CACHE_MB`]. Separate from the block cache, so
+    /// a node's steady-state memory is about block cache + this + network queues.
+    pub fn db_cache_bytes() -> usize {
+        DB_CACHE.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Set once at start, before any database is opened (main.rs).
+    pub fn set_db_cache_mb(mb: usize) {
+        DB_CACHE.store(mb << 20, std::sync::atomic::Ordering::Relaxed);
+    }
+
     fn open_db(dir: &Path, role: Role, lockf: File) -> Result<Store, String> {
-        let db = Database::builder()
-            .set_cache_size(64 << 20)
-            .create(dir.join("state.redb"))
-            .map_err(|e| {
-                format!(
-                    "state.redb cannot be opened ({e}). It holds only data rebuilt from the blocks: \
-                     run `qchain db rebuild --dir <dir> --key <key>` (it sets the file aside)."
-                )
-            })?;
+        let fix = "It holds only data rebuilt from the blocks: run `qchain db rebuild --dir <dir> \
+                   --key <key>` (it sets the file aside).";
+        // redb verifies every page checksum at open and reports a damaged file as an error; a
+        // plain open may instead panic on one (seen in the Phase 1 review: index out of bounds in
+        // its allocator). The check reads the whole file: cheap while the database holds only
+        // block locations and indexes (Phase 1), to be revisited for state in Phase 2.
+        let path = dir.join("state.redb");
+        let opened = std::panic::catch_unwind(|| {
+            Database::builder()
+                .set_cache_size(Store::db_cache_bytes())
+                .set_check_integrity_on_open(true)
+                .create(&path)
+        });
+        let db = match opened {
+            Ok(Ok(db)) => db,
+            Ok(Err(e)) => return Err(format!("state.redb cannot be opened ({e}). {fix}")),
+            Err(_) => {
+                return Err(format!(
+                    "state.redb is damaged (redb panicked opening it). {fix}"
+                ));
+            }
+        };
         Ok(Store {
             dir: dir.to_path_buf(),
             db,
@@ -1014,10 +1058,12 @@ impl Store {
         .unwrap_or_default()
     }
 
+    /// The receipt of transaction `id`, if it is the receipt OF that transaction (the table is
+    /// derived data; a damaged entry is not served as another transaction's receipt).
     pub fn receipt(&self, id: &Hash) -> Option<(u64, crate::vm::Receipt)> {
         let r = self.db.begin_read().ok()?;
         let t = r.open_table(RECEIPTS).ok()?;
-        de(t.get(id).ok()??.value())
+        de::<(u64, crate::vm::Receipt)>(t.get(id).ok()??.value()).filter(|(_, x)| x.tx == *id)
     }
 
     /// (entries, bytes on disk) of the database, for status and tools.

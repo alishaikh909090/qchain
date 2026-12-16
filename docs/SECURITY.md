@@ -1,4 +1,4 @@
-# Security assumptions and known limitations (v0.21.0)
+# Security assumptions and known limitations (v0.21.1)
 
 qchain is a research prototype. It has **not** been independently audited. Nothing here is a claim of
 production readiness. This file lists what the design assumes and what is known to be missing.
@@ -131,7 +131,13 @@ Networking
 
 Storage and long runs
 - Old blocks are served from disk, with at most `--block-cache-mb` (64 MiB) of blocks in memory (v0.20).
-  A restart resumes from a state snapshot checked against two stored block headers (v0.20).
+  The database has its own cache, `--db-cache-mb` (64 MiB), so steady-state memory is about both plus
+  network queues (v0.21.1). A restart resumes from a state snapshot checked against two stored block
+  headers (v0.20).
+- Crash safety is tested by killing the process (and at 5 injected points), not by power loss or a kernel
+  crash: those leave unsynced writes unwritten, which no test simulates yet (O24).
+- A damaged `state.redb` is refused at start with `qchain db rebuild` as the fix, rather than crashing
+  the node (v0.21.1); the check reads the whole file at every start.
 - Since v0.21 every stored block is a CRC32C-checked record, checked on every read. The explorer
   indexes are on disk in `state.redb`.
 - The state (accounts, contracts) is still in memory, and grows with accounts and contracts, not with

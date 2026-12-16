@@ -107,9 +107,14 @@ enum Cmd {
         /// save a state snapshot every this many blocks, for a fast restart (0 = never)
         #[arg(long, default_value_t = qchain::node::SNAPSHOT_EVERY)]
         snapshot_every: u64,
-        /// most MiB of blocks kept in memory; older blocks are read back from disk
+        /// most MiB of blocks kept in memory; older blocks are read back from disk. Not the node's
+        /// total memory: the database has its own cache (--db-cache-mb)
         #[arg(long, default_value_t = qchain::node::BLOCK_CACHE_MB as u64, value_parser = clap::value_parser!(u64).range(4..=65536))]
         block_cache_mb: u64,
+        /// MiB of the database's own page cache (state.redb), separate from --block-cache-mb:
+        /// memory in steady state is about block cache + database cache + network queues
+        #[arg(long, env = "QCHAIN_DB_CACHE_MB", default_value_t = qchain::store::DB_CACHE_MB as u64, value_parser = clap::value_parser!(u64).range(4..=65536))]
+        db_cache_mb: u64,
         /// if stored blocks fail verification at start, set them aside in quarantine/ and re-sync
         /// them from peers (without it the node refuses to start and says why)
         #[arg(long)]
@@ -130,6 +135,9 @@ enum Cmd {
     Db {
         #[command(subcommand)]
         action: DbCmd,
+        /// MiB of the database's own page cache while the tool runs (as the node's --db-cache-mb)
+        #[arg(long, global = true, env = "QCHAIN_DB_CACHE_MB", default_value_t = qchain::store::DB_CACHE_MB as u64, value_parser = clap::value_parser!(u64).range(4..=65536))]
+        db_cache_mb: u64,
     },
     /// Create your own key on this machine (never leaves it) and print your address
     Keygen {
@@ -499,29 +507,37 @@ fn main() {
             verify_all,
             snapshot_every,
             block_cache_mb,
+            db_cache_mb,
             repair_store,
             block_time_ms,
             idle_block_ms,
             role,
-        } => node::run(
-            &dir,
-            node::NodeOpts {
-                key,
-                listen,
-                external,
-                seeds: seeds.into_iter().filter(|p| !p.is_empty()).collect(),
-                http,
-                faucet,
-                verify_all,
-                snapshot_every,
-                block_cache_mb: block_cache_mb as usize,
-                repair_store,
-                block_time_ms,
-                idle_block_ms: idle_block_ms.max(block_time_ms),
-                role: role.as_deref().and_then(qchain::store::Role::parse),
-            },
-        ),
-        Cmd::Db { action } => {
+        } => {
+            qchain::store::Store::set_db_cache_mb(db_cache_mb as usize);
+            node::run(
+                &dir,
+                node::NodeOpts {
+                    key,
+                    listen,
+                    external,
+                    seeds: seeds.into_iter().filter(|p| !p.is_empty()).collect(),
+                    http,
+                    faucet,
+                    verify_all,
+                    snapshot_every,
+                    block_cache_mb: block_cache_mb as usize,
+                    repair_store,
+                    block_time_ms,
+                    idle_block_ms: idle_block_ms.max(block_time_ms),
+                    role: role.as_deref().and_then(qchain::store::Role::parse),
+                },
+            )
+        }
+        Cmd::Db {
+            action,
+            db_cache_mb,
+        } => {
+            qchain::store::Store::set_db_cache_mb(db_cache_mb as usize);
             let r = match action {
                 DbCmd::Migrate { dir, key, role } => qchain::dbtool::migrate(
                     &dir,

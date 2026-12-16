@@ -1,5 +1,46 @@
 # Release notes
 
+## v0.21.1 — storage review fixes, explicit database cache (no protocol change)
+
+Not audited. Protocols 1–3, the block encoding, the wire format and the on-disk layout (record format,
+`STORAGE` format 1) are unchanged; no migration is needed from v0.21.0. v0.21.0 and v0.21.1 nodes run in
+one network, as do v0.19.2 and v0.20.0 (tested: `testnet-idle.sh` with a v0.19.2 validator,
+`tests/storage_migrate.sh` with v0.20.0 validators). Findings from the Phase 1 engineering review:
+AUDIT_PREP.md F45–F49. Phase 2 has not started.
+
+- **Damaged database no longer crash-loops the node (F45):** redb checks every page when `state.redb` is
+  opened, and a panic inside redb's open is caught. A damaged file is refused with `qchain db rebuild` as
+  the fix. Before, 20 flipped bytes made every restart exit with a panic.
+- **Transaction lookups check the index (F46):** `/tx/<id>` answers only with a transaction whose id
+  matches; an inconsistent index gives HTTP 500 and a log line instead of a panic or a wrong answer.
+  Receipts are checked the same way.
+- **Missing `STORAGE` is not mistaken for an old directory (F47):** refused with `db rebuild`, which
+  writes `STORAGE` again after checking chain id and genesis. Before, the node suggested `db migrate`.
+- **A second migration keeps the first preserved copy (F48):** `db migrate` after a rollback writes to
+  `legacy-v0.20-<time>/`; `legacy-v0.20/` is never replaced.
+- **`db verify --deep` memory bounded (F49):** 579 MB → 149 MB on a 549 MB chain, same state root.
+- **`--db-cache-mb` (`QCHAIN_DB_CACHE_MB`):** redb's page cache, on `qchain node` and `qchain db …`.
+  **Default 64 MiB, as before.** The node prints both cache sizes at start. Memory is about block cache
+  + database cache + network queues; STORAGE.md and BENCHMARKS.md ("Where the memory goes") explain the
+  measurements.
+- **New tests:** `tests/storage_corrupt.sh` (8 kinds of file damage), `tests/storage_kill_loop.sh` (40
+  random SIGKILLs of a live validator), `tests/storage_roles.sh` (validators without indexes; rebuild
+  reproduces the indexes), `tests/legacy_bigchain.sh` (a 549 MB protocol-2 chain built by v0.19.2,
+  migrated, verified and exported back byte for byte), `tests/net_faults_timing.py` (time per height
+  under faults), a second-migration check in `tests/storage_migrate.sh`, `examples/redb_crash_check.rs`,
+  `examples/blockcache_mem.rs`.
+- **Tests run for this release:** fmt; clippy `-D warnings`; 139 unit tests in release and debug;
+  selftest; `cargo audit`; JS vectors and NIST KATs; wallet bundle and contract builds identical to the
+  committed files; 7 fuzz targets for 60 s each, 0 crashes; all 10 live scripts and `testnet-idle.sh`;
+  storage_crash 10/10, storage_corrupt 33/33, storage_migrate 15/15, storage_roles 12/12,
+  storage_kill_loop 40/40 clean, legacy_bigchain all; net_faults_timing all; wallet e2e all.
+  **`tests/net_faults.py` check B failed in 2 of 2 runs** (+13 and +14 blocks in 30 s against a threshold
+  of 15; it passed in a run earlier the same day). The node logs show 5 of 14 heights needing round 1 with
+  a missing leader, none needing round 2: the timing dependence described in O23, not a new fault. The
+  check is unchanged.
+- **Not tested:** power loss or kernel crash (O24), the storage suites on Windows, the laptop's real
+  602 MB `pubnet-protocol2` directory, and a run long enough to see the memory plateau (O25).
+
 ## v0.21.0 — storage Phase 1: checksummed block log, on-disk indexes, migration tools (no protocol change)
 
 Not audited. Protocols 1–3, the block encoding and the wire format are unchanged. v0.19.2, v0.20.0 and
