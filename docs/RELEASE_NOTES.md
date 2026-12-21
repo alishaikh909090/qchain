@@ -14,7 +14,13 @@ Not audited. Consensus, block encoding, wire format and storage unchanged. v0.21
   stretched the 30 s window to about 99 s).
 - **Check C explained:** traced runs show the round-2 heights at a crash come from the validator
   isolated in scenario B still syncing (starting the height 1.7–3.8 s late as round-0 leader) while
-  the killed validator is the round-1 leader. Check C itself is unchanged (AUDIT_PREP O23).
+  the killed validator is the round-1 leader (AUDIT_PREP O23).
+- **Check C precondition:** scenario C now starts only after validator 3 has finalized 3 heights since its
+  last sync (a failure if that takes over 60 s). What C asserts (5 blocks in 15 s) is unchanged. 36 runs:
+  C passed 36 (it had failed 8 of 40); the smallest result was +5, exactly the threshold, in 3 runs, so C still
+  depends on the leader schedule and can fail in a correct run. The old check B count failed 9 of 36.
+- **B-time race fixed:** the log reader could be stopped up to 50 ms before it saw the last height, which
+  B-time then reported as unseen (1 failure in the 3 runs before the fix; 36 of 36 passed after it).
 - **Laptop:** v0.21.2 migration test on new copies: ALL PASS, `db migrate` peak 176–177 MB on the 602 MB
   chain (was 532–533 MB with v0.21.1).
 

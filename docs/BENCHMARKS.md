@@ -366,6 +366,23 @@ The other case was the same, with validator 3 starting 3.8 s late ("synced 13 bl
 heights in check C come from two faults at once: the validator isolated in scenario B is still
 catching up when scenario C kills another one. Timeouts then grow by round as designed.
 
+### Check C with the live-following precondition (36 runs, 2026-12-22)
+
+Scenario C now starts only after validator 3 has finalized 3 heights since its last sync (the wait was
+1.5–6.0 s). The assertion is the same: at least 5 blocks in 15 s.
+
+| | Before (40 runs) | With the precondition (36 runs) |
+|---|---|---|
+| Check C failed | 8 | 0 |
+| B-time failed | 0 | 0 |
+| B count failed (reported only) | 15 | 9 |
+
+Blocks in the 15 s window: 5 to 12. Of 284 heights timed in C, 231 finished in round 0, 53 in round 1,
+none in round 2. Three runs had exactly 5, the threshold: C still counts blocks, so a correct run in which
+the killed validator is often round-0 leader can fail it. An earlier batch was stopped after 3 runs because
+B-time failed once on a race in the test (its log reader stopped before reading the last height); that was
+fixed and the 36 runs were started from zero.
+
 ### Harness: an unbounded `qchain status` call
 
 After B-time was made the gating check, one run read the heights before the count window in 68.9 s

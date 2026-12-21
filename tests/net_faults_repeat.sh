@@ -20,6 +20,7 @@ for r in $(seq 1 $RUNS); do
   echo "run $r: $(echo $b | cut -c1-70) | B-time: $bt | window heights $((stop + 1))..$((stop + plus)): $rounds| other checks failed: $others" | tee -a $OUT/summary.txt
   echo "       $win" >> $OUT/summary.txt
   grep "B-time per height" $OUT/run$r.txt | head -1 | sed 's/^/       /' >> $OUT/summary.txt
+  grep -oE "(PASS|FAIL): C precondition.*" $OUT/run$r.txt | head -1 | sed 's/^/       /' >> $OUT/summary.txt
   grep -E "(PASS|FAIL): three validators keep" $OUT/run$r.txt | cut -c1-8 | sed 's/^/       check C:/' >> $OUT/summary.txt
   grep "C per height" $OUT/run$r.txt | head -1 | sed 's/^/       /' >> $OUT/summary.txt
   grep "C timeline" $OUT/run$r.txt | head -1 | sed 's/^/       /' >> $OUT/summary.txt

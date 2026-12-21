@@ -249,6 +249,18 @@ def check_b_time(clock, t_start, t_end, h_start, h_end):
        f"round >= 2 or unknown {rx}; unseen {gaps})")
 
 
+def following_live(i, n=3):
+    """True once node i has finalized at least n heights after its last "synced N blocks" line.
+
+    A node that has just caught up by sync starts the next height late: as the round-0 leader its
+    proposal can then arrive after the others' 3 s propose timeout (seen in check C, AUDIT_PREP O23).
+    This only decides when scenario C starts; it changes nothing that C asserts."""
+    with open(f"{node_dir(i)}/log.txt", errors="replace") as f:
+        lines = f.read().splitlines()
+    last_sync = max((k for k, line in enumerate(lines) if re.search(r"\bsynced \d+ blocks", line)), default=-1)
+    return sum(1 for line in lines[last_sync + 1:] if re.search(r"FINAL #\d+ ", line)) >= n
+
+
 def chains_are_prefixes():
     blobs = [block_log(i) for i in range(N)]
     m = min(len(b) for b in blobs)
@@ -311,6 +323,11 @@ def main():
         t2 = time.time()
         st1 = heights()
         t3 = time.time()
+        # the clock reads the log every 50 ms: let it see the last height the status read reported
+        # before stopping it, or B-time would call that height unseen (a race in this test, seen once)
+        t_seen = time.time()
+        while st1[0] and st1[0][0] not in clock.seen and time.time() - t_seen < 3:
+            time.sleep(0.05)
         clock.end()
         # a status read that took seconds measures a different window than intended: say so
         valid = (t1 - t0) < 2 and (t3 - t2) < 2 and all(st0[i] and st1[i] for i in range(3))
@@ -335,6 +352,16 @@ def main():
         ok(dt is not None, f"isolated node caught up after heal: {dt and round(dt, 1)} s")
 
         print("\n=== C. crash (kill -9) and restart of validator 1 ===", flush=True)
+        # Precondition (not an assertion about C): validator 3, isolated in B, must be following
+        # consensus live again, not still catching up by sync. Before v0.21.3 C started as soon as
+        # validator 3 was within one height; C failed in 8 of 40 runs, and in both round-2 cases that were
+        # traced validator 3 was still syncing (O23).
+        t_wait = time.time()
+        while not following_live(3) and time.time() - t_wait < 60:
+            time.sleep(0.5)
+        live = following_live(3)
+        ok(live, f"C precondition: validator 3 finalized 3 heights after its last sync "
+                 f"({time.time() - t_wait:.1f} s wait)")
         clock = HeightClock(0)
         t_kill = time.time()
         kill(1)
