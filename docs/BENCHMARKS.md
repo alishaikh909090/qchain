@@ -195,6 +195,94 @@ within 5.5 s, never round 2 or later with one validator missing.
 | One validator isolated | 94 | 87 | 7 | 0 | 4.16 s |
 | One validator killed and restarted | 66 | 49 | 17 | 0 | 4.17 s |
 
+## After v0.21.1: the laptop's real chains, migrated on copies (Windows laptop, Dec 2026)
+
+`windows/migrate-test.bat` (runs `windows/migrate-test.ps1`) on Ali's laptop: a v0.21.1 binary built
+next to the installed one, then for every node folder of `pubnet` (protocol 3) and `pubnet-protocol2`
+(protocol 2, the folder too large to stage in the cloud) a copy without keys, `db migrate`,
+`db verify --deep` and `db export-legacy` on the copy, with SHA-256 checks against the originals.
+Result: **MIGRATE TEST: ALL PASS**, 101 checks, 0 failures.
+
+| Chain | Nodes | Blocks | `blocks.bin` | `db migrate` | `db verify --deep` | `db export-legacy` |
+|---|---|---|---|---|---|---|
+| `pubnet` | 4 | 6,707 | 91,594,569 B | 24.5–28.1 s, peak 90 MB | 15.5–16.6 s, peak 76 MB | 1–3.9 s, peak 8 MB |
+| `pubnet-protocol2` | 4 | 4,344 | 602,313,614 B | 82.7–90.3 s, peak 532–533 MB | 47.4–51 s, peak 151–152 MB | 15.3–21.3 s, peak 64–65 MB |
+
+- On every copy: the moved-aside `legacy-v0.20\blocks.bin` and the exported `blocks.bin` have the
+  original's SHA-256; `tip.bin` unchanged.
+- The four nodes of each chain re-execute to the same state root (`pubnet` 421650…c96f at 6,707 blocks;
+  `pubnet-protocol2` 268362…a76d at 4,344 blocks).
+- Every original file (`genesis.bin`, and `blocks.bin`, `tip.bin`, `consensus.bin` of each node) has the
+  same SHA-256 after the test as before, and no `STORAGE` file was written into any original folder.
+- Memory: `db migrate` peaked at 532 MB on `pubnet-protocol2` (it holds the blocks of a 100,000-transfer
+  load test). Fixed on main after v0.21.1 (F51, a commit every 64 blocks or 16 MiB): on the cloud's
+  549 MB chain of 1.25 MB blocks the peak went from 379 MB to 153 MB. The laptop has not rerun with
+  the fix.
+
+## After v0.21.1: simulated power cuts (same cloud machine)
+
+`tests/storage_powercut.sh` with `tests/powercut/powercut_fs` (docs/POWER_LOSS.md): 90 cuts of a
+validator's power, each at a moment when it had unsynced writes (88 of 90) or after 0.5–4 s, rotating
+POSIX-strict, data-only and torn-write cuts; 59 name operations and 55 writes were undone in all.
+Every disk left behind passed `db verify --deep` (11 with the one in-flight block noted); 0 blocks
+reported final were lost; 0 hashes differed from another validator; no double-sign; c rejoined at the
+same height. The released v0.21.1 `db verify` called those 11 in-flight states damage (F50, fixed on
+main); the node itself recovered from all of them without repair.
+
+## After v0.21.1: memory under sustained load (same cloud machine, O25)
+
+`tests/memory_plateau.sh`: four validators, transfers streamed to val0 in batches of 20,032 (`qchain
+loadtest`, about 136 tx/s, blocks of about 0.8 MB), then idle. RSS sampled every 15 s. Three runs:
+
+| Run | Node | Role, load | t = 600 s | t = 1,200 s | t = 1,600 s | End of load | After idle |
+|---|---|---|---|---|---|---|---|
+| Caches 64/64 MiB, 2,009 s load, 600 s idle | val0 | rpc, receives the load | 154.6 | 180.5 | 199.0 | 214.4 (2,001 s) | 223.1 |
+| | val1 | validator | 112.2 | 113.7 | 118.6 | 119.6 | 129.0 |
+| Caches 64/64 MiB, roles swapped, 1,636 s load | val0 | validator, receives the load | 135.6 | 147.2 | 153.1 | 153.1 | 152.4 |
+| | val1 | rpc | 130.2 | 158.8 | 169.8 | 169.8 | 171.9 |
+| Caches 8/8 MiB, 673 s load, 300 s idle | val0 | rpc, receives the load | 83.3 | — | — | 83.4 | 83.4 |
+| | val1 | validator | 53.9 | — | — | 53.9 | 53.9 |
+
+(MiB of RSS.) Plus a heap profile (heaptrack) of an rpc node with 8/8 MiB caches under the same load for
+about 600 s: heap in use rose from 13.7 MiB to about 30 MiB in the first 550 s, then stayed at 30–31 MiB;
+peak 51 MiB. At exit the largest live allocations were network frames being written (`p2p::Writer::send`,
+about 20 MiB in all) and redb's page cache (`PagedCachedFile`, about 12 MiB).
+
+What this shows:
+
+- **Validator role:** flat once the block cache is full: 112–120 MiB with the default caches over 1,400 s
+  of load (a further +9 MiB step in the idle phase, on both sampled nodes at the same moment), 54 MiB with
+  8 MiB caches. A validator receiving all the transactions grows more (135.6 → 153 MiB), then holds.
+- **RPC role:** grows while it indexes transactions, by about 300 bytes per transaction with the
+  default caches, independently of which node receives the load. With 8 MiB caches the growth stopped
+  at about 83 MiB, the heap leveled at about 30 MiB, and nothing grew while idle. With the default caches
+  the rpc node reached 214 MiB after about 270,000 indexed transactions and 223 MiB at its peak; its
+  `state.redb` held 68 MiB, so the 64 MiB database cache can still have been filling.
+- The bound documented in STORAGE.md (block cache + database cache + network queues + about 20 MiB,
+  so about 150–170 MiB by default) holds for validators. **An rpc node under sustained load needs more:
+  at least about 225 MiB was observed, and a full plateau at the default caches was not reached.**
+
+Not measured: longer runs; an rpc node after the database cache is provably full; Windows.
+
+## After v0.21.1: `net_faults.py` check B, repeated (same cloud machine, quiet)
+
+`RUNS=8 bash tests/net_faults_repeat.sh` (7 runs completed before the machine restarted): check B
+isolates one of four validators and wants at least 15 blocks in 30 s. The rounds come from validator
+0's FINAL log lines for the heights in the window.
+
+| Run | Check B | Blocks in 30 s | Round 0 | Round 1 | Round ≥ 2 | Other checks |
+|---|---|---|---|---|---|---|
+| 1 | PASS | 16 | 11 | 5 | 0 | all pass |
+| 2 | PASS | 21 | 18 | 3 | 0 | all pass |
+| 3 | PASS | 18 | 13 | 5 | 0 | all pass |
+| 4 | FAIL | 13 | 7 | 6 | 0 | all pass |
+| 5 | FAIL | 12 | 8 | 4 | 0 | all pass |
+| 6 | PASS | 17 | 13 | 4 | 0 | all pass |
+| 7 | FAIL | 12 | 6 | 6 | 0 | all pass |
+
+A simple model (round-0 height about 1.05 s, round-1 height about 4.2 s, the isolated validator leading a
+quarter of the heights at random) fails the threshold in about 31% of runs. See AUDIT_PREP O23.
+
 ## redb at state scale (1M and 10M accounts), the condition before Phase 2
 
 `cargo run --release --example redb_bench -- --accounts N ...` builds, on this machine, the tables Phase

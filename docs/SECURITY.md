@@ -134,8 +134,9 @@ Storage and long runs
   The database has its own cache, `--db-cache-mb` (64 MiB), so steady-state memory is about both plus
   network queues (v0.21.1). A restart resumes from a state snapshot checked against two stored block
   headers (v0.20).
-- Crash safety is tested by killing the process (and at 5 injected points), not by power loss or a kernel
-  crash: those leave unsynced writes unwritten, which no test simulates yet (O24).
+- Crash safety is tested by killing the process, at 5 injected points, and by simulated power cuts that
+  drop every write and directory entry not made durable (docs/POWER_LOSS.md). Not covered: disks that
+  acknowledge a flush they have not done, and Windows/NTFS (O24).
 - A damaged `state.redb` is refused at start with `qchain db rebuild` as the fix, rather than crashing
   the node (v0.21.1); the check reads the whole file at every start.
 - Since v0.21 every stored block is a CRC32C-checked record, checked on every read. The explorer

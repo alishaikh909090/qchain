@@ -148,6 +148,7 @@ pub fn migrate(dir: &Path, key: &str, role: Role) -> Result<(), String> {
     let mut queue: std::collections::VecDeque<Block> = Default::default();
     let mut read = 0usize;
     let mut done: Vec<Done> = vec![];
+    let mut done_bytes = 0usize;
     let flush = |done: &mut Vec<Done>, chain: &mut Chain| -> Result<(), String> {
         let items: Vec<Item> = done
             .iter()
@@ -204,9 +205,12 @@ pub fn migrate(dir: &Path, key: &str, role: Role) -> Result<(), String> {
         chain.commit(b.clone()).map_err(|e| {
             format!("block {h} does not verify ({e:?}); nothing was changed in the old files")
         })?;
+        done_bytes += crate::blocklog::heap_bytes(&b);
         done.push((loc, b, chain.state.v3.receipts.clone()));
-        if done.len() >= 64 {
+        // one database commit per 64 blocks, or sooner for large blocks (bounded memory)
+        if done.len() >= 64 || done_bytes >= 16 << 20 {
             flush(&mut done, &mut chain)?;
+            done_bytes = 0;
         }
         if h % 10_000 == 0 {
             println!("  {h} blocks, {:.1} s", t0.elapsed().as_secs_f64());
@@ -227,7 +231,7 @@ pub fn migrate(dir: &Path, key: &str, role: Role) -> Result<(), String> {
     }
     let mut h = 1u64;
     while h <= legacy_hashes.len() as u64 {
-        let end = (h + 256).min(legacy_hashes.len() as u64 + 1);
+        let end = (h + 32).min(legacy_hashes.len() as u64 + 1); // 32 at a time: bounded memory
         for b in store
             .read_blocks(h, end)
             .map_err(|e| format!("reading back: {e}"))?
@@ -300,6 +304,7 @@ pub fn verify(dir: &Path, key: &str, deep: bool) -> Result<usize, String> {
     let role = store.role;
     let index_height = store.index_height();
     let mut found: Vec<String> = vec![];
+    let mut inflight: Option<Block> = None;
     let mut check_txs = |b: &Block, found: &mut Vec<String>| {
         for (i, t) in b.txs.iter().enumerate() {
             let id = t.id();
@@ -338,6 +343,9 @@ pub fn verify(dir: &Path, key: &str, deep: bool) -> Result<usize, String> {
         }
         check_txs(&b, &mut found);
         last_hash = l.hash;
+        if h == on + 1 {
+            inflight = Some(b.clone()); // in the log, not yet in the database (see tip.bin below)
+        }
         true
     });
     for f in found.drain(..) {
@@ -362,14 +370,29 @@ pub fn verify(dir: &Path, key: &str, deep: bool) -> Result<usize, String> {
         .and_then(|x| de::<Block>(&x))
     {
         Some(t) => {
-            if t.header.height != on + 1 || (on > 0 && t.header.prev != last_hash) {
+            // tip.bin must follow the newest block in the log. Normally that block is also the newest
+            // in the database (n == on). A crash between writing tip.bin and the database commit
+            // leaves one block in the log that the database does not reference yet (n == on + 1):
+            // the next start adopts it from the log, so that state is consistent, not damage.
+            // A crash just before tip.bin is replaced leaves the old tip.bin holding the block that
+            // was just appended to the log (n == on + 1, tip == newest log record): also consistent.
+            let follows = t.header.height == n + 1 && (n == 0 || t.header.prev == last_hash);
+            let is_newest = n > 0 && t.header.height == n && t.header.hash() == last_hash;
+            if !(follows && (n == on || n == on + 1)) && !(is_newest && n == on + 1) {
                 bad(format!(
                     "tip.bin (height {}) does not follow the log",
                     t.header.height
                 ));
+            } else if n == on + 1 {
+                println!(
+                    "  note: block {n} is in the log but not yet in the database (stopped between \
+                     two of its writes); the next start adopts it"
+                );
             }
             let mut f2 = vec![];
-            check_txs(&t, &mut f2);
+            if !is_newest {
+                check_txs(&t, &mut f2); // else its transactions were counted with the log record
+            }
             for f in f2 {
                 bad(f);
             }
@@ -394,6 +417,14 @@ pub fn verify(dir: &Path, key: &str, deep: bool) -> Result<usize, String> {
                     h = end;
                 } else if !tip_q {
                     tip_q = true;
+                    // the block in the log that the database does not reference yet, then tip.bin;
+                    // when tip.bin is that same block, only tip.bin (it carries the votes)
+                    let tip_hash = tip.as_ref().map(|t| t.header.hash());
+                    q.extend(
+                        inflight
+                            .take()
+                            .filter(|b| Some(b.header.hash()) != tip_hash),
+                    );
                     q.extend(tip.clone());
                 } else {
                     break;

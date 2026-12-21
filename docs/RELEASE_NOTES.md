@@ -1,5 +1,26 @@
 # Release notes
 
+## Unreleased (on main after v0.21.1) — tools fixes and follow-up tests, no protocol change
+
+Not audited. Node, consensus, encoding, wire format and on-disk layout unchanged; only `qchain db`
+tools changed. Phase 2 has not started.
+
+- **`db verify` no longer calls a normal crash state damage (F50):** a stop between appending a block to
+  the log and committing the database leaves that block in the log only; the node always adopted it, but
+  `db verify` reported "tip.bin does not follow the log". It is now noted, and `--deep` includes the block.
+  Found by the new power-cut test; `tests/storage_crash.sh` now verifies each directory as the crash left
+  it (v0.21.1 fails 2 of these checks, the fix passes all).
+- **`db migrate` memory bounded by block size (F51):** a commit every 64 blocks or 16 MiB; 379 MB → 153 MB
+  peak on a 549 MB chain of large blocks, same result byte for byte.
+- **Power-cut testing:** `tests/powercut/powercut_fs` (own FUSE filesystem that drops unsynced writes and
+  directory entries) and `tests/storage_powercut.sh`; 90 cuts, nothing final lost, no double-sign
+  (docs/POWER_LOSS.md).
+- **Laptop migration test:** `windows/migrate-test.bat` migrated copies of all 8 node folders of `pubnet`
+  and the 602 MB `pubnet-protocol2`: ALL PASS, originals unchanged (BENCHMARKS.md).
+- **Memory under load:** `tests/memory_plateau.sh`. Validators level off; an rpc node grows about 300 B
+  per indexed transaction to about 225 MiB at the default caches without a measured plateau (O25).
+- **`net_faults.py` check B:** failed 5 of 10 runs; traced to leader timing, check unchanged (O23).
+
 ## v0.21.1 — storage review fixes, explicit database cache (no protocol change)
 
 Not audited. Protocols 1–3, the block encoding, the wire format and the on-disk layout (record format,

@@ -4,7 +4,7 @@
 
 Built by Ali ([@alishaikh909090](https://github.com/alishaikh909090)). Contact: gamingtheaa9@gmail.com. Pitch deck on request.
 
-Docs: [`docs/WHITEPAPER.md`](docs/WHITEPAPER.md) (design) · [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · [`docs/SECURITY.md`](docs/SECURITY.md) · [`docs/CRYPTO_PROOF.md`](docs/CRYPTO_PROOF.md) (NIST test vectors) · [`docs/RELEASE_NOTES.md`](docs/RELEASE_NOTES.md) · [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) · [`docs/TESTNET_PLAN.md`](docs/TESTNET_PLAN.md) · [`DEPLOY.md`](DEPLOY.md)
+Docs: [`docs/WHITEPAPER.md`](docs/WHITEPAPER.md) (design) · [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · [`docs/SECURITY.md`](docs/SECURITY.md) · [`docs/CRYPTO_PROOF.md`](docs/CRYPTO_PROOF.md) (NIST test vectors) · [`docs/RELEASE_NOTES.md`](docs/RELEASE_NOTES.md) · [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) · [`docs/STORAGE.md`](docs/STORAGE.md) · [`docs/POWER_LOSS.md`](docs/POWER_LOSS.md) · [`docs/TESTNET_PLAN.md`](docs/TESTNET_PLAN.md) · [`DEPLOY.md`](DEPLOY.md)
 
 | Layer | Choice | Why |
 |---|---|---|
@@ -68,11 +68,15 @@ Closes the long-range attack: old validators who unstaked could secretly sign a 
     KILLS=40 bash tests/storage_kill_loop.sh   # random SIGKILLs of a live validator, deep verify after each
     bash tests/storage_roles.sh       # validators without indexes finalize; db rebuild reproduces the indexes
     OLD=<v0.19.2 binary> bash tests/legacy_bigchain.sh   # ~550 MB protocol-2 chain: migrate, verify, export back, on copies
+    sudo CUTS=90 bash tests/storage_powercut.sh   # simulated power cuts (FUSE, unsynced writes dropped): docs/POWER_LOSS.md
+    ROLE0=rpc bash tests/memory_plateau.sh   # node memory under sustained load, per role
+    windows\migrate-test.bat          # Windows: migration test on copies of the laptop's chain folders
     qchain db verify --dir <dir> --key <key> [--deep]  # check a stopped node's files (also: db migrate, export-legacy, rebuild)
     OLD=<v0.19.2 binary> ./testnet-idle.sh   # 30 s idle blocks, instant wake on a tx, mixed v0.19.2 network
     BLOCKS=10000 bash tests/memory_flat.sh   # node memory over a long chain, restart from a snapshot
     sudo python3 tests/net_faults.py  # real packet loss (iptables): 2|2 split, isolation, crash, rolling restart
     sudo python3 tests/net_faults_timing.py   # time per height under isolation and crash (round 0 <= 2.5 s, round 1 <= 5.5 s)
+    sudo RUNS=8 bash tests/net_faults_repeat.sh   # net_faults.py repeated, with the rounds behind each check B result
     sudo python3 tests/net_bench.py   # throughput, finality latency, CPU, memory, bandwidth, disk per node
     python3 tests/wallet_contracts_e2e.py   # browser wallet's Contracts tab in headless Chrome
     cargo run --release --example view_flood   # attack tools from the v0.19.2 review (also sync_probe, dup_nonce;

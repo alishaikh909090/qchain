@@ -47,7 +47,9 @@ A crash leaves at most two blocks to re-execute at the next start:
 - a record cut short by a crash is moved to `quarantine/`.
 
 A failed write stops the node with `FATAL: storage write failed` (exit code 74) before anything that
-depends on it is sent. Every crash point is tested in `tests/storage_crash.sh`.
+depends on it is sent. Every crash point is tested in `tests/storage_crash.sh`, and simulated power
+cuts (unsynced writes and directory entries dropped) in `tests/storage_powercut.sh`
+(docs/POWER_LOSS.md).
 
 ## Start
 
@@ -85,8 +87,8 @@ An `archive` role (state at any height) is Phase 3.
 
 | Command | What it does |
 |---|---|
-| `migrate --dir D --key K [--role R]` | v0.20 layout → this layout. Copies every record, re-encodes it and checks that the bytes are identical, and re-executes every block. It then checks that every copied block reads back with its original hash and that the tip and state root match. `STORAGE` is written last. The old files move to `legacy-v0.20/`, and nothing is deleted. An interrupted run leaves the old files untouched; the next run sets the leftovers aside and starts over. |
-| `verify --dir D --key K [--deep]` | Reads every record, checking CRC, height and link. Checks the database's locations and hash index, `tip.bin`, and the transaction index (on `rpc`). Reports any transaction id or (sender, nonce) that appears twice. `--deep` also re-executes the chain from genesis. Exit 1 on any problem. |
+| `migrate --dir D --key K [--role R]` | v0.20 layout → this layout. Copies every record, re-encodes it and checks that the bytes are identical, and re-executes every block. It then checks that every copied block reads back with its original hash and that the tip and state root match. Memory is bounded by the block cache plus at most 64 blocks or 16 MiB of blocks per commit (since F51, after v0.21.1). `STORAGE` is written last. The old files move to `legacy-v0.20/`, and nothing is deleted. An interrupted run leaves the old files untouched; the next run sets the leftovers aside and starts over. |
+| `verify --dir D --key K [--deep]` | Reads every record, checking CRC, height and link. Checks the database's locations and hash index, `tip.bin`, and the transaction index (on `rpc`). Reports any transaction id or (sender, nonce) that appears twice. `--deep` also re-executes the chain from genesis. Exit 1 on any problem. A stop between steps 1 and 3 above is not a problem: it is noted ("block N is in the log but not yet in the database"), and that block is included in `--deep` (since the fix after v0.21.1, F50; v0.21.1 reported it as damage). |
 | `export-legacy --dir D --key K` | Rollback. Writes `blocks.bin` from the log, so a v0.20.0 or v0.19.2 binary starts on the directory with every block. The new-layout files are moved to `layout-v0.21-<time>/`. |
 | `rebuild --dir D --key K` | Sets `state.redb` (and the snapshot) aside and rebuilds block locations from the log. The next start re-executes the chain and rebuilds the indexes. |
 
@@ -97,7 +99,10 @@ The Windows `update.bat` runs `db migrate` once for each node folder of `pubnet`
 
 A node has two caches, sized separately. Its steady-state memory is about the sum of both, plus
 network queues and a baseline of about 20 MiB, not the block cache alone. With the defaults that is
-roughly 150–170 MiB once both caches are full.
+roughly 150–170 MiB once both caches are full. Measured under sustained load (BENCHMARKS.md, "memory
+under sustained load"): validators stay at 112–153 MiB; an rpc node grows by about 300 bytes per indexed
+transaction while its database cache fills and reached about 225 MiB without a measured plateau, so plan
+at least 256 MiB for an rpc node at the defaults, or lower `--db-cache-mb`.
 
 | Cache | Option (environment variable) | Default | What fills it |
 |---|---|---|---|

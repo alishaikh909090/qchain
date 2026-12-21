@@ -24,3 +24,5 @@
 /windows/*.tar.gz
 /net-wallet-e2e/
 __pycache__/
+/tests/powercut/powercut_fs
+/windows/migtest-*/
