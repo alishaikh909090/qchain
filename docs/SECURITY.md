@@ -1,4 +1,4 @@
-# Security assumptions and known limitations (v0.21.1)
+# Security assumptions and known limitations (v0.21.2)
 
 qchain is a research prototype. It has **not** been independently audited. Nothing here is a claim of
 production readiness. This file lists what the design assumes and what is known to be missing.
@@ -134,9 +134,11 @@ Storage and long runs
   The database has its own cache, `--db-cache-mb` (64 MiB), so steady-state memory is about both plus
   network queues (v0.21.1). A restart resumes from a state snapshot checked against two stored block
   headers (v0.20).
-- Crash safety is tested by killing the process, at 5 injected points, and by simulated power cuts that
-  drop every write and directory entry not made durable (docs/POWER_LOSS.md). Not covered: disks that
-  acknowledge a flush they have not done, and Windows/NTFS (O24).
+- Crash safety is tested by killing the process, at 5 injected points, and by power cuts *simulated* on a
+  custom FUSE filesystem on Linux that drops every write and directory entry not made durable
+  (docs/POWER_LOSS.md). That is not a hardware power-loss validation: no real power was cut, no real
+  disk was tested (including disks that acknowledge a flush they have not done), and nothing ran on
+  Windows/NTFS (O24).
 - A damaged `state.redb` is refused at start with `qchain db rebuild` as the fix, rather than crashing
   the node (v0.21.1); the check reads the whole file at every start.
 - Since v0.21 every stored block is a CRC32C-checked record, checked on every read. The explorer

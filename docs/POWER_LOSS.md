@@ -1,7 +1,14 @@
-# Power-loss testing (v0.21.1 follow-up, O24)
+# Power-loss testing (v0.21.2, O24)
 
 Not audited. This describes how qchain's storage is tested against power cuts, what was run, and what
 the results do and do not show.
+
+> **Scope.** Every result here comes from a *simulation*: a custom FUSE filesystem
+> (`tests/powercut/powercut_fs`, written for this project) running on Linux in a cloud VM, on top of ext4.
+> No real power was cut, no real disk or controller was tested, and nothing was run on Windows. These
+> results are **not** a hardware power-loss validation and must not be described as one. They show only
+> that qchain does not depend on writes it never made durable, under the failure models the
+> filesystem simulates.
 
 ## Why killing the process is not enough
 
@@ -57,7 +64,7 @@ Four validators with transfers flowing; validator c runs on `powercut_fs`. Each 
 At the end c rejoins and must catch up, and no validator may log a double-sign by c or slash it: that
 would mean the vote lock (`consensus.bin`) did not survive a cut and c voted twice at one height.
 
-## Results (2-core Linux cloud machine, ext4 under the FUSE layer, 2026-12-16)
+## Results (simulated on powercut_fs: 2-core Linux cloud VM, ext4 under the FUSE layer, 2026-12-16)
 
 Final run, 90 cuts, with the `db verify` fix below (`B=target/review3/release/qchain`):
 

@@ -1,4 +1,4 @@
-# Benchmarks (v0.19.2 – v0.21.1)
+# Benchmarks (v0.19.2 – v0.21.2)
 
 Every number here was measured and the raw output is kept next to this file. None of it is a claim about
 a network of separate machines: **all four validators and the load client ran on one 2-vCPU machine**, so
@@ -215,19 +215,22 @@ Result: **MIGRATE TEST: ALL PASS**, 101 checks, 0 failures.
 - Every original file (`genesis.bin`, and `blocks.bin`, `tip.bin`, `consensus.bin` of each node) has the
   same SHA-256 after the test as before, and no `STORAGE` file was written into any original folder.
 - Memory: `db migrate` peaked at 532 MB on `pubnet-protocol2` (it holds the blocks of a 100,000-transfer
-  load test). Fixed on main after v0.21.1 (F51, a commit every 64 blocks or 16 MiB): on the cloud's
+  load test). Fixed in v0.21.2 (F51, a commit every 64 blocks or 16 MiB): on the cloud's
   549 MB chain of 1.25 MB blocks the peak went from 379 MB to 153 MB. The laptop has not rerun with
   the fix.
 
 ## After v0.21.1: simulated power cuts (same cloud machine)
 
-`tests/storage_powercut.sh` with `tests/powercut/powercut_fs` (docs/POWER_LOSS.md): 90 cuts of a
+Simulation only, on a custom FUSE filesystem on Linux: not real hardware, not Windows, not a hardware
+power-loss validation (docs/POWER_LOSS.md, "Scope").
+
+`tests/storage_powercut.sh` with `tests/powercut/powercut_fs`: 90 cuts of a
 validator's power, each at a moment when it had unsynced writes (88 of 90) or after 0.5–4 s, rotating
 POSIX-strict, data-only and torn-write cuts; 59 name operations and 55 writes were undone in all.
 Every disk left behind passed `db verify --deep` (11 with the one in-flight block noted); 0 blocks
 reported final were lost; 0 hashes differed from another validator; no double-sign; c rejoined at the
-same height. The released v0.21.1 `db verify` called those 11 in-flight states damage (F50, fixed on
-main); the node itself recovered from all of them without repair.
+same height. The released v0.21.1 `db verify` called those 11 in-flight states damage (F50, fixed in
+v0.21.2); the node itself recovered from all of them without repair.
 
 ## After v0.21.1: memory under sustained load (same cloud machine, O25)
 
@@ -260,9 +263,35 @@ What this shows:
   `state.redb` held 68 MiB, so the 64 MiB database cache can still have been filling.
 - The bound documented in STORAGE.md (block cache + database cache + network queues + about 20 MiB,
   so about 150–170 MiB by default) holds for validators. **An rpc node under sustained load needs more:
-  at least about 225 MiB was observed, and a full plateau at the default caches was not reached.**
+  at least about 225 MiB was observed** (a plateau at 220.7 MiB was then measured in the one-hour run
+  below).
 
-Not measured: longer runs; an rpc node after the database cache is provably full; Windows.
+### One-hour run: the rpc node levels off (v0.21.2)
+
+`ROLE0=validator ROLE1=rpc MAX_SECS=3600 IDLE_SECS=300 bash tests/memory_plateau.sh`, default caches:
+3,675 s of load (about 130 tx/s, about 420,000 transactions in 21 batches, 2,914 blocks, 2.2 GB of block log per
+node), then 300 s idle.
+
+| Time | Height | val1 (rpc) RSS | val1 `state.redb` | val0 (validator, receives the load) RSS |
+|---|---|---|---|---|
+| 455 s | 363 | 125.5 MiB | 17 MiB | 125.6 MiB |
+| 1,155 s | 922 | 154.8 MiB | 34 MiB | 135.4 MiB |
+| 1,871 s | 1,496 | 180.8 MiB | 68 MiB | 148.7 MiB |
+| 2,354 s | 1,878 | 201.5 MiB | 68 MiB | 153.3 MiB |
+| 2,601 s | 2,067 | 220.7 MiB | 136 MiB | 167.0 MiB |
+| 3,595 s | 2,852 | 220.7 MiB | 136 MiB | 167.9 MiB |
+| 3,975 s (idle) | 3,205 | 229.6 MiB | 136 MiB | 177.4 MiB |
+
+- **The rpc node leveled off at 220.7 MiB** from about 2,600 s to the end of the load (about 1,075 s and
+  about 140,000 more indexed transactions, with its database still growing), after the 64 MiB database
+  cache had filled. Peak (VmHWM) 229.6 MiB.
+- Both nodes rose in steps of about 9–19 MiB near heights 1,000, 2,000 and 3,000. The node writes a
+  state snapshot every 1,000 blocks (`--snapshot-every`), and the load test keeps adding accounts, so
+  each snapshot is larger than the last; this matches the steps, but was not proven by a heap profile.
+  This part grows with the number of accounts (state is in memory until Phase 2), not with blocks.
+- Validators: 112–177 MiB in all runs.
+
+Not measured: Windows; runs longer than an hour; a heap profile of the snapshot steps.
 
 ## After v0.21.1: `net_faults.py` check B, repeated (same cloud machine, quiet)
 
@@ -282,6 +311,37 @@ isolates one of four validators and wants at least 15 blocks in 30 s. The rounds
 
 A simple model (round-0 height about 1.05 s, round-1 height about 4.2 s, the isolated validator leading a
 quarter of the heights at random) fails the threshold in about 31% of runs. See AUDIT_PREP O23.
+
+The heights in this table were located from the isolated node's height and are off by one or two in
+some runs (this is where an "unexplained ~5 s" came from). The measurement below replaces it.
+
+### Side by side: count check and time-based check (B-time), 30 runs, quiet machine
+
+`tests/net_faults.py` now also records, from validator 0's log, when each height was finalized and in
+which round, and checks every height in the window against the timeout schedule: round 0 within
+2.5 s, round 1 within 5.5 s, never round 2 or later (`B-time`). The original count check is unchanged.
+
+| | Runs | Pass | Fail |
+|---|---|---|---|
+| Count check (≥ 15 blocks in 30 s) | 30 | 19 | 11 (11 to 14 blocks) |
+| B-time | 30 | 30 | 0 |
+
+Over those 30 windows: 478 heights, 346 in round 0 (at most 1.11 s), 132 (28%) in round 1 (4.02 to
+4.13 s), none in round 2. The per-height times add up to the whole 30 s window in every run. Every
+count failure is a run where 5 or 6 of its 11 to 14 heights had the isolated validator as round-0
+leader.
+
+A first version of B-time polled `qchain status` 10 times a second (6 runs); one of those polls hung
+long enough to miss 5 heights and B-time failed on the missing data. It now reads the node's log instead
+and makes no network call. That run is not counted above.
+
+### Check C (validator killed), same 30 runs
+
+Check C (at least 5 blocks in 15 s after a validator is killed) failed 6 of 30. In the 10 runs with a
+timeline, the height in progress at the kill finished in round 2 twice, about 10 s after the kill, and
+both were C failures. In the one whose node logs were kept, the round-1 leader was the killed
+validator, so round 1 could not succeed; why round 0 failed at the moment of the crash is not established (consensus log lines carry no
+timestamps). No fork, double-sign or slashing in any run.
 
 ## redb at state scale (1M and 10M accounts), the condition before Phase 2
 

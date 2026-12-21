@@ -2,13 +2,13 @@
 # Started by migrate-test.bat. It never writes to the original folders: it copies genesis.bin and each
 # node-valN folder (no keys) into a new migtest-<time> folder, then on each copy runs
 #   qchain db migrate, qchain db verify --deep, qchain db export-legacy
-# with a qchain.exe built from qchain-v0.21.1.tar.gz (the installed qchain.exe is not replaced), and
+# with a qchain.exe built from qchain-v<version>.tar.gz (the installed qchain.exe is not replaced), and
 # checks with SHA-256 that the moved-aside and exported files equal the originals and that the
 # originals did not change. Log: logs\migrate-test.log. Ends with MIGRATE TEST: ALL PASS or FAILED.
 $ErrorActionPreference = 'Stop'
 trap { ("SCRIPT ERROR: " + $_.Exception.Message + " (line " + $_.InvocationInfo.ScriptLineNumber + ")") | Add-Content (Join-Path (Split-Path -Parent $PSCommandPath) 'logs\migrate-test.log'); Write-Host $_; 'MIGRATE TEST: FAILED (script error)' | Add-Content (Join-Path (Split-Path -Parent $PSCommandPath) 'logs\migrate-test.log'); exit 1 }
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
-$Ver = '0.21.1'
+$Ver = '0.21.2'
 $Log = Join-Path $Root 'logs\migrate-test.log'
 New-Item -ItemType Directory -Force (Join-Path $Root 'logs') | Out-Null
 "[$(Get-Date -Format s)] migrate test v$Ver start" | Set-Content $Log
@@ -25,7 +25,7 @@ if (Get-Process -Name qchain -ErrorAction SilentlyContinue) {
     Say 'MIGRATE TEST: NOT RUN'; exit 1
 }
 
-# 2. build v0.21.1 next to the installed binary, without replacing it
+# 2. build that version next to the installed binary, without replacing it
 $Tc = 'stable-x86_64-pc-windows-gnu'
 $env:PATH = "$env:USERPROFILE\.rustup\toolchains\$Tc\lib\rustlib\x86_64-pc-windows-gnu\bin\self-contained;$env:USERPROFILE\.cargo\bin;$env:PATH"
 $Src = Join-Path $Root "qchain-v$Ver"

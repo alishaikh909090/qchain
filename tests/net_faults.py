@@ -9,14 +9,17 @@ broken WAN link: nothing in qchain is told about it.
 Scenarios (each prints PASS/FAIL with the numbers it saw):
   A. 2|2 split for SPLIT_SECS: no side finalizes (no fork), then heal: finality resumes, all agree.
   B. one validator isolated: the other three keep finalizing; after heal it catches up.
+     Checked two ways, side by side: the original count (at least SPLIT/4 blocks in SPLIT/2 s), and a
+     time-based criterion from the propose timeouts (B-time, see check_b_time below).
   C. crash (kill -9) and restart of a validator while the network runs: it rejoins, nobody is
-     slashed, no double-sign is reported.
+     slashed, no double-sign is reported. Also prints, without asserting, how each height after the
+     kill was finalized (round and time), from validator 0's log.
   D. rolling restart of all four validators, one at a time.
   E. every node's stored chain is a prefix of every other's (byte-identical blocks).
 
 Usage: sudo python3 tests/net_faults.py      (SPLIT_SECS=60 by default; env var to change)
 """
-import os, re, shutil, signal, subprocess, sys, time, hashlib
+import os, re, shutil, signal, subprocess, sys, threading, time, hashlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 W = "/tmp/qnet-faults"
@@ -153,6 +156,78 @@ def block_log(i):
     return open(f"{d}/blocks.bin", "rb").read() if os.path.exists(f"{d}/blocks.bin") else b""
 
 
+class HeightClock:
+    """Watches one node's log and records when each FINAL line (height, round) first appears.
+
+    Reads the log file every 50 ms; it makes no network call, so it cannot be slowed by the node's
+    connection handling. The node writes each line as it finalizes (line-buffered stdout)."""
+
+    def __init__(self, i):
+        self.path, self.seen, self.rounds, self.stop = f"{node_dir(i)}/log.txt", {}, {}, False
+        self.f = open(self.path, errors="replace")
+        self.f.seek(0, 2)
+        self.t = threading.Thread(target=self.run, daemon=True)
+        self.t.start()
+
+    def run(self):
+        buf = ""
+        while not self.stop:
+            chunk = self.f.read()
+            now = time.time()
+            if chunk:
+                buf += chunk
+                *lines, buf = buf.split("\n")
+                for line in lines:
+                    m = re.search(r"FINAL #(\d+) .* round=(\d+)", line)
+                    if m and int(m.group(1)) not in self.seen:
+                        self.seen[int(m.group(1))] = now
+                        self.rounds[int(m.group(1))] = int(m.group(2))
+            time.sleep(0.05)
+
+    def end(self):
+        self.stop = True
+        self.t.join(10)
+
+
+# Time-based criterion for scenario B. With one of four validators unreachable, a height whose round-0
+# leader is reachable takes about one block time; one whose round-0 leader is the isolated validator
+# waits for the round-0 propose timeout (3 s, consensus.rs) and is finished in round 1 by the next
+# leader, who is reachable. So: every height in the window must be finished in round 0 or 1 (round 2
+# would mean a reachable leader failed too), round-0 heights within ROUND0_MAX and round-1 heights within
+# ROUND1_MAX. These are the same bounds as tests/net_faults_timing.py. They do not depend on which
+# validator the pseudo-random leader schedule picks, which is what makes the count check flaky.
+ROUND0_MAX, ROUND1_MAX = 2.5, 5.5
+
+
+def check_b_time(clock, t_start, t_end, h_start, h_end):
+    rounds = clock.rounds
+    hs = sorted(h for h in clock.seen if h_start < h <= h_end)
+    per = []  # (height, seconds since the previous height was first seen, round)
+    for h in hs:
+        if h - 1 in clock.seen:
+            per.append((h, clock.seen[h] - clock.seen[h - 1], rounds.get(h)))
+    r0 = [d for h, d, r in per if r == 0]
+    r1 = [d for h, d, r in per if r == 1]
+    rx = [h for h, d, r in per if r is None or r >= 2]
+    slow0 = [(h, round(d, 2)) for h, d, r in per if r == 0 and d > ROUND0_MAX]
+    slow1 = [(h, round(d, 2)) for h, d, r in per if r == 1 and d > ROUND1_MAX]
+    gaps = [h for h in range(h_start + 1, h_end + 1) if h not in clock.seen]
+    win = t_end - t_start
+    covered = sum(d for h, d, r in per)
+    in_win = sum(1 for h, t in clock.seen.items() if t_start < t <= t_end)
+    print(f"    B-time: validator 0's log shows {in_win} heights finalized inside the count window "
+          f"(the count check saw +{h_end - h_start} on validator 0)")
+    print(f"    B-time: window {win:.1f} s, heights {h_start + 1}..{h_end} on validator 0: {len(r0)} in round 0 "
+          f"(max {max(r0, default=0):.2f} s), {len(r1)} in round 1 (max {max(r1, default=0):.2f} s), "
+          f"{len(rx)} other; heights account for {covered:.1f} s")
+    if per:
+        print("    B-time per height: " + " ".join(f"#{h}:{d:.2f}s/r{r}" for h, d, r in per))
+    ok(not rx and not slow0 and not slow1 and not gaps and len(per) >= 3,
+       f"B-time: every height while one validator was isolated finished in round 0 within {ROUND0_MAX} s "
+       f"or in round 1 within {ROUND1_MAX} s ({len(per)} heights; slow {slow0 + slow1}; "
+       f"round >= 2 or unknown {rx}; unseen {gaps})")
+
+
 def chains_are_prefixes():
     blobs = [block_log(i) for i in range(N)]
     m = min(len(b) for b in blobs)
@@ -205,19 +280,30 @@ def main():
            f"(heights {[x and x[0] for x in st]})")
 
         print(f"\n=== B. validator 3 isolated for {SPLIT // 2} s ===", flush=True)
+        clock = HeightClock(0)
         partition([{0, 1, 2}, {3}])
         time.sleep(3)
+        t0 = time.time()
         st0 = heights()
+        t1 = time.time()
         time.sleep(SPLIT // 2)
+        t2 = time.time()
         st1 = heights()
+        t3 = time.time()
+        clock.end()
         maj = min(st1[i][0] - st0[i][0] for i in range(3))
         ok(maj >= SPLIT // 4, f"the other three kept finalizing: +{maj} blocks in {SPLIT // 2} s")
+        print(f"    (count window as measured: st0 read in {t1 - t0:.2f} s, st1 in {t3 - t2:.2f} s, "
+              f"{t2 - t1:.1f} s between them; per node {[st1[i][0] - st0[i][0] for i in range(3)]})")
+        check_b_time(clock, (t0 + t1) / 2, (t2 + t3) / 2, st0[0][0], st1[0][0])
         ok(st1[3][0] <= st0[3][0] + 1, f"isolated node stopped at {st1[3][0]}")
         heal()
         dt, st = wait_until(lambda s: all(s) and s[3][0] >= max(x[0] for x in s[:3]) - 1 and agree(s), 120)
         ok(dt is not None, f"isolated node caught up after heal: {dt and round(dt, 1)} s")
 
         print("\n=== C. crash (kill -9) and restart of validator 1 ===", flush=True)
+        clock = HeightClock(0)
+        t_kill = time.time()
         kill(1)
         st0 = heights()
         time.sleep(15)
@@ -225,9 +311,16 @@ def main():
         ok(st1[1] is None and min(st1[i][0] - st0[i][0] for i in (0, 2, 3)) >= 5,
            f"three validators keep finalizing while one is down: {[x and x[:3:2] for x in st0]} -> "
            f"{[x and x[:3:2] for x in st1]} (height, round)")
+        # diagnostic only (no assertion): how each height in that window was finalized
+        per = [(h, clock.seen[h] - clock.seen[h - 1], clock.rounds.get(h)) for h in sorted(clock.seen)
+               if h - 1 in clock.seen and clock.seen[h] <= time.time()]
+        print("    C per height: " + " ".join(f"#{h}:{d:.2f}s/r{r}" for h, d, r in per), flush=True)
         start(1)
         dt, st = wait_until(lambda s: all(s) and s[1][0] >= max(x[0] for x in s) - 1 and agree(s), 90)
         ok(dt is not None, f"restarted validator rejoined: {dt and round(dt, 1)} s")
+        clock.end()
+        print("    C timeline (s after the kill, height/round): " + " ".join(
+            f"{clock.seen[h] - t_kill:.1f}:#{h}/r{clock.rounds.get(h)}" for h in sorted(clock.seen)), flush=True)
 
         print("\n=== D. rolling restart of all four ===", flush=True)
         h0 = maxh(heights())

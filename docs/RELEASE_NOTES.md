@@ -1,25 +1,39 @@
 # Release notes
 
-## Unreleased (on main after v0.21.1) — tools fixes and follow-up tests, no protocol change
+## v0.21.2 — storage tools fixes, follow-up tests (no protocol change)
 
-Not audited. Node, consensus, encoding, wire format and on-disk layout unchanged; only `qchain db`
-tools changed. Phase 2 has not started.
+Not audited. Node, consensus, block encoding, wire format and on-disk layout are unchanged from
+v0.21.1; only the `qchain db` tools changed (`src/dbtool.rs`). v0.21.1 and v0.21.2 nodes run together;
+no migration. Phase 2 has not started.
 
 - **`db verify` no longer calls a normal crash state damage (F50):** a stop between appending a block to
   the log and committing the database leaves that block in the log only; the node always adopted it, but
   `db verify` reported "tip.bin does not follow the log". It is now noted, and `--deep` includes the block.
   Found by the new power-cut test; `tests/storage_crash.sh` now verifies each directory as the crash left
-  it (v0.21.1 fails 2 of these checks, the fix passes all).
-- **`db migrate` memory bounded by block size (F51):** a commit every 64 blocks or 16 MiB; 379 MB → 153 MB
-  peak on a 549 MB chain of large blocks, same result byte for byte.
-- **Power-cut testing:** `tests/powercut/powercut_fs` (own FUSE filesystem that drops unsynced writes and
-  directory entries) and `tests/storage_powercut.sh`; 90 cuts, nothing final lost, no double-sign
-  (docs/POWER_LOSS.md).
+  it (v0.21.1 fails 2 of these checks, v0.21.2 passes all 14).
+- **`db migrate` memory bounded by block size (F51):** a commit every 64 blocks or 16 MiB, read-back 32
+  blocks at a time; 379 MB → 153 MB peak on a 549 MB chain of large blocks, same tip, state root and bytes.
+  The laptop's 602 MB chain (532 MB with v0.21.1) has not been rerun with v0.21.2.
+- **Simulated power-cut testing:** `tests/powercut/powercut_fs` (a custom FUSE filesystem on Linux that
+  drops unsynced writes and directory entries) and `tests/storage_powercut.sh`; 180 cuts on the fixed
+  tools, nothing final lost, no double-sign (docs/POWER_LOSS.md). A simulation only: not real hardware,
+  not Windows, not a hardware power-loss validation.
 - **Laptop migration test:** `windows/migrate-test.bat` migrated copies of all 8 node folders of `pubnet`
-  and the 602 MB `pubnet-protocol2`: ALL PASS, originals unchanged (BENCHMARKS.md).
-- **Memory under load:** `tests/memory_plateau.sh`. Validators level off; an rpc node grows about 300 B
-  per indexed transaction to about 225 MiB at the default caches without a measured plateau (O25).
-- **`net_faults.py` check B:** failed 5 of 10 runs; traced to leader timing, check unchanged (O23).
+  and the 602 MB `pubnet-protocol2` with v0.21.1: ALL PASS, originals unchanged (BENCHMARKS.md).
+- **Memory under load:** `tests/memory_plateau.sh`. Validators level off at 112–177 MiB; an rpc node
+  levels off at about 221 MiB (peak 230 MiB) after its database cache fills. STORAGE.md now says to plan
+  256 MiB for an rpc node.
+- **`net_faults.py`:** check B gets a time-based check next to the unchanged count (`B-time`, per-height
+  bounds from the timeout schedule); check C prints a per-height timeline. 30 runs: count check B failed
+  11, B-time 0; check C failed 6, with two crash-time heights needing round 2 (O23).
+- **Tests run for this release:** fmt; clippy `-D warnings`; 139 unit tests in release and debug;
+  selftest; `cargo audit`; JS vectors and NIST KATs; wallet bundle and a clean contract build identical
+  to the committed files; 7 fuzz targets for 60 s each, 0 crashes; all 10 live scripts and
+  `testnet-idle.sh`; storage_crash 14/14, storage_corrupt 32/32, storage_migrate 15/15, storage_roles
+  11/11, storage_kill_loop 40/40, legacy_bigchain all, powercut selftest 12/12, storage_powercut 60
+  cuts all pass; net_faults_timing all; wallet e2e all. **`tests/net_faults.py`: 1 FAILED, check C**
+  (+3 blocks in 15 s; the three heights after the kill each needed round 1). Check B's count passed
+  (+15) and B-time passed. The check is unchanged.
 
 ## v0.21.1 — storage review fixes, explicit database cache (no protocol change)
 

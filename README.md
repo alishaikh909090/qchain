@@ -1,4 +1,4 @@
-# qchain: post-quantum proof-of-stake L1 prototype (v0.21.1)
+# qchain: post-quantum proof-of-stake L1 prototype (v0.21.2)
 
 > Research prototype. **Not audited, not production-ready.** Read `docs/SECURITY.md` for assumptions and known limitations before relying on anything here.
 
@@ -68,7 +68,7 @@ Closes the long-range attack: old validators who unstaked could secretly sign a 
     KILLS=40 bash tests/storage_kill_loop.sh   # random SIGKILLs of a live validator, deep verify after each
     bash tests/storage_roles.sh       # validators without indexes finalize; db rebuild reproduces the indexes
     OLD=<v0.19.2 binary> bash tests/legacy_bigchain.sh   # ~550 MB protocol-2 chain: migrate, verify, export back, on copies
-    sudo CUTS=90 bash tests/storage_powercut.sh   # simulated power cuts (FUSE, unsynced writes dropped): docs/POWER_LOSS.md
+    sudo CUTS=90 bash tests/storage_powercut.sh   # simulated power cuts on a custom FUSE fs (Linux only; not real hardware): docs/POWER_LOSS.md
     ROLE0=rpc bash tests/memory_plateau.sh   # node memory under sustained load, per role
     windows\migrate-test.bat          # Windows: migration test on copies of the laptop's chain folders
     qchain db verify --dir <dir> --key <key> [--deep]  # check a stopped node's files (also: db migrate, export-legacy, rebuild)
