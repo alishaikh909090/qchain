@@ -10,7 +10,9 @@ Scenarios (each prints PASS/FAIL with the numbers it saw):
   A. 2|2 split for SPLIT_SECS: no side finalizes (no fork), then heal: finality resumes, all agree.
   B. one validator isolated: the other three keep finalizing; after heal it catches up.
      Checked two ways, side by side: the original count (at least SPLIT/4 blocks in SPLIT/2 s), and a
-     time-based criterion from the propose timeouts (B-time, see check_b_time below).
+     time-based criterion from the propose timeouts (B-time, see check_b_time below). B-time decides
+     the exit status; the count is still printed, with PASS or FAIL, and listed at the end when it
+     fails (NF_COUNT_GATING=1 makes it decide again).
   C. crash (kill -9) and restart of a validator while the network runs: it rejoins, nobody is
      slashed, no double-sign is reported. Also prints, without asserting, how each height after the
      kill was finalized (round and time), from validator 0's log.
@@ -36,6 +38,16 @@ def ok(c, what):
     print(("  PASS: " if c else "  FAIL: ") + what, flush=True)
     if not c:
         fails.append(what)
+
+
+notes = []  # checks that are reported but do not decide the exit status
+
+
+def report(c, what):
+    """A check that is printed and summarized but does not fail the run (see check B)."""
+    print(("  PASS (reported, not gating): " if c else "  FAIL (reported, not gating): ") + what, flush=True)
+    if not c:
+        notes.append(what)
 
 
 def sh(*a, check=True):
@@ -106,8 +118,17 @@ def kill(i, sig=signal.SIGKILL):
         p.wait(10)
 
 
+STATUS_TIMEOUT = 5.0  # seconds; a status call to an unreachable node otherwise waits for TCP's own timeout
+slow_status = []      # (node, seconds) of every status call that timed out
+
+
 def status(i):
-    r = sh(f"{W}/qchain", "status", "--dir", node_dir(0), "--node", f"{IP[i]}:{PORT}", check=False)
+    try:
+        r = subprocess.run([f"{W}/qchain", "status", "--dir", node_dir(0), "--node", f"{IP[i]}:{PORT}"],
+                           capture_output=True, text=True, timeout=STATUS_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        slow_status.append((i, STATUS_TIMEOUT))
+        return None
     m = re.search(r"height=(\d+) tip=([0-9a-f]+) round=(\d+)", r.stdout)
     return (int(m.group(1)), m.group(2), int(m.group(3))) if m else None
 
@@ -291,12 +312,24 @@ def main():
         st1 = heights()
         t3 = time.time()
         clock.end()
-        maj = min(st1[i][0] - st0[i][0] for i in range(3))
-        ok(maj >= SPLIT // 4, f"the other three kept finalizing: +{maj} blocks in {SPLIT // 2} s")
+        # a status read that took seconds measures a different window than intended: say so
+        valid = (t1 - t0) < 2 and (t3 - t2) < 2 and all(st0[i] and st1[i] for i in range(3))
+        if not valid:
+            ok(False, f"check B measurement valid: status reads took {t1 - t0:.1f} s and {t3 - t2:.1f} s "
+                      f"(must be under 2 s), results {[x and x[0] for x in st0]} -> {[x and x[0] for x in st1]}")
+        maj = min(st1[i][0] - st0[i][0] for i in range(3)) if valid else -1
+        # The original count check, unchanged in what it measures and prints. Since v0.21.3 it is
+        # reported but does not decide the exit status: B-time below does. The count depends on how
+        # often the pseudo-random schedule picks the isolated validator as round-0 leader (each such
+        # height costs the 3 s propose timeout), so it fails in about a third of correct runs
+        # (docs/BENCHMARKS.md, AUDIT_PREP O23). Set NF_COUNT_GATING=1 to make it decide again.
+        (ok if os.environ.get("NF_COUNT_GATING") == "1" else report)(
+            maj >= SPLIT // 4, f"the other three kept finalizing: +{maj} blocks in {SPLIT // 2} s")
         print(f"    (count window as measured: st0 read in {t1 - t0:.2f} s, st1 in {t3 - t2:.2f} s, "
               f"{t2 - t1:.1f} s between them; per node {[st1[i][0] - st0[i][0] for i in range(3)]})")
         check_b_time(clock, (t0 + t1) / 2, (t2 + t3) / 2, st0[0][0], st1[0][0])
-        ok(st1[3][0] <= st0[3][0] + 1, f"isolated node stopped at {st1[3][0]}")
+        ok(st0[3] is not None and st1[3] is not None and st1[3][0] <= st0[3][0] + 1,
+           f"isolated node stopped at {st1[3] and st1[3][0]} (was {st0[3] and st0[3][0]})")
         heal()
         dt, st = wait_until(lambda s: all(s) and s[3][0] >= max(x[0] for x in s[:3]) - 1 and agree(s), 120)
         ok(dt is not None, f"isolated node caught up after heal: {dt and round(dt, 1)} s")
@@ -344,7 +377,13 @@ def main():
         for i in list(procs):
             kill(i)
         fw_teardown()
-    print("\nNET FAULTS:", "ALL PASS" if not fails else f"{len(fails)} FAILED")
+    if slow_status:
+        print(f"status calls that timed out after {STATUS_TIMEOUT} s: {len(slow_status)} "
+              f"(nodes {sorted(set(i for i, _ in slow_status))})")
+    for n in notes:
+        print(f"REPORTED, NOT GATING: FAIL: {n}")
+    print("\nNET FAULTS:", "ALL PASS" if not fails else f"{len(fails)} FAILED",
+          f"({len(notes)} reported-only check(s) failed)" if notes else "")
     sys.exit(1 if fails else 0)
 
 

@@ -567,6 +567,23 @@ impl Node {
     fn log(&self, s: String) {
         println!("[{} #{}] {}", self.name, self.chain.height(), s);
     }
+    /// Consensus trace, only with QCHAIN_TRACE_CONSENSUS=1 (diagnostics for tests; off by default,
+    /// changes nothing else). Each line carries milliseconds since the Unix epoch.
+    fn trace(&self, s: impl FnOnce() -> String) {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *ON.get_or_init(|| std::env::var("QCHAIN_TRACE_CONSENSUS").is_ok_and(|v| v == "1")) {
+            let ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0);
+            println!(
+                "[{} #{}] TRACE t={ms} {}",
+                self.name,
+                self.chain.height(),
+                s()
+            );
+        }
+    }
     fn next_height(&self) -> u64 {
         self.chain.height() + 1
     }
@@ -767,6 +784,9 @@ impl Node {
                     self.pending_propose = Some((round, reuse));
                 }
                 Action::Schedule { kind, round } => {
+                    self.trace(|| {
+                        format!("timer {kind:?} r{round} {} ms", timeout_ms(kind, round))
+                    });
                     let at = Instant::now() + Duration::from_millis(timeout_ms(kind, round));
                     self.timers.push((at, kind, round));
                 }
@@ -774,6 +794,12 @@ impl Node {
                     if !self.active() {
                         continue;
                     }
+                    self.trace(|| {
+                        format!(
+                            "send {kind:?} r{round} {}",
+                            hash.map(|x| short(&x)).unwrap_or("nil".into())
+                        )
+                    });
                     let sv = SignedVote::sign(&self.key, self.chain.chain_id, kind, h, round, hash);
                     self.vstore
                         .entry((kind, round, self.me))
@@ -999,6 +1025,12 @@ impl Node {
         }
         let hash = block.header.hash();
         let leader = self.eng.proposer(round);
+        self.trace(|| {
+            format!(
+                "proposal r{round} {} pol {pol:?} via peer {from:?}",
+                short(&hash)
+            )
+        });
         // 1. only the round's leader can propose, and its signature binds block + round + pol_round
         let sig_ok = self
             .chain
@@ -1127,6 +1159,15 @@ impl Node {
         if sv.height != self.next_height() || sv.round > MAX_ROUND {
             return;
         }
+        self.trace(|| {
+            format!(
+                "recv {:?} r{} {} from {}",
+                sv.kind,
+                sv.round,
+                sv.hash.map(|x| short(&x)).unwrap_or("nil".into()),
+                short(&sv.validator)
+            )
+        });
         let key = (sv.kind, sv.round, sv.validator);
         if self
             .vstore
@@ -1287,6 +1328,12 @@ impl Node {
                     continue;
                 }
             }
+            self.trace(|| {
+                format!(
+                    "timeout {k:?} r{r} fired (engine round {})",
+                    self.eng.round()
+                )
+            });
             let before = self.eng.round();
             let acts = self.call(|e| e.on_timeout(k, r));
             if self.eng.round() != before {

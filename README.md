@@ -75,6 +75,7 @@ Closes the long-range attack: old validators who unstaked could secretly sign a 
     OLD=<v0.19.2 binary> ./testnet-idle.sh   # 30 s idle blocks, instant wake on a tx, mixed v0.19.2 network
     BLOCKS=10000 bash tests/memory_flat.sh   # node memory over a long chain, restart from a snapshot
     sudo python3 tests/net_faults.py  # real packet loss (iptables): 2|2 split, isolation, crash, rolling restart
+                                      # (QCHAIN_TRACE_CONSENSUS=1 adds timestamped consensus events to node logs)
     sudo python3 tests/net_faults_timing.py   # time per height under isolation and crash (round 0 <= 2.5 s, round 1 <= 5.5 s)
     sudo RUNS=8 bash tests/net_faults_repeat.sh   # net_faults.py repeated, with the rounds behind each check B result
     sudo python3 tests/net_bench.py   # throughput, finality latency, CPU, memory, bandwidth, disk per node

@@ -216,8 +216,11 @@ Result: **MIGRATE TEST: ALL PASS**, 101 checks, 0 failures.
   same SHA-256 after the test as before, and no `STORAGE` file was written into any original folder.
 - Memory: `db migrate` peaked at 532 MB on `pubnet-protocol2` (it holds the blocks of a 100,000-transfer
   load test). Fixed in v0.21.2 (F51, a commit every 64 blocks or 16 MiB): on the cloud's
-  549 MB chain of 1.25 MB blocks the peak went from 379 MB to 153 MB. The laptop has not rerun with
-  the fix.
+  549 MB chain of 1.25 MB blocks the peak went from 379 MB to 153 MB.
+- **Rerun with v0.21.2 on new copies (2026-12-22): MIGRATE TEST: ALL PASS, 101 checks.** `db migrate` on
+  `pubnet-protocol2`: peak **176–177 MB** (was 532–533 MB), 100–109 s (was 83–90 s: more, smaller
+  commits); `pubnet`: 90 MB, 30–41 s. Same state roots as before on all 8 nodes (`pubnet` 421650…c96f,
+  `pubnet-protocol2` 268362…a76d); every original file unchanged.
 
 ## After v0.21.1: simulated power cuts (same cloud machine)
 
@@ -340,8 +343,36 @@ and makes no network call. That run is not counted above.
 Check C (at least 5 blocks in 15 s after a validator is killed) failed 6 of 30. In the 10 runs with a
 timeline, the height in progress at the kill finished in round 2 twice, about 10 s after the kill, and
 both were C failures. In the one whose node logs were kept, the round-1 leader was the killed
-validator, so round 1 could not succeed; why round 0 failed at the moment of the crash is not established (consensus log lines carry no
-timestamps). No fork, double-sign or slashing in any run.
+validator, so round 1 could not succeed; why round 0 failed at the moment of the crash was not established then (consensus log lines
+carried no timestamps). No fork, double-sign or slashing in any run.
+
+### Check C traced (10 more runs, `QCHAIN_TRACE_CONSENSUS=1`)
+
+The opt-in trace prints proposals, votes, timers and timeouts with millisecond timestamps. 10 runs:
+check C failed 2, B-time passed 10, the B count failed 4. Two heights needed round 2 at the kill, and
+both traces show the same sequence (one of them, in ms after validators 0 and 2 started the height):
+
+| ms | Event |
+|---|---|
+| 0 | validators 0 and 2 start the height; round-0 leader is validator 3, round-1 leader is validator 1 (just killed) |
+| about 1,700 | validator 3, still syncing after scenario B ("synced 15 blocks"), only now starts the height |
+| 3,014 | validators 0 and 2: propose timeout, prevote nil |
+| 4,723 | validator 3's proposal arrives; it prevotes for it: 1 block vote, 2 nil, no quorum |
+| 5,730 | prevote timeout, precommit nil; 6,750 precommit timeout: round 1 |
+| 10,764 | round 1's leader is the dead validator 1: propose timeout, nil |
+| 12,290 | round 2, led by validator 2: finalized (votes from validators 0, 2, 3) |
+
+The other case was the same, with validator 3 starting 3.8 s late ("synced 13 blocks"). So the slow
+heights in check C come from two faults at once: the validator isolated in scenario B is still
+catching up when scenario C kills another one. Timeouts then grow by round as designed.
+
+### Harness: an unbounded `qchain status` call
+
+After B-time was made the gating check, one run read the heights before the count window in 68.9 s
+instead of 0.03 s: a `qchain status` call had hung, with no timeout. The count window was then about
+99 s, not 30 s, and the count check passed with +76 blocks. Every status call now has a 5 s timeout,
+and check B fails as "measurement not valid" if either read takes 2 s or more. Two runs after the fix:
+ALL PASS, reads 0.03–0.04 s.
 
 ## redb at state scale (1M and 10M accounts), the condition before Phase 2
 

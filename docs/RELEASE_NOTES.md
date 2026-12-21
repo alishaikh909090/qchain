@@ -1,5 +1,23 @@
 # Release notes
 
+## Unreleased (on main after v0.21.2) — test harness and diagnostics, no protocol change
+
+Not audited. Consensus, block encoding, wire format and storage unchanged. v0.21.2 is the release at
+`76bec85`; this section is not part of it.
+
+- **Opt-in consensus trace:** `QCHAIN_TRACE_CONSENSUS=1` makes a node print proposals, votes, timers and
+  timeouts with millisecond timestamps (`TRACE t=…`). Off by default; it only adds log lines.
+- **`tests/net_faults.py` check B:** B-time (per-height bounds from the timeout schedule) now decides the
+  check; the original count is still printed with PASS/FAIL and listed at the end
+  (`NF_COUNT_GATING=1` makes it decide again). Every `qchain status` call has a 5 s timeout, and check B
+  fails as "measurement not valid" when a read takes 2 s or more (one read had taken 68.9 s and
+  stretched the 30 s window to about 99 s).
+- **Check C explained:** traced runs show the round-2 heights at a crash come from the validator
+  isolated in scenario B still syncing (starting the height 1.7–3.8 s late as round-0 leader) while
+  the killed validator is the round-1 leader. Check C itself is unchanged (AUDIT_PREP O23).
+- **Laptop:** v0.21.2 migration test on new copies: ALL PASS, `db migrate` peak 176–177 MB on the 602 MB
+  chain (was 532–533 MB with v0.21.1).
+
 ## v0.21.2 — storage tools fixes, follow-up tests (no protocol change)
 
 Not audited. Node, consensus, block encoding, wire format and on-disk layout are unchanged from

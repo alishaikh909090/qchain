@@ -9,7 +9,7 @@ RUNS=${RUNS:-8}; OUT=${OUT:-/tmp/claude-0/nfrepeat}; mkdir -p $OUT; : > $OUT/sum
 for r in $(seq 1 $RUNS); do
   pkill -f "qchain node"; sleep 2
   python3 tests/net_faults.py > $OUT/run$r.txt 2>&1
-  b=$(grep "the other three kept finalizing" $OUT/run$r.txt | head -1)
+  b=$(grep "the other three kept finalizing" $OUT/run$r.txt | head -1 | sed "s/ (reported, not gating)//")
   stop=$(grep -o "isolated node stopped at [0-9]*" $OUT/run$r.txt | grep -o "[0-9]*$" | head -1)
   plus=$(echo "$b" | grep -o "+[0-9]*" | tr -d +)
   rounds=$(grep -h "FINAL" /tmp/qnet-faults/n0/log.txt | awk '{print substr($3,2), $NF}' | sed 's/round=//' |
