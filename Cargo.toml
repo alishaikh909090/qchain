@@ -11,7 +11,7 @@ chacha20poly1305 = "0.10"
 # no "color" feature: it pulls in windows-sys, whose import libraries need GNU binutils (as.exe) on Windows-GNU
 clap = { version = "4.6.10", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions", "env"] }
 fips203 = "0.5.0"
-fips204 = "0.5.1"
+fips204 = "0.5.2"
 crc32c = "=0.6.9"
 hex = "0.4.3"
 imbl = { version = "7.1.0", features = ["serde"] }

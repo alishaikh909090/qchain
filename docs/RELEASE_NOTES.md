@@ -10,6 +10,10 @@ Not audited. Consensus, block encoding, wire format and storage unchanged. v0.21
   with one down). After a restart it now sends that same vote again. All earlier versions have this fault.
   No rule, encoding or message changes; old and new nodes run together. Found when the crash test halted
   by chance; the new crash point `before_precommit_sent` shows it every time.
+- **`fips204` 0.5.1 to 0.5.2 (RUSTSEC-2026-0707, low):** the ML-DSA library's signing could compile to branches
+  that depend on the private key on some targets. The advisory found none in x86_64 or aarch64 release
+  builds. The source difference was read: same results, only masks hidden from the optimizer. NIST vectors,
+  our test vectors and the independent JavaScript implementation all still match.
 - **Phase 2, steps 2 to 4 (`--state-db`, off by default, experimental):** a protocol 3 node can also keep its
   whole state on disk: accounts, validators, delegations, contracts, their code and storage. At every block
   it compares each tree's root with the state in memory, and the state root with the block's header. A
