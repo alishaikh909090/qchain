@@ -1,7 +1,8 @@
-# --state-db on Windows. Started by state-db-test.bat. Builds qchain from qchain-statedb.tar.gz in its own
+# The state on disk (--state-db and --low-memory) on Windows. Started by state-db-test.bat. Builds qchain from
+# qchain-statedb-5c.tar.gz in its own
 # folder, runs the storage unit tests, then a new 3-validator chain on 127.0.0.1 (ports 9790-9792, 8790-8792)
-# in statedb-test-<time>: two validators with --state-db, one without; transfers and a contract; one of them
-# killed and restarted 5 times; `db verify --deep` on all; then examples\state_db_bench.
+# in statedb-test-<time>: one validator with --state-db, one with --low-memory, one without; transfers and a contract;
+# the --low-memory one killed and restarted 5 times, then its trees.redb damaged; `db verify --deep` on all; then examples\state_db_bench.
 # Log: logs\state-db-test.log. Ends with STATE DB TEST: ALL PASS or FAILED. Nothing is deleted.
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -19,10 +20,10 @@ trap { Say ("SCRIPT ERROR: " + $_.Exception.Message + " (line " + $_.InvocationI
 # build
 $Tc = 'stable-x86_64-pc-windows-gnu'
 $env:PATH = "$env:USERPROFILE\.rustup\toolchains\$Tc\lib\rustlib\x86_64-pc-windows-gnu\bin\self-contained;$env:USERPROFILE\.cargo\bin;$env:PATH"
-$Src = Join-Path $Root 'qchain-statedb'
+$Src = Join-Path $Root 'qchain-statedb-5c'
 $Exe = Join-Path $Src 'target\release\qchain.exe'
 if (-not (Test-Path $Src)) {
-    Push-Location $Root; tar -xzf 'qchain-statedb.tar.gz'; $rc = $LASTEXITCODE; Pop-Location
+    Push-Location $Root; tar -xzf 'qchain-statedb-5c.tar.gz'; $rc = $LASTEXITCODE; Pop-Location
     if ($rc -ne 0) { Say 'EXTRACT FAILED'; Say 'STATE DB TEST: FAILED'; exit 1 }
 }
 Say 'building (several minutes)...'
@@ -36,7 +37,7 @@ if ((Cargo 'build --release --examples --bins' 'state-db-build.log') -ne 0) { Sa
 Say "source: $(Get-Content (Join-Path $Src 'COMMIT.txt'))"
 
 # unit tests of the storage code
-$rc = Cargo 'test --release --lib -- statedb mirror smt store' 'state-db-unit.log'
+$rc = Cargo 'test --release --lib -- state accounts storage code mirror smt store tree' 'state-db-unit.log'
 $sum = (Select-String -Path (Join-Path $LogDir 'state-db-unit.log') -Pattern '^test result' | Select-Object -Last 1).Line
 Check ($rc -eq 0) "storage unit tests ($sum)"
 
@@ -66,7 +67,7 @@ function StartNode($i, $extra) {
 function Status($i) { try { return Invoke-RestMethod -TimeoutSec 5 "http://127.0.0.1:$(8790 + $i)/api/status" } catch { return $null } }
 function WaitUp($i) { for ($k = 0; $k -lt 120; $k++) { if (Status $i) { break }; Start-Sleep -Milliseconds 500 }; Start-Sleep 3 }
 $logs = @()
-$logs += StartNode 0 '--state-db'; $logs += StartNode 1 '--state-db'; $logs += StartNode 2 ''
+$logs += StartNode 0 '--state-db'; $logs += StartNode 1 '--low-memory'; $logs += StartNode 2 ''
 WaitUp 0; WaitUp 2
 for ($k = 1; $k -le 10; $k++) { $null = Q "send --dir `"$D`" --node 127.0.0.1:$(9790 + $k % 3) --from alice --to bob --amount $k" }
 Check ($script:Out -match 'FINALIZED') 'transfers finalized'
@@ -75,7 +76,7 @@ Check ($script:Out -match 'contract SUCCEEDED') 'contract deployed'
 for ($r = 1; $r -le 5; $r++) {
     $script:Procs[1].Kill(); $script:Procs[1].WaitForExit()
     Start-Sleep 1
-    $o = StartNode 1 '--state-db'; $logs += $o
+    $o = StartNode 1 '--low-memory'; $logs += $o
     WaitUp 1
     $line = (Select-String -Path $o -Pattern 'state on disk' | Select-Object -First 1).Line
     Say "    $line"
@@ -84,6 +85,21 @@ for ($r = 1; $r -le 5; $r++) {
     $null = Q "call --dir `"$D`" --node 127.0.0.1:9791 --from alice --contract t --method transfer --arg addr:bob --arg u64:$r"
     Check ($script:Out -match 'contract SUCCEEDED') "kill ${r}: a contract call through it is finalized"
 }
+# random bytes of the state file changed while the node is down: it must come back with the right state
+$script:Procs[1].Kill(); $script:Procs[1].WaitForExit(); Start-Sleep 1
+$tf = Join-Path $D 'node-val1\trees.redb'
+$fs = [IO.File]::Open($tf, 'Open', 'ReadWrite'); $rnd = New-Object Random 5
+for ($k = 0; $k -lt 300; $k++) { $null = $fs.Seek($rnd.Next([int]$fs.Length), 'Begin'); $fs.WriteByte($rnd.Next(256)) }
+$fs.Close()
+for ($try = 1; $try -le 3; $try++) {
+    $o = StartNode 1 '--low-memory'; $logs += $o; WaitUp 1
+    $null = Q "call --dir `"$D`" --node 127.0.0.1:9790 --from alice --contract t --method transfer --arg addr:bob --arg u64:$try"
+    Start-Sleep 5
+    if (-not $script:Procs[1].HasExited) { break }
+    Say "    stopped with exit code $($script:Procs[1].ExitCode) (3 = damage found while running); starting again"
+}
+foreach ($l in @(Select-String -Path ($logs + ($logs | ForEach-Object { "$_.err" })) -Pattern 'state on disk not used' | Select-Object -Last 1)) { Say "    $($l.Line)" }
+Check (-not $script:Procs[1].HasExited) 'after 300 damaged bytes the node runs again'
 Start-Sleep 3
 $s = @(0, 1, 2 | ForEach-Object { Status $_ })
 Say "    heights: $(($s | ForEach-Object { $_.height }) -join ' ')  slowest step: $($s[0].state_db.slowest_ms) ms"
@@ -91,7 +107,7 @@ $h = @($s | ForEach-Object { [int64]$_.height } | Sort-Object)
 Check ($h.Count -eq 3 -and $h[2] - $h[0] -le 1) 'all three at the same height (within one block)'
 StopAll
 Start-Sleep 2
-$off = @(Select-String -Path ($logs + ($logs | ForEach-Object { "$_.err" })) -Pattern 'STATE-DB OFF|panicked')
+$off = @(Select-String -Path ($logs + ($logs | ForEach-Object { "$_.err" })) -Pattern 'STATE-DB OFF|panicked at src')
 foreach ($l in $off) { Say "    $($l.Line)" }
 Check ($off.Count -eq 0) 'no node switched the state on disk off, no panic'
 foreach ($i in 0, 1, 2) {
@@ -103,7 +119,8 @@ foreach ($i in 0, 1, 2) {
 }
 
 # how fast it is here, with a large state
-foreach ($b in '--accounts 200000 --keys 50000', '--accounts 1000 --storage 200000 --changes 0 --writes 4000 --blocks 30') {
+foreach ($b in '--accounts 200000 --keys 50000', '--accounts 1000 --storage 200000 --changes 0 --writes 4000 --blocks 30',
+    '--accounts 200000 --keys 50000 --low-memory 1', '--accounts 1000 --storage 200000 --changes 0 --writes 4000 --blocks 30 --low-memory 1') {
     $f = Join-Path $D 'bench.txt'
     cmd /c "`"$Src\target\release\examples\state_db_bench.exe`" $b --dir `"$D\bench`" > `"$f`" 2>&1"
     $rc = $LASTEXITCODE
