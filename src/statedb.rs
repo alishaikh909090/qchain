@@ -1,8 +1,9 @@
 //! Phase 2, step 1 (docs/STORAGE.md): the protocol 3 Merkle trees and their entries on disk.
 //!
 //! The node keeps its state in memory (`smt::TMap`) and reads nothing from here; with `--state-db` it writes
-//! its state here as well (`mirror`). This module is the storage layer it will move to, tested against the in-memory trees: for the same entries the root
-//! here must be byte for byte the root `smt` computes, because roots are consensus.
+//! its state here as well (`mirror`). This module is the storage layer it will move to, tested against the
+//! in-memory trees: for the same entries the root here must be byte for byte the root `smt` computes,
+//! because roots are consensus.
 //!
 //! One tree is the crit-bit tree of `smt`, kept in two redb tables (shared by all trees, told apart by a
 //! tag byte). A subtree is named by where it splits: `tag ‖ prefix (32) ‖ split bit (u16 BE)`; for a single
@@ -306,6 +307,21 @@ impl Changes {
     /// (node records, bucket records) this will put or delete.
     pub fn size(&self) -> (usize, usize) {
         (self.nodes.len(), self.buckets.len())
+    }
+    /// About how many bytes `write` will hand to the database.
+    pub fn bytes(&self) -> usize {
+        let entry = |(_, (_, b)): &(Hash, (Hash, Body))| {
+            68 + match b {
+                Body::Here(p) => p.len(),
+                Body::Apart(_) => 0,
+            }
+        };
+        let bucket = |b: &Option<Bucket>| 40 + b.iter().flatten().map(entry).sum::<usize>();
+        self.nodes.len() * (40 + 2 * REF_LEN)
+            + self.buckets.values().map(bucket).sum::<usize>()
+            + (self.blobs.values())
+                .map(|b| 40 + b.as_ref().map_or(0, Vec::len))
+                .sum::<usize>()
     }
     /// Nothing to write.
     pub fn is_noop(&self) -> bool {
@@ -742,6 +758,7 @@ const PK_LEN: usize = 1952;
 /// left from a crash and are cut at the next `open`.
 pub struct KeyFile {
     f: File,
+    path: std::path::PathBuf,
     count: u64,
 }
 
@@ -777,6 +794,7 @@ impl KeyFile {
         f.sync_all().map_err(io)?;
         Ok(KeyFile {
             f,
+            path: path.into(),
             count: committed,
         })
     }
@@ -795,6 +813,7 @@ impl KeyFile {
         }
         Ok(KeyFile {
             f,
+            path: path.into(),
             count: committed,
         })
     }
@@ -815,6 +834,10 @@ impl KeyFile {
     }
     pub fn sync(&self) -> Result<(), StateErr> {
         self.f.sync_data().map_err(io)
+    }
+    /// Another handle to the file, to `sync_data` it from another thread.
+    pub fn handle(&self) -> Result<File, StateErr> {
+        crate::dbfile::sync_handle(&self.f, &self.path).map_err(io)
     }
     /// Key number `i`, which must be the key of `owner`.
     pub fn get(&mut self, i: u64, owner: &Address) -> Result<Vec<u8>, StateErr> {

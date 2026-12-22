@@ -11,6 +11,7 @@ pub mod consensus;
 #[cfg(test)]
 mod contract_tests;
 pub mod crypto;
+pub mod dbfile;
 pub mod dbtool;
 pub mod demo;
 pub mod failpoint;
@@ -23,6 +24,7 @@ pub mod p2p;
 pub mod smt;
 pub mod spv;
 pub mod statedb;
+pub mod statefile;
 pub mod store;
 #[cfg(test)]
 mod vectors;

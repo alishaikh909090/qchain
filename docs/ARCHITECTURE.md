@@ -62,6 +62,7 @@ block's `last_commit` so downtime tracking sees them.
 | `blocks/seg-NNNNNN.qlog` | (v0.21) finalized blocks 1..h-1 **without** votes, one CRC32C-checked record each (`src/store.rs`) |
 | `tip.bin` | newest block **with** its certificate; atomically replaced |
 | `state.redb` | (v0.21) redb database: block locations and hashes, committed height, and on the `rpc` role the transaction, account-history and receipt indexes; rebuilt from the log by `qchain db rebuild` |
+| `trees.redb`, `keys.dat` | only with `--state-db` (experimental, after v0.21.2): the state trees and accounts' public keys, of a block at most 64 before the newest; rebuilt from the blocks |
 | `STORAGE`, `LOCK` | (v0.21) layout format, chain, role; one process per directory |
 | `consensus.bin` | engine snapshot + locked/valid block bodies for the height in progress; atomically replaced, `fsync`ed |
 | `snapshot.bin` | (v0.20) state after height H and after H−1, every 1,000 blocks; used at start only if both roots match the stored headers |

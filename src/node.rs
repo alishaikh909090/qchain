@@ -905,19 +905,21 @@ impl Node {
             storage_fatal("tip.bin", e);
         }
         crate::failpoint::hit("after_tip", || {});
-        let on_disk = old.and_then(|old| self.mirror_step(&old));
         let item = crate::store::Item {
             stored,
             block: &b,
             receipts: &rs,
         };
-        if let Err(e) = self.store.commit(&[item], on_disk.as_ref()) {
+        if let Err(e) = self.store.commit(&[item]) {
             storage_fatal("state.redb", e);
         }
         crate::failpoint::hit("after_db_commit", || {});
         if n >= 3 {
             // the block is in the log and the database now: memory may drop the oldest one
             self.chain.blocks.note_written(n - 2);
+        }
+        if let Some(old) = old {
+            self.mirror_step(&old);
         }
         if let Some(parent) = parent {
             self.write_snapshot(parent);
@@ -989,24 +991,30 @@ impl Node {
         true
     }
 
-    /// What the tip changed in the state, to be written with it (`--state-db`). Nothing the node decides
-    /// depends on it: if it cannot be right, say so, stop keeping it, and go on.
-    fn mirror_step(&mut self, old: &State) -> Option<crate::mirror::Pending> {
+    /// Take what the tip changed into the state on disk (`--state-db`), after the block itself is on disk.
+    /// Nothing the node decides depends on it: if it cannot be right, say so, stop keeping it, and go on.
+    fn mirror_step(&mut self, old: &State) {
         let tip = &self.chain.tip().header;
-        let h = tip.height;
-        let r =
-            (self.mirror.as_mut()?).step(&self.store, old, &self.chain.state, h, &tip.state_root);
-        match r {
-            Ok(p) => Some(p),
-            Err(e) => {
-                self.log(format!(
-                    "ERROR: STATE-DB OFF at block {h}: {e}. The node goes on with the state in \
-                     memory; the state on disk stays at the block before and is checked and \
-                     written again at the next start. Please report this"
-                ));
-                self.mirror = None;
-                None
-            }
+        let Some(m) = &mut self.mirror else { return };
+        let waited = m.times.waited;
+        if let Err(e) = m.step(old, &self.chain.state, tip.height, &tip.state_root) {
+            let (h, on) = (tip.height, m.written);
+            self.log(format!(
+                "ERROR: STATE-DB OFF at block {h}: {e}. The node goes on with the state in memory; the \
+                 state on disk stays at block {on} or a little after and is checked at the next start. \
+                 Please report this"
+            ));
+            self.mirror = None;
+            return;
+        }
+        let waited = m.times.waited - waited;
+        if waited > Duration::from_millis(100) {
+            let what = format!(
+                "state-db: the disk cannot keep up, block {} waited {} ms for it",
+                tip.height,
+                waited.as_millis()
+            );
+            self.log(what);
         }
     }
 
@@ -1849,6 +1857,7 @@ impl Node {
                     .collect();
                 gaps.sort_unstable();
                 let avg_block_ms = gaps.get(gaps.len() / 2).copied().unwrap_or(0);
+                let ms = |t: Duration| t.as_secs_f64() * 1e3;
                 ok_json(serde_json::json!({
                     "chain_id": self.chain.chain_id,
                     "height": self.chain.height(),
@@ -1867,8 +1876,12 @@ impl Node {
                     "storage_role": self.store.role.name(),
                     "state_db": self.mirror.as_ref().map(|m| serde_json::json!({
                         "height": m.height,
-                        "last_ms": m.last.as_secs_f64() * 1e3,
-                        "slowest_ms": m.slowest.as_secs_f64() * 1e3,
+                        "written": m.written,
+                        "last_ms": ms(m.times.last),
+                        "slowest_ms": ms(m.times.slowest),
+                        "write_last_ms": ms(m.times.write_last),
+                        "write_slowest_ms": ms(m.times.write_slowest),
+                        "waited_ms": ms(m.times.waited),
                     })),
                     "avg_block_ms": avg_block_ms,
                     "faucet": self.faucet.as_ref().map(|f| serde_json::json!({
@@ -2295,7 +2308,7 @@ fn replay_stored(
                 receipts: r,
             })
             .collect();
-        if let Err(e) = store.commit(&items, None) {
+        if let Err(e) = store.commit(&items) {
             storage_fatal("state.redb", e);
         }
         done.clear();
@@ -2417,6 +2430,7 @@ fn restore(
             std::process::exit(3);
         }
     };
+    let mut state_file = open_state_file(data, protocol, o);
     let on = store.on_disk();
     let refuse = |what: String| -> ! {
         eprintln!(
@@ -2515,10 +2529,8 @@ fn restore(
     let usable = stored.saturating_sub(u64::from(tipb.is_none()));
     // the state on disk (--state-db), if it is of block `least` or later
     let from_disk = |least: u64| -> Option<crate::mirror::Loaded> {
-        if !o.state_db || o.verify_all {
-            return None;
-        }
-        let height = store.state_meta()?.height;
+        let file = state_file.as_ref().filter(|_| !o.verify_all)?;
+        let height = file.meta()?.height;
         if height < least {
             return None;
         }
@@ -2530,7 +2542,7 @@ fn restore(
             );
             return None;
         }
-        let l = match crate::mirror::load(&store) {
+        let l = match crate::mirror::load(file) {
             Err(e) => Err(e.to_string()),
             Ok(None) => Err("none".into()),
             Ok(Some(l)) => check_loaded(&l, block_at, usable, &chain.checkpoints).map(|()| l),
@@ -2554,15 +2566,16 @@ fn restore(
                     o.key
                 );
                 // else `Mirror::open`, which compares roots only, could keep it
-                if let Err(e) = store.state_reset(&crate::mirror::TAGS) {
-                    storage_fatal("state.redb", e);
+                if let Err(e) = file.reset() {
+                    storage_fatal(crate::statefile::FILE, e);
                 }
                 None
             }
         }
     };
-    // normally it is of the newest block, or the one before (a crash): then the snapshot is not needed
-    let mut loaded = from_disk(stored.saturating_sub(1).max(1));
+    // normally it is of one of the newest blocks (they are written together, a few at a time): then the
+    // snapshot is not needed
+    let mut loaded = from_disk(stored.saturating_sub(crate::mirror::MAX_LAG + 1).max(1));
     let snap = if o.verify_all || loaded.is_some() || !data.join("snapshot.bin").exists() {
         None
     } else {
@@ -2668,8 +2681,8 @@ fn restore(
             }
         );
         if loaded.take().is_some() {
-            if let Err(e) = store.state_reset(&crate::mirror::TAGS) {
-                storage_fatal("state.redb", e);
+            if let Some(Err(e)) = state_file.as_ref().map(|f| f.reset()) {
+                storage_fatal(crate::statefile::FILE, e);
             }
         } else {
             set_aside_file(data, "snapshot.bin");
@@ -2724,6 +2737,7 @@ fn restore(
             drop(chain);
             drop(reader);
             drop(store);
+            drop(state_file.take());
             let mut c = Chain::from_genesis_protocol(g, protocol);
             c.checkpoints = checkpoints;
             return restore(data, g, protocol, c, o);
@@ -2732,8 +2746,7 @@ fn restore(
     }
     let mirror = open_mirror(
         o,
-        protocol,
-        &store,
+        state_file.as_ref(),
         loaded.as_ref(),
         before.as_ref(),
         &chain,
@@ -2741,17 +2754,14 @@ fn restore(
     (chain, store, mirror)
 }
 
-/// Bring the state on disk to the chain's tip (`--state-db`). `loaded`: the stored state the chain was
-/// started from, if it was; `before`: the state before the tip, if known.
-fn open_mirror(
-    o: &NodeOpts,
+/// The state on disk, if this node keeps one. It holds nothing that is not in the blocks: a broken file is
+/// set aside and started again.
+fn open_state_file(
+    data: &Path,
     protocol: u32,
-    store: &crate::store::Store,
-    loaded: Option<&crate::mirror::Loaded>,
-    before: Option<&State>,
-    chain: &Chain,
-) -> Option<crate::mirror::Mirror> {
-    use crate::mirror::Mirror;
+    o: &NodeOpts,
+) -> Option<Arc<crate::statefile::StateFile>> {
+    use crate::statefile::{FILE, StateFile};
     if !o.state_db {
         return None;
     }
@@ -2762,14 +2772,40 @@ fn open_mirror(
         );
         return None;
     }
+    let mut r = StateFile::open(data);
+    if let Err(e @ crate::statedb::StateErr::Damaged(_)) = &r {
+        println!(
+            "[{}] state on disk not used to start: {e}. It is written again from the blocks",
+            o.key
+        );
+        set_aside_file(data, FILE);
+        r = StateFile::open(data);
+    }
+    match r {
+        Ok(f) => Some(Arc::new(f)),
+        Err(e) => storage_fatal(FILE, e),
+    }
+}
+
+/// Bring the state on disk to the chain's tip (`--state-db`). `loaded`: the stored state the chain was
+/// started from, if it was; `before`: the state before the tip, if known.
+fn open_mirror(
+    o: &NodeOpts,
+    file: Option<&Arc<crate::statefile::StateFile>>,
+    loaded: Option<&crate::mirror::Loaded>,
+    before: Option<&State>,
+    chain: &Chain,
+) -> Option<crate::mirror::Mirror> {
+    use crate::mirror::Mirror;
+    let file = file?;
     let (s, h) = (&chain.state, chain.height());
-    let r = match loaded.map(|l| Mirror::resume(store, l, before, s, h)) {
+    let r = match loaded.map(|l| Mirror::resume(file, l, before, s, h)) {
         Some(Ok(m)) => Ok(m),
         Some(Err(e)) => {
             println!("[{}] state-db: {e}; writing all of it again", o.key);
-            Mirror::open(store, before, s, h)
+            Mirror::open(file, before, s, h)
         }
-        None => Mirror::open(store, before, s, h),
+        None => Mirror::open(file, before, s, h),
     };
     match r {
         Ok((m, what)) => {

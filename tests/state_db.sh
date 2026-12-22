@@ -4,7 +4,10 @@
 # show as different state roots and stop the chain.
 # Checks: both kinds agree on every block; roots compared at every block with no error; restarts reuse
 # what is stored; SIGKILL; running a while without the option and then with it again; `db verify --deep`
-# re-executes the chain and compares; a damaged record is reported by verify, not used by the node.
+# re-executes the chain and compares; a damaged record is reported by verify, not used by the node; so is a
+# broken database file.
+# The state is written a few blocks at a time by another thread, so it may be up to 65 blocks behind the
+# newest block when a node stops (mirror.rs, MAX_LAG); a start executes those again.
 set -u
 export QCHAIN_IDLE_BLOCK_MS=${QCHAIN_IDLE_BLOCK_MS:-1000}
 unset QCHAIN_STATE_DB
@@ -25,6 +28,8 @@ up(){ for _ in $(seq 240); do [ -n "$(get $1 "d['height']")" ] && break; sleep 0
 errs(){ cat $D/log*.txt | grep -c "STATE-DB OFF"; }
 last(){ grep "state-db" $D/log$1.txt | tail -1; }
 from(){ grep -E "state on disk|state snapshot|replayed" $D/log$1.txt | tail -${2:-1}; } # what the last start used
+near(){ local n; n=$(grep "matches the stored blocks" $D/log$1.txt | tail -1 | grep -oE "re-executing the [0-9]+" | grep -oE "[0-9]+$"); [ -n "$n" ] && [ $n -le 65 ]; }
+starts(){ grep -c "matches the stored blocks" $D/log$1.txt; } # starts from the state on disk so far
 verify(){ $B db verify --dir $D --key val$1 --deep > $D/verify$1.txt 2>&1; }
 
 $B init --plaintext --dir $D --validators 4 --wallets alice,bob,carol >/dev/null
@@ -43,9 +48,9 @@ ok "a node without the option has none" "[ \"$(get 2 "d['state_db']")\" = None ]
 echo "restart (SIGTERM) and SIGKILL"
 stop 0; start 0 --state-db; up 0; echo "  $(last 0)"
 echo "  $(from 0)"
-ok "after a normal stop the node starts from the state on disk, no block re-executed" "from 0 | grep -q 'matches the stored blocks.*re-executing the 0 blocks'"
-for k in 1 2 3 4 5; do stop 1 KILL; start 1 --state-db; up 1; echo "  $(grep 'state on disk' $D/log1.txt | tail -1 | cut -c1-150)"
-  grep "state on disk" $D/log1.txt | tail -1 | grep -qE "re-executing the [01] blocks" || { echo "  FAIL: kill $k: not started from the state on disk"; FAILED=1; }; done
+ok "after a normal stop the node starts from the state on disk" "from 0 2 | grep -q 'matches the stored blocks' && near 0"
+for k in 1 2 3 4 5; do was=$(starts 1); stop 1 KILL; start 1 --state-db; up 1; echo "  $(grep 'state on disk' $D/log1.txt | tail -1 | cut -c1-150)"
+  { [ $(starts 1) = $((was+1)) ] && near 1; } || { echo "  FAIL: kill $k: not started from the state on disk"; FAILED=1; }; done
 kill $LOAD; wait $LOAD 2>/dev/null; sleep 2
 $B upgrade --dir $D --node $(N 0) --from bob --contract t --wasm contracts/build/counter.wasm > $D/upgrade.txt 2>&1
 ok "contract upgraded to other code" "grep -q 'contract SUCCEEDED' $D/upgrade.txt"
@@ -60,7 +65,8 @@ kill $LOAD; wait $LOAD 2>/dev/null; sleep 4
 tips=$(for i in 0 1 2 3; do get $i "d['height']"; done | sort -n | tr '\n' ' ')
 echo "contract calls that succeeded: $(grep -c 'contract SUCCEEDED' $D/calls.txt)"
 ok "contract calls ran" "[ $(grep -c 'contract SUCCEEDED' $D/calls.txt) -ge 10 ]"
-echo "heights: $tips  slowest step: $(get 0 "d['state_db']['slowest_ms']") ms"
+echo "heights: $tips  state: $(get 0 "d['state_db']")"
+ok "the state on disk is at most 65 blocks behind, and blocks did not wait for it" "[ \"$(get 0 "d['height']-d['state_db']['written']<=65 and d['state_db']['waited_ms']<100")\" = True ]"
 ok "all four at the same height (within one block)" "[ $(echo $tips | awk '{print $4-$1}') -le 1 ]"
 ok "no node switched the state on disk off" "[ $(errs) = 0 ]"
 for i in 0 1 2 3; do stop $i; done
@@ -82,6 +88,21 @@ start 0 --state-db; for i in 1 2 3; do start $i; done; up 0; echo "  $(from 0 2 
 ok "the node does not start from it, and writes the state again" "grep -q 'state on disk not used to start: stored state is damaged' $D/log0.txt && last 0 | grep -q 'wrote'"
 for i in 0 1 2 3; do stop $i; done; verify 0; rc=$?
 ok "clean again" "[ $rc = 0 ] && grep -q 'state on disk equals' $D/verify0.txt"
+echo "the database file itself broken: cut to half, then random bytes"
+for how in cut random; do
+  if [ $how = cut ]; then truncate -s $(( $(stat -c %s $D/node-val1/trees.redb) / 2 )) $D/node-val1/trees.redb
+  else python3 - $D/node-val1/trees.redb <<'PY'
+import os,random,sys
+random.seed(3); n=os.path.getsize(sys.argv[1]); f=open(sys.argv[1],'r+b')
+for _ in range(200): f.seek(random.randrange(n)); f.write(os.urandom(1))
+PY
+  fi
+  verify 1; rc=$?; ok "$how: verify reports it" "[ $rc = 1 ] && grep -q 'PROBLEM.*state-db' $D/verify1.txt"
+  start 1 --state-db; for i in 0 2 3; do start $i; done; up 1; echo "  $(grep 'not used to start' $D/log1.txt | tail -1 | cut -c1-150)"; echo "  $(last 1)"
+  ok "$how: the node starts, and writes the state again" "last 1 | grep -q 'none stored yet; wrote' && grep -q 'not used to start' $D/log1.txt"
+  for i in 0 1 2 3; do stop $i; done; verify 1; rc=$?
+  ok "$how: clean again" "[ $rc = 0 ] && grep -q 'state on disk equals' $D/verify1.txt"
+done
 ok "no node switched the state on disk off at any time" "[ $(errs) = 0 ]"
 [ $FAILED = 0 ] && echo "STATE DB: ALL PASS" || echo "STATE DB: FAILED"
 exit $FAILED

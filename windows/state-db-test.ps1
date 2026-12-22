@@ -79,7 +79,8 @@ for ($r = 1; $r -le 5; $r++) {
     WaitUp 1
     $line = (Select-String -Path $o -Pattern 'state on disk' | Select-Object -First 1).Line
     Say "    $line"
-    Check ($line -match 're-executing the [01] blocks') "kill ${r}: started from the state on disk"
+    # the state is written up to 65 blocks behind the newest block (mirror.rs, MAX_LAG)
+    Check ($line -match 'matches the stored blocks.*re-executing the (\d+) blocks' -and [int]$Matches[1] -le 65) "kill ${r}: started from the state on disk"
     $null = Q "call --dir `"$D`" --node 127.0.0.1:9791 --from alice --contract t --method transfer --arg addr:bob --arg u64:$r"
     Check ($script:Out -match 'contract SUCCEEDED') "kill ${r}: a contract call through it is finalized"
 }

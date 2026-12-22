@@ -7,9 +7,10 @@
 use qchain::chain::{Account, State, state_root};
 use qchain::crypto::{address_of, sha3};
 use qchain::mirror::{Mirror, load};
-use qchain::store::{Role, Store};
+use qchain::statefile::StateFile;
+use std::io::Write;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 fn mix(mut x: u64) -> u64 {
     x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -23,6 +24,9 @@ fn rss() -> f64 {
         .find(|l| l.starts_with("VmRSS"))
         .and_then(|l| l.split_whitespace().nth(1)?.parse::<f64>().ok())
         .map_or(0.0, |kb| kb / 1024.0)
+}
+fn ms(t: Duration) -> f64 {
+    t.as_secs_f64() * 1e3
 }
 fn show(name: &str, v: &mut [f64]) {
     v.sort_by(|a, b| a.partial_cmp(b).unwrap());
@@ -97,19 +101,20 @@ fn main() {
     drop(ks);
     state_root(&s);
     let in_memory = rss();
-    let store = Store::open(
-        std::path::Path::new(dir),
-        7,
-        [9; 32],
-        Some(Role::Validator),
-        true,
-    )
-    .unwrap();
+    let d = std::path::Path::new(dir);
+    let file = Arc::new(StateFile::open(d).unwrap());
     let t = Instant::now();
-    let (mut m, _) = Mirror::open(&store, None, &s, 1).unwrap();
+    let (mut m, _) = Mirror::open(&file, None, &s, 1).unwrap();
     println!("write the whole state: {:.1} s", t.elapsed().as_secs_f64());
-    let (mut step, mut save) = (vec![], vec![]);
+    // --pace: a block every so many ms, as on a chain; 0: as fast as it goes
+    let pace = Duration::from_millis(arg("--pace", 0));
+    // what a block itself puts on disk before its state: here 8 KiB appended to a file and synced
+    let mut log = std::fs::File::create(d.join("blocklog")).unwrap();
+    let (mut own, mut step, mut writes_ms) = (vec![], vec![], vec![]);
+    qchain::dbfile::stats();
+    let start = Instant::now();
     for h in 2..2 + blocks {
+        std::thread::sleep((pace * (h - 2) as u32).saturating_sub(start.elapsed()));
         let before = s.clone();
         for j in 0..changes {
             let x = s.accounts.get_mut(&addr(mix(h << 32 | j) % n)).unwrap();
@@ -126,35 +131,54 @@ fn main() {
         }
         let root = state_root(&s);
         let t = Instant::now();
-        let p = m.step(&store, &before, &s, h, &root).unwrap();
-        step.push(t.elapsed().as_secs_f64() * 1e3);
+        log.write_all(&[h as u8; 8192]).unwrap();
+        log.sync_data().unwrap();
+        own.push(ms(t.elapsed()));
         let t = Instant::now();
-        store.state_write(&p.trees, Some(&p.meta)).unwrap();
-        save.push(t.elapsed().as_secs_f64() * 1e3);
+        let written = m.written;
+        m.step(&before, &s, h, &root).unwrap();
+        step.push(ms(t.elapsed()));
+        if m.written > written {
+            writes_ms.push(ms(m.times.write_last));
+        }
     }
-    show("each block: compute and compare the roots", &mut step);
-    show("each block: save", &mut save);
+    let end = (m.height, m.written);
+    m.flush().unwrap();
+    writes_ms.push(ms(m.times.write_last));
+    show("block log, 8 KiB and sync, each block", &mut own);
+    show(
+        "state, each block (roots compared; no wait for the disk)",
+        &mut step,
+    );
+    println!(
+        "  of it waiting for the writer: {:.0} ms in all",
+        ms(m.times.waited)
+    );
+    show("writing the state, other thread", &mut writes_ms);
+    println!(
+        "  {} writes; at the last block, {}, the disk was at block {}",
+        writes_ms.len(),
+        end.0,
+        end.1
+    );
+    let ops: Vec<String> = (qchain::dbfile::stats().iter())
+        .map(|(n, s)| format!("{n} {s}"))
+        .collect();
+    println!("  file operations: {}", ops.join("; "));
     let size = |f: &str| std::fs::metadata(format!("{dir}/{f}")).unwrap().len() as f64 / 1e9;
     println!(
-        "state.redb {:.2} GB, keys.dat {:.2} GB",
-        size("state.redb"),
+        "trees.redb {:.2} GB, keys.dat {:.2} GB",
+        size("trees.redb"),
         size("keys.dat")
     );
     if in_memory > 0.0 {
         // /proc/self/status: Linux only
         println!("memory with the state in it, before the disk was used: {in_memory:.0} MiB");
     }
-    drop((m, store));
-    let store = Store::open(
-        std::path::Path::new(dir),
-        7,
-        [9; 32],
-        Some(Role::Validator),
-        true,
-    )
-    .unwrap();
+    drop((m, file));
+    let file = StateFile::open(d).unwrap();
     let t = Instant::now();
-    let l = load(&store).unwrap().unwrap();
+    let l = load(&file).unwrap().unwrap();
     println!(
         "load and check at a start: {:.1} s",
         t.elapsed().as_secs_f64()

@@ -16,6 +16,8 @@ use crate::node::{
     MAX_TORN_TAIL, append_record, load_genesis_protocol, read_record, scan_blocks, set_aside_file,
     write_tip,
 };
+use crate::statedb::StateErr;
+use crate::statefile::StateFile;
 use crate::store::{Item, Role, StorageFile, Store, Tail};
 use std::collections::HashSet;
 use std::fs;
@@ -158,7 +160,7 @@ pub fn migrate(dir: &Path, key: &str, role: Role) -> Result<(), String> {
                 receipts: r,
             })
             .collect();
-        store.commit(&items, None).map_err(|e| e.to_string())?;
+        store.commit(&items).map_err(|e| e.to_string())?;
         for (s, _, _) in done.iter() {
             if let Some((h, _)) = s {
                 chain.blocks.note_written(*h as usize);
@@ -403,7 +405,13 @@ pub fn verify(dir: &Path, key: &str, deep: bool) -> Result<usize, String> {
     println!("transactions: {txs}, no duplicate ids or (sender, nonce) pairs unless listed above");
     // state kept on disk (--state-db)
     let mut parent_root = None;
-    let mut on_disk = match crate::mirror::verify(&store) {
+    let state_file = StateFile::open_existing(&data);
+    let checked = match &state_file {
+        Ok(None) => Ok(None),
+        Ok(Some(f)) => crate::mirror::verify(f),
+        Err(e) => Err(StateErr::Damaged(e.to_string())),
+    };
+    let mut on_disk = match checked {
         Ok(None) => None,
         Ok(Some(v)) => {
             println!(
@@ -414,8 +422,8 @@ pub fn verify(dir: &Path, key: &str, deep: bool) -> Result<usize, String> {
             );
             if v.height != store.committed_height() {
                 println!(
-                    "  note: the database is at block {}; the next start with --state-db writes the \
-                     state again",
+                    "  note: the database is at block {}; the next start with --state-db executes the \
+                     blocks after it (the state is written a few blocks at a time)",
                     store.committed_height()
                 );
             }
@@ -498,7 +506,8 @@ pub fn verify(dir: &Path, key: &str, deep: bool) -> Result<usize, String> {
             }
             if let Some((_, root)) = on_disk.take_if(|(h, _)| *h == bh) {
                 // what a start would load, compared in full, not only by its root
-                let same = match crate::mirror::load(&store) {
+                let file = state_file.as_ref().ok().and_then(Option::as_ref);
+                let same = match crate::mirror::load(file.expect("verified above")) {
                     Ok(Some(l)) => l.state == chain.state && l.parent_active == chain.prev_active,
                     Ok(None) => false,
                     Err(e) => {
@@ -568,8 +577,9 @@ pub fn export_legacy(dir: &Path, key: &str) -> Result<(), String> {
     fs::rename(&tmp, data.join("blocks.bin")).map_err(|e| e.to_string())?;
     drop(store);
     let aside = data.join(format!("layout-v0.21-{}", crate::node::now_ms_pub()));
-    for n in ["STORAGE", "state.redb", "blocks", crate::mirror::KEY_FILE] {
-        if n == crate::mirror::KEY_FILE && !data.join(n).exists() {
+    let state = [crate::statefile::FILE, crate::mirror::KEY_FILE];
+    for n in ["STORAGE", "state.redb", "blocks"].iter().chain(&state) {
+        if state.contains(n) && !data.join(n).exists() {
             continue; // only with --state-db
         }
         move_into(&data, n, &aside)?;
@@ -614,7 +624,9 @@ pub fn rebuild(dir: &Path, key: &str) -> Result<(), String> {
         let _l = crate::store::lock(&data)?;
     }
     set_aside_file(&data, "state.redb");
-    set_aside_file(&data, crate::mirror::KEY_FILE); // it belongs to that database
+    // the state on disk is made from the same blocks: it is written again too
+    set_aside_file(&data, crate::statefile::FILE);
+    set_aside_file(&data, crate::mirror::KEY_FILE);
     set_aside_file(&data, "snapshot.bin");
     let store = Store::recreate_db(&data, Some(restore))?;
     let mut locs = vec![];

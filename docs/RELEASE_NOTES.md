@@ -14,14 +14,19 @@ Not audited. Consensus, block encoding, wire format and storage unchanged. v0.21
   whole state on disk: accounts, validators, delegations, contracts, their code and storage. At every block
   it compares each tree's root with the state in memory, and the state root with the block's header. A
   difference is logged and switches it off; while it runs the node works from memory. At start it loads
-  the state from disk instead of re-executing blocks, only if every record checks out and the state root is
+  the state from disk and re-executes only the blocks after it, only if every record checks out and the state root is
   the one in the stored block's header; otherwise it discards it and starts as before. `qchain db verify` checks
   it. Live test: `tests/state_db.sh` (20,032 transfers, contract calls and an upgrade, restarts, SIGKILLs).
   Also passed with it on: `testnet-contracts`, `testnet-delegate`, `testnet-byzantine`, `testnet-recovery`,
   `storage_crash.sh` (with a new stop point after public keys are written), 40 random kills and 30 simulated
   power cuts. A directory with this data still works with v0.21.2.
-  On Windows `windows/state-db-test.bat` passed (small 3-validator chain, 5 kills), but some blocks full of
-  storage writes took over 5 s to save in its benchmark (STORAGE.md, open before step 5).
+  On Windows `windows/state-db-test.bat` passed (small 3-validator chain, 5 kills).
+- **The state is written by another thread, up to 16 blocks at a time, to its own file (`trees.redb`).** On the
+  laptop some blocks had taken 3 to 5.5 s to save, because its SSD now and then takes seconds to sync. Blocks no
+  longer wait for that: with a block a second and one sync of 6.6 s, none did. A restart re-executes the
+  blocks after the stored state, at most 65. Details in STORAGE.md, numbers in BENCHMARKS.md.
+- **Windows, every node:** database files are marked sparse and synced through their own handle
+  (`src/dbfile.rs`). A write after the file had grown could take 2.2 s, a read during a sync 7 s.
 - **Fix:** `examples/blockcache_mem.rs` used a glibc function, so a plain `cargo test` or
   `cargo build --examples` failed to link on Windows. It now builds there and says it needs Linux.
 - **Building a tree for a new or loaded map** is faster (one hash per node); roots are unchanged. This speeds

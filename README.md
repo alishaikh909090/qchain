@@ -72,6 +72,7 @@ Closes the long-range attack: old validators who unstaked could secretly sign a 
     sudo CUTS=90 bash tests/storage_powercut.sh   # simulated power cuts on a custom FUSE fs (Linux only; not real hardware): docs/POWER_LOSS.md
     ROLE0=rpc bash tests/memory_plateau.sh   # node memory under sustained load, per role
     windows\migrate-test.bat          # Windows: migration test on copies of the laptop's chain folders
+    windows\disk-test.bat             # Windows: how long a block waits for its state on this disk, then state-db-test
     windows\state-db-test.bat         # Windows: --state-db on a new local test chain, with kills and a benchmark
     qchain db verify --dir <dir> --key <key> [--deep]  # check a stopped node's files (also: db migrate, export-legacy, rebuild)
     OLD=<v0.19.2 binary> ./testnet-idle.sh   # 30 s idle blocks, instant wake on a tx, mixed v0.19.2 network

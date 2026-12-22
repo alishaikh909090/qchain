@@ -173,7 +173,7 @@ wire format do not change: a node with state on disk and one with it in memory m
 Rules it follows:
 
 - Computing a root writes nothing. `apply` returns the changes, so a proposal can be executed and dropped.
-  `write` puts a final block's changes into the caller's transaction, together with the block's height.
+  `write` puts the changes of final blocks into the caller's transaction, together with their height.
 - Every record has a CRC32C over its key and value. Each record read is also hashed and compared with its
   parent, up to the root. A mismatch or a missing record is an error, never "no such account".
 - A public key read back must hash to its account's address.
@@ -184,12 +184,19 @@ Rules it follows:
 test the storage on live nodes; it saves no memory yet and uses more disk.
 
 - **Stored:** the nine trees of the state root (accounts, validators, delegations, two reward indexes, signing
-  records, contracts, contract code, contract storage), and `state_rest` in `meta`: the other fields the
+  records, contracts, contract code, contract storage), and the "rest": the other fields the
   root covers, in the bytes it hashes. The state root can be computed from these alone.
 - **At every block** what changed is taken from the two in-memory states and applied to the stored trees.
   Each tree's root is compared with the one in memory, and the whole with the state root in the block's
-  header. New public keys are synced to `keys.dat`; everything else is committed in the same database
-  transaction as the block.
+  header. This happens after the block itself is on disk.
+- **Written a few blocks at a time, by another thread.** The changes collect in memory. Every 16 blocks, or
+  about 64 MB, one transaction writes them: first new public keys are synced to `keys.dat`, then the trees
+  and the height they are of are committed to `trees.redb`. So a block does not wait for the state to be
+  synced (see "Why another thread" below). The stored state is of one block, at most 64 before the newest
+  one, never after it. If the disk cannot keep up, at 64 blocks or about 192 MB the next block waits for it.
+- **`trees.redb` is a file of its own.** redb allows one writer per database; in `state.redb` the next block's
+  commit would wait for the state. `state.redb` is as in v0.21.2. If `trees.redb` is broken, the node sets
+  it aside in `quarantine/` and writes the state again: it holds nothing that is not in the blocks.
 - **If a root differs or a stored record is bad**, the node logs `ERROR: STATE-DB OFF`, stops writing the
   state and goes on from memory. Nothing it signs or decides depends on the stored state.
 - **At start** the node loads its state from here instead of re-executing blocks since the last snapshot.
@@ -197,35 +204,48 @@ test the storage on live nodes; it saves no memory yet and uses more disk.
   2. The state root is computed again from what was loaded. It must be the one in the header of the stored,
      certified block of that height, and trusted checkpoints must match: the same rule as for `snapshot.bin`.
   3. The validators that certified that block come from the state before it. Instead of that whole state,
-     `state_parent` holds its tree roots, `state_rest`, and the validators the block changed. The validators
+     the stored state holds its tree roots, its "rest", and the validators the block changed. The validators
      before the block are rebuilt from it, and must give the state root in the header before.
-  4. Blocks after it (normally none, one after some crashes) are re-executed, and what they changed is
-     written at once.
+  4. Blocks after it (at most 65) are re-executed, and what they changed is written at once.
 
   If anything does not fit, the stored state is discarded, the node starts from its snapshot or genesis as
   without the option, and writes the state again. `--verify-all` does not use it.
 - `qchain db verify` checks every stored record, public key and contract code, compares the root with the
-  block's header, and with `--deep` with the re-executed chain. `db rebuild` sets `keys.dat` aside with the
-  database.
-- `/api/status` shows `state_db`: the height, and how long the last and slowest block took here.
-- **Older versions:** v0.21.2 was started on a directory with these tables. It ran and ignored them, and the
-  next start of the new version wrote the state again.
+  block's header, and with `--deep` with the re-executed chain. `db rebuild` sets `trees.redb` and
+  `keys.dat` aside with the database, and `db export-legacy` moves them away with the rest.
+- `/api/status` shows `state_db`: the height, the height on disk (`written`), the last and slowest time to
+  compare the roots and to write, and how long blocks have waited for the writer (`waited_ms`).
+- **Directories from development builds** before this change have the state in `state.redb` instead. It is not
+  read any more; the state is written again. `db rebuild` gets rid of the unused tables.
 
 Sizes and times are in BENCHMARKS.md, "`--state-db` with a large state". Not covered yet: a live chain with
 much contract storage.
 
-**On Windows** (`windows/state-db-test.bat`, on a new 3-validator chain on the laptop, source `06af2a5`): all
-checks passed. The 16 storage unit tests; transfers, a contract deployed and called; one validator killed 5
-times, each time started from the state on disk with no block re-executed; `db verify --deep` clean on all three.
-That chain was tiny (31 blocks, 5 accounts, 4 storage entries). Power loss and a large live chain were not
-tested there.
+**On Windows** (`windows/state-db-test.bat`, on a new 3-validator chain on the laptop): all checks passed. The
+17 storage unit tests; transfers, a contract deployed and called; one validator killed 5 times, each time
+started from the state on disk; `db verify --deep` clean on all three. That chain was tiny (32 blocks, 5
+accounts, 4 storage entries). Power loss and a large live chain were not tested there.
+
+**Why another thread.** With the state written in the block's own transaction, some blocks on the laptop took 3
+to 5.5 s to save, with a block time of 1 s. `windows/disk-test.bat` showed three causes:
+
+1. **The SSD.** Syncing the state there takes 0.1 to 0.5 s and now and then 2 to 7 s (3.1 s once for 6 MB). Nothing the node does
+   makes that faster, so blocks must not wait for it: hence the other thread and the separate file.
+2. **A file that grows.** redb doubles the file; Windows then fills everything up to the place written with
+   zeros first, on disk, while the write waits (up to 2.2 s seen). The file is now marked sparse, and the
+   slowest write is a few milliseconds (`src/dbfile.rs`).
+3. **One handle.** Windows runs one operation at a time per file handle, so reading the trees waited for the
+   sync going on in the other thread (a 7.1 s read during a 7.3 s sync). The sync now has its own handle.
+
+The block's own data (the block log, `tip.bin`, `state.redb`) is synced before the block counts as final, as
+before. On a disk that stalls, that still takes as long as the disk takes.
 
 Open before step 5:
 
 - Loading reads the whole state: about 15 s for 1M accounts. On a short chain that is slower than re-executing
   it. Step 5 is to not load it at all.
-- A block full of storage writes takes about 0.6 s here with 1M entries stored, on top of executing it.
-- On the Windows laptop at least two of 30 such blocks took over 5 s to save (200,000 entries stored; at most
-  0.26 s on the cloud machine). The cause is not known yet.
-- `state.redb` is checked in full at every open (v0.21.1, F45). That is fast now, but reads the whole file,
-  which will be gigabytes with state in it. It needs another way to catch a damaged file without a panic.
+- Computing the roots for a block full of storage writes takes 0.2 to 0.3 s with 200,000 to 440,000 entries
+  stored, on top of executing it, and the block does wait for that.
+- `trees.redb` is checked in full at every open, as `state.redb` is (F45). With gigabytes of state that takes
+  too long. It needs another way to catch a damaged file without a panic.
+- With `--state-db` there are two databases, each with its own page cache (`--db-cache-mb`).

@@ -2,10 +2,17 @@
 //! off by default, protocol 3 only).
 //!
 //! While the node runs, the state in memory stays the one it uses: blocks are executed and checked against
-//! it. This writes the same state through `statedb` in the same database transaction as the block, and
-//! compares the root of every tree, and the state root in the block's header, at every block. A
-//! difference, or any error reading the stored trees, is a bug or damage: it is logged, the mirror is
+//! it. After each block is committed this applies the same changes to the trees through `statedb` and
+//! compares the root of every tree, and the state root in the block's header. A difference, or any error
+//! reading or writing the stored trees, is a bug, damage or a failing disk: it is logged, the mirror is
 //! switched off until the next start, and the node goes on from memory.
+//!
+//! The changes of a block are not written at once. They collect in memory (`Batch`), and every
+//! `FLUSH_BLOCKS` blocks or `FLUSH_BYTES` another thread writes them in one transaction, so a block does
+//! not wait for the disk to sync the state. Reading goes through the changes not yet written
+//! (`statedb::Layer`). The stored state is of one block, at most `MAX_LAG` before the newest; a restart
+//! re-executes the blocks after it. If the disk cannot keep up, blocks do wait: never more than `MAX_LAG`
+//! blocks or `MAX_BYTES` are held.
 //!
 //! Stored: the nine trees of the state root (accounts, validators, delegations, reward indexes, signing
 //! records, contracts, code, contract storage) and `state_rest`, everything else the root covers, in the
@@ -19,7 +26,7 @@
 //! not used: the node starts from its snapshot or genesis as without the option, and writes the state
 //! here again.
 //!
-//! Files: the `state_*` tables in `state.redb`, and `keys.dat` (accounts' public keys).
+//! Files: `trees.redb` (statefile.rs) and `keys.dat` (accounts' public keys).
 
 use crate::chain::{
     Account, SignWindow, State, Unbond, ValInfo, Validators, rest_v3, root_v3, select_active,
@@ -28,11 +35,13 @@ use crate::chain::{
 use crate::crypto::{Address, Hash, sha3};
 use crate::smt::{Leaf, TMap, tree_key};
 use crate::statedb::{
-    self, ACCOUNTS_TAG, AccountRec, Changes, Entry, KeyFile, Source, StateErr, View,
+    self, ACCOUNTS_TAG, AccountRec, Changes, Entry, KeyFile, Layer, Source, StateErr, View,
 };
-use crate::store::Store;
+use crate::statefile::StateFile;
 use serde::{Serialize, de::DeserializeOwned};
 use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 pub const KEY_FILE: &str = "keys.dat";
@@ -54,9 +63,16 @@ const STORAGE_TAG: u8 = 9;
 /// Most entries, and about most bytes, per transaction when the whole state is written.
 const BATCH: usize = 20_000;
 const BATCH_BYTES: usize = 16 << 20;
+/// Changes are handed to the writer after this many blocks (`QCHAIN_STATE_FLUSH_BLOCKS`, for tests) ...
+const FLUSH_BLOCKS: u64 = 16;
+/// ... or about this many bytes, whichever comes first, unless it is still writing the ones before.
+const FLUSH_BYTES: usize = 64 << 20;
+/// Most blocks, and about most bytes, waiting while the writer is busy; then the next block waits for it.
+pub const MAX_LAG: u64 = 64;
+const MAX_BYTES: usize = 192 << 20;
 
 /// What a stored state is of.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct StateMeta {
     pub height: u64,
     /// public keys in the key file, all synced
@@ -107,18 +123,52 @@ impl Parent {
     }
 }
 
-/// The state after one block, ready to be written with it (`Store::commit`).
-pub struct Pending {
-    pub trees: Vec<(u8, Changes)>,
-    pub meta: StateMeta,
+/// Changes of one or more blocks in a row, not yet on disk.
+struct Batch {
+    /// by position in `TAGS`
+    trees: Vec<Changes>,
+    meta: StateMeta,
+    blocks: u64,
+    bytes: usize,
 }
 
+/// What the writer returns: how long it took.
+type Writing = (Arc<Batch>, JoinHandle<Result<Duration, StateErr>>);
+
 pub struct Mirror {
+    file: Arc<StateFile>,
     keys: KeyFile,
+    /// the newest block whose changes are here, on disk or not
     pub height: u64,
-    /// time the last block and the slowest one took here (without the database commit)
+    /// the block the state on disk is of
+    pub written: u64,
+    /// changes the writer has not been given yet
+    waiting: Option<Batch>,
+    writing: Option<Writing>,
+    flush_blocks: u64,
+    pub times: Times,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Times {
+    /// computing and comparing the roots: the last block, the slowest one
     pub last: Duration,
     pub slowest: Duration,
+    /// writing to disk, on the other thread: the last time, the slowest
+    pub write_last: Duration,
+    pub write_slowest: Duration,
+    /// how long blocks had to wait for the writer, in all
+    pub waited: Duration,
+}
+
+impl Drop for Mirror {
+    /// Let a write that has begun finish, so the files can be opened again. What was not handed over yet is
+    /// in the blocks.
+    fn drop(&mut self) {
+        if let Some((_, t)) = self.writing.take() {
+            let _ = t.join();
+        }
+    }
 }
 
 type Updates = BTreeMap<Hash, Option<Entry>>;
@@ -230,9 +280,9 @@ fn other_updates(old: &State, new: &State) -> Vec<(u8, Updates, Hash)> {
 }
 
 /// The state root of the stored state.
-fn stored_root(store: &Store, rest: &[u8]) -> Result<Hash, StateErr> {
+fn stored_root(file: &StateFile, rest: &[u8]) -> Result<Hash, StateErr> {
     let mut roots = [[0; 32]; 9];
-    for (r, v) in roots.iter_mut().zip(store.state_views(&TAGS)?) {
+    for (r, v) in roots.iter_mut().zip(file.views(&TAGS)?) {
         *r = statedb::root_hash(&v)?;
     }
     Ok(root_v3(&roots, rest))
@@ -243,19 +293,19 @@ impl Mirror {
     /// block `height`: nothing to do if that is the same block, else what changed is written at once.
     /// `before`: the state before block `height`.
     pub fn resume(
-        store: &Store,
+        file: &Arc<StateFile>,
         from: &Loaded,
         before: Option<&State>,
         s: &State,
         height: u64,
     ) -> Result<(Mirror, String), StateErr> {
-        let keys = KeyFile::open(&store.dir().join(KEY_FILE), from.keys)?;
-        let mut m = Mirror::with(keys, from.height);
+        let keys = KeyFile::open(&file.key_path(), from.keys)?;
+        let mut m = Mirror::with(file, keys, from.height);
         if from.height == height {
             return Ok((m, "up to date".into()));
         }
-        let p = m.advance(store, &from.state, before, s, height, &state_root(s))?;
-        store.state_write(&p.trees, Some(&p.meta))?;
+        m.advance(&from.state, before, s, height, &state_root(s))?;
+        m.flush()?;
         let what = format!("brought up from block {}", from.height);
         Ok((m, what))
     }
@@ -264,12 +314,12 @@ impl Mirror {
     /// is that state, else write all of it. `before`: the state before that block, if known. Returns the
     /// mirror and what was done, for the log.
     pub fn open(
-        store: &Store,
+        file: &Arc<StateFile>,
         before: Option<&State>,
         s: &State,
         height: u64,
     ) -> Result<(Mirror, String), StateErr> {
-        let path = store.dir().join(KEY_FILE);
+        let path = file.key_path();
         let sizes = || {
             format!(
                 "{} accounts, {} contracts",
@@ -277,24 +327,24 @@ impl Mirror {
                 s.v3.contracts.len()
             )
         };
-        let why = match store.state_meta() {
+        let why = match file.meta() {
             None => "none stored yet".to_string(),
             Some(m) if m.height != height => format!("the stored state is of block {}", m.height),
-            Some(m) => match stored_root(store, &m.rest) {
+            Some(m) => match stored_root(file, &m.rest) {
                 Err(e) => e.to_string(),
                 Ok(r) if r != state_root(s) => "the stored state has another root".into(),
                 Ok(_) => match KeyFile::open(&path, m.keys) {
                     Err(e) => e.to_string(),
                     Ok(keys) => {
                         let what = format!("{}, up to date", sizes());
-                        return Ok((Mirror::with(keys, height), what));
+                        return Ok((Mirror::with(file, keys, height), what));
                     }
                 },
             },
         };
         // write all of it again. First the database forgets the old state (and the keys it refers
         // to), then the key file is emptied: a stop at any point leaves "none stored yet"
-        store.state_reset(&TAGS)?;
+        file.reset()?;
         let mut keys = match KeyFile::open(&path, 0) {
             Ok(k) => k,
             Err(StateErr::Damaged(_)) => {
@@ -309,14 +359,14 @@ impl Mirror {
             (s.accounts.keys().map(|a| (AccountRec::tree_key(a), a))).collect();
         order.sort_unstable();
         for part in order.chunks(BATCH) {
-            let view = store.state_views(&[ACCOUNTS_TAG])?.remove(0);
+            let view = file.views(&[ACCOUNTS_TAG])?.remove(0);
             let mut ups = Updates::new();
             for (_, a) in part {
                 let (k, e) = account_update(&view, &mut keys, a, s.accounts.get(a))?;
                 ups.insert(k, e);
             }
             keys.sync()?;
-            store.state_write(&[(ACCOUNTS_TAG, statedb::apply(&view, &ups)?)], None)?;
+            file.write([(ACCOUNTS_TAG, &statedb::apply(&view, &ups)?)], None)?;
         }
         drop(order);
         for (tag, ups, _) in other_updates(&State::default(), s) {
@@ -330,12 +380,12 @@ impl Mirror {
                     bytes += e.as_ref().map_or(0, |e| e.1.len());
                     part.insert(k, e);
                 }
-                let view = store.state_views(&[tag])?.remove(0);
-                store.state_write(&[(tag, statedb::apply(&view, &part)?)], None)?;
+                let view = file.views(&[tag])?.remove(0);
+                file.write([(tag, &statedb::apply(&view, &part)?)], None)?;
             }
         }
         let rest = rest_v3(s);
-        if stored_root(store, &rest)? != state_root(s) {
+        if stored_root(file, &rest)? != state_root(s) {
             return Err(StateErr::Damaged(
                 "the state just written has another root than the one in memory".into(),
             ));
@@ -346,67 +396,96 @@ impl Mirror {
             rest,
             parent: before.map(|b| Parent::of(b, s)),
         };
-        store.state_write(&[], Some(&meta))?;
+        file.write([], Some(&meta))?;
         let what = format!(
             "{why}; wrote {} in {:.1} s",
             sizes(),
             t.elapsed().as_secs_f64()
         );
-        Ok((Mirror::with(keys, height), what))
+        Ok((Mirror::with(file, keys, height), what))
     }
 
-    fn with(keys: KeyFile, height: u64) -> Mirror {
+    fn with(file: &Arc<StateFile>, keys: KeyFile, height: u64) -> Mirror {
+        let n = std::env::var("QCHAIN_STATE_FLUSH_BLOCKS").ok();
+        let n = n.and_then(|n| n.parse().ok()).unwrap_or(FLUSH_BLOCKS);
         Mirror {
+            file: file.clone(),
             keys,
             height,
-            last: Duration::ZERO,
-            slowest: Duration::ZERO,
+            written: height,
+            waiting: None,
+            writing: None,
+            flush_blocks: n.clamp(1, MAX_LAG),
+            times: Times::default(),
         }
     }
 
-    /// What block `height` changed, from the states before and after it. Compares every tree's root
+    /// Take in what block `height` changed, from the states before and after it. Compares every tree's root
     /// with the one in memory, and the whole with `header_root`, the state root in the block's header.
-    /// Writes nothing but new public keys. The caller commits the result with the block.
+    /// To be called when the block itself is on disk: from here on the writer may write its state.
     pub fn step(
         &mut self,
-        store: &Store,
         before: &State,
         after: &State,
         height: u64,
         header_root: &Hash,
-    ) -> Result<Pending, StateErr> {
+    ) -> Result<(), StateErr> {
         if height != self.height + 1 {
             return Err(StateErr::Damaged(format!(
                 "block {height} after the state of block {}",
                 self.height
             )));
         }
-        self.advance(store, before, Some(before), after, height, header_root)
+        self.advance(before, Some(before), after, height, header_root)?;
+        self.hand_over()
     }
 
-    /// As `step`, from the stored state `from` over any number of blocks; `before` is the state before
-    /// the last of them.
+    /// As `step`, from the state `from`, of block `self.height`, over any number of blocks; `before` is the
+    /// state before the last of them. Writes nothing but new public keys.
     fn advance(
         &mut self,
-        store: &Store,
         from: &State,
         before: Option<&State>,
         after: &State,
         height: u64,
         header_root: &Hash,
-    ) -> Result<Pending, StateErr> {
+    ) -> Result<(), StateErr> {
         let t = Instant::now();
-        let views = store.state_views(&TAGS)?;
-        let mut accounts = Updates::new();
-        for (a, x) in after.accounts.changed_since(&from.accounts) {
-            let (k, e) = account_update(&views[0], &mut self.keys, a, x)?;
-            accounts.insert(k, e);
-        }
-        let mut all = vec![(ACCOUNTS_TAG, accounts, after.accounts.root())];
-        all.extend(other_updates(from, after));
+        self.finished(false)?;
+        // what a batch being written changed is on top of these whether or not they show it already
+        let views = self.file.views(&TAGS)?;
+        let mut other = other_updates(from, after).into_iter();
         let (mut trees, mut roots) = (vec![], [[0; 32]; 9]);
-        for (i, (tag, ups, want)) in all.into_iter().enumerate() {
-            let c = statedb::apply(&views[i], &ups)?;
+        for (i, view) in views.iter().enumerate() {
+            let (lower, upper);
+            let mut src: &dyn Source = view;
+            if let Some((b, _)) = &self.writing {
+                lower = Layer {
+                    under: src,
+                    changes: &b.trees[i],
+                };
+                src = &lower;
+            }
+            if let Some(b) = &self.waiting {
+                upper = Layer {
+                    under: src,
+                    changes: &b.trees[i],
+                };
+                src = &upper;
+            }
+            let (ups, want) = if TAGS[i] == ACCOUNTS_TAG {
+                let mut ups = Updates::new();
+                for (a, x) in after.accounts.changed_since(&from.accounts) {
+                    let (k, e) = account_update(src, &mut self.keys, a, x)?;
+                    ups.insert(k, e);
+                }
+                (ups, after.accounts.root())
+            } else {
+                let (tag, ups, want) = other.next().expect("eight other trees");
+                assert_eq!(tag, TAGS[i]);
+                (ups, want)
+            };
+            let c = statedb::apply(src, &ups)?;
             if c.root() != want {
                 return Err(StateErr::Damaged(format!(
                     "root of {} on disk {} differs from memory {} at block {height}",
@@ -416,7 +495,7 @@ impl Mirror {
                 )));
             }
             roots[i] = c.root();
-            trees.push((tag, c));
+            trees.push(c);
         }
         let rest = rest_v3(after);
         if root_v3(&roots, &rest) != *header_root {
@@ -424,18 +503,98 @@ impl Mirror {
                 "state root on disk differs from the header of block {height}"
             )));
         }
-        self.keys.sync()?;
-        crate::failpoint::hit("after_state_keys", || {});
-        self.height = height;
-        self.last = t.elapsed();
-        self.slowest = self.slowest.max(self.last);
         let meta = StateMeta {
             height,
             keys: self.keys.count(),
             rest,
             parent: before.map(|b| Parent::of(b, after)),
         };
-        Ok(Pending { trees, meta })
+        let bytes = trees.iter().map(Changes::bytes).sum();
+        match &mut self.waiting {
+            None => {
+                self.waiting = Some(Batch {
+                    trees,
+                    meta,
+                    blocks: height - self.height,
+                    bytes,
+                })
+            }
+            Some(b) => {
+                for (old, new) in b.trees.iter_mut().zip(trees) {
+                    old.merge(new);
+                }
+                b.meta = meta;
+                b.blocks += height - self.height;
+                b.bytes += bytes; // an overestimate: a record changed twice is written once
+            }
+        }
+        self.height = height;
+        self.times.last = t.elapsed();
+        self.times.slowest = self.times.slowest.max(self.times.last);
+        Ok(())
+    }
+
+    /// Take note of a write that has finished; with `wait`, wait for it.
+    fn finished(&mut self, wait: bool) -> Result<(), StateErr> {
+        let Some((b, t)) = self.writing.take_if(|(_, t)| wait || t.is_finished()) else {
+            return Ok(());
+        };
+        let took = t
+            .join()
+            .map_err(|_| StateErr::Io("the thread writing the state panicked".into()))??;
+        self.written = b.meta.height;
+        self.times.write_last = took;
+        self.times.write_slowest = self.times.write_slowest.max(took);
+        Ok(())
+    }
+
+    /// Give the writer what is waiting, if that is enough and the writer is free, or must be waited for.
+    fn hand_over(&mut self) -> Result<(), StateErr> {
+        let Some(b) = &self.waiting else {
+            return Ok(());
+        };
+        if b.blocks < self.flush_blocks && b.bytes < FLUSH_BYTES {
+            return Ok(());
+        }
+        let full = self.height - self.written >= MAX_LAG || b.bytes >= MAX_BYTES;
+        let t = Instant::now();
+        self.finished(full)?;
+        if full {
+            self.times.waited += t.elapsed();
+        }
+        if self.writing.is_none() {
+            self.start_writing()?;
+        }
+        Ok(())
+    }
+
+    fn start_writing(&mut self) -> Result<(), StateErr> {
+        let Some(b) = self.waiting.take() else {
+            return Ok(());
+        };
+        let b = Arc::new(b);
+        let (batch, file, keys) = (b.clone(), self.file.clone(), self.keys.handle()?);
+        let write = move || {
+            let t = Instant::now();
+            // the keys first: the records name them
+            keys.sync_data().map_err(|e| StateErr::Io(e.to_string()))?;
+            crate::failpoint::hit("after_state_keys", || {});
+            file.write(TAGS.into_iter().zip(&batch.trees), Some(&batch.meta))?;
+            Ok(t.elapsed())
+        };
+        let t = std::thread::Builder::new()
+            .name("state-writer".into())
+            .spawn(write)
+            .map_err(|e| StateErr::Io(e.to_string()))?;
+        self.writing = Some((b, t));
+        Ok(())
+    }
+
+    /// Write everything and wait until it is on disk.
+    pub fn flush(&mut self) -> Result<(), StateErr> {
+        self.finished(true)?;
+        self.start_writing()?;
+        self.finished(true)
     }
 }
 
@@ -461,12 +620,12 @@ impl Verified {
 
 /// Check the stored state without changing anything (`qchain db verify`): every tree record, every entry
 /// and every public key. `None` if the directory has none.
-pub fn verify(store: &Store) -> Result<Option<Verified>, StateErr> {
-    let Some(meta) = store.state_meta() else {
+pub fn verify(file: &StateFile) -> Result<Option<Verified>, StateErr> {
+    let Some(meta) = file.meta() else {
         return Ok(None);
     };
     let mut validators = Validators::default();
-    let entries = read_all(store, &meta, |e| {
+    let entries = read_all(file, &meta, |e| {
         if let Item::Validator(a, v) = e {
             validators.insert(a, v);
         }
@@ -474,7 +633,7 @@ pub fn verify(store: &Store) -> Result<Option<Verified>, StateErr> {
     let parent = meta.parent.as_ref().map(|p| p.open(&validators));
     Ok(Some(Verified {
         height: meta.height,
-        root: stored_root(store, &meta.rest)?,
+        root: stored_root(file, &meta.rest)?,
         parent_root: parent.transpose()?.map(|p| p.0),
         entries,
     }))
@@ -493,8 +652,8 @@ pub struct Loaded {
 }
 
 /// Load the stored state; `None` if there is none.
-pub fn load(store: &Store) -> Result<Option<Loaded>, StateErr> {
-    let Some(meta) = store.state_meta() else {
+pub fn load(file: &StateFile) -> Result<Option<Loaded>, StateErr> {
+    let Some(meta) = file.meta() else {
         return Ok(None);
     };
     let Some(parent) = &meta.parent else {
@@ -516,7 +675,7 @@ pub fn load(store: &Store) -> Result<Option<Loaded>, StateErr> {
     s.v2.reward_pool = rest.3;
     s.v3.receipts = rest.5;
     let mut storage = BTreeMap::<Address, crate::vm::Storage>::new();
-    read_all(store, &meta, |e| match e {
+    read_all(file, &meta, |e| match e {
         Item::Account(a, x) => drop(s.accounts.insert(a, x)),
         Item::Validator(a, x) => drop(s.validators.insert(a, x)),
         Item::Delegation(k, x) => drop(s.delegations.insert(k, x)),
@@ -558,7 +717,7 @@ enum Item {
 /// Read every record of the stored state, check it, and hand each entry to `f`. Returns the number of
 /// entries in each tree.
 fn read_all(
-    store: &Store,
+    file: &StateFile,
     meta: &StateMeta,
     mut f: impl FnMut(Item),
 ) -> Result<[u64; 9], StateErr> {
@@ -569,10 +728,10 @@ fn read_all(
     ) -> Result<(K, V), StateErr> {
         read::<K, V>(t, k, e, |v| v.leaf_bytes())
     }
-    let mut keys = KeyFile::open_read(&store.dir().join(KEY_FILE), meta.keys)?;
+    let mut keys = KeyFile::open_read(&file.key_path(), meta.keys)?;
     let mut used = HashSet::new();
     let mut entries = [0; 9];
-    let views: Vec<View> = store.state_views(&TAGS)?;
+    let views: Vec<View> = file.views(&TAGS)?;
     for (i, view) in views.iter().enumerate() {
         entries[i] = view.verify(|k, e| {
             let item = match TAGS[i] {
@@ -620,9 +779,7 @@ fn read_all(
 mod tests {
     use super::*;
     use crate::chain::{SignWindow, Unbond, ValInfo};
-    use crate::store::{Role, Store};
     use crate::vm::ContractInfo;
-    use std::sync::Arc;
 
     fn pk(i: u64) -> Vec<u8> {
         (0..61)
@@ -632,8 +789,8 @@ mod tests {
     fn addr(i: u64) -> Address {
         crate::crypto::address_of(&pk(i))
     }
-    fn store(d: &std::path::Path) -> Store {
-        Store::open(d, 7, [9; 32], Some(Role::Validator), true).unwrap()
+    fn store(d: &std::path::Path) -> Arc<StateFile> {
+        Arc::new(StateFile::open(d).unwrap())
     }
     struct Rng(u64);
     impl Rng {
@@ -732,7 +889,7 @@ mod tests {
         }
     }
 
-    fn check(s: &Store, st: &State, h: u64) {
+    fn check(s: &StateFile, st: &State, h: u64) {
         let v = verify(s).unwrap().unwrap();
         assert_eq!((v.height, v.root), (h, state_root(st)));
         let entries: usize = st.v3.storage.iter().map(|(_, x)| x.len()).sum();
@@ -742,7 +899,7 @@ mod tests {
     }
 
     /// What a restart would start from is the state in memory, and the validators before it.
-    fn check_load(s: &Store, before: &State, st: &State, h: u64) {
+    fn check_load(s: &StateFile, before: &State, st: &State, h: u64) {
         let l = load(s).unwrap().unwrap();
         assert_eq!(l.height, h);
         assert!(l.state == *st, "loaded state differs at {h}");
@@ -772,8 +929,9 @@ mod tests {
         for h in 11..90u64 {
             let before = now.clone();
             mutate(&mut now, &mut r, h);
-            let p = m.step(&s, &before, &now, h, &state_root(&now)).unwrap();
-            s.state_write(&p.trees, Some(&p.meta)).unwrap();
+            m.step(&before, &now, h, &state_root(&now)).unwrap();
+            m.flush().unwrap();
+            assert_eq!(m.written, h);
             check_load(&s, &before, &now, h);
             if h % 7 == 0 {
                 check(&s, &now, h);
@@ -787,9 +945,10 @@ mod tests {
         }
         check(&s, &now, 89);
         // a block that changes nothing in the trees
-        let p = m.step(&s, &now, &now, 90, &state_root(&now)).unwrap();
-        assert!(p.trees.iter().all(|t| t.1.is_noop()));
-        s.state_write(&p.trees, Some(&p.meta)).unwrap();
+        m.step(&now, &now, 90, &state_root(&now)).unwrap();
+        let b = m.waiting.as_ref().unwrap();
+        assert!(b.trees.iter().all(|t| t.is_noop()));
+        m.flush().unwrap();
         // a block computed but never committed (a crash): the keys it appended are cut
         let before = now.clone();
         now.accounts.insert(
@@ -800,7 +959,7 @@ mod tests {
                 pk: Some(pk(9_999)),
             },
         );
-        m.step(&s, &before, &now, 91, &state_root(&now)).unwrap();
+        m.step(&before, &now, 91, &state_root(&now)).unwrap();
         drop((m, s));
         s = store(&d);
         let (m2, what) = Mirror::open(&s, None, &before, 90).unwrap();
@@ -824,7 +983,7 @@ mod tests {
         check(&s, &now, 91);
         check_load(&s, &before, &now, 91);
         // a record of the state before that was changed is not believed, or gives another root
-        let good = s.state_meta().unwrap();
+        let good = s.meta().unwrap();
         for i in 0..4 {
             let mut m = good.clone();
             let p = m.parent.as_mut().unwrap();
@@ -834,25 +993,25 @@ mod tests {
                 2 => p.rest[0] ^= 1,
                 _ => p.undo.push((addr(2), None)),
             }
-            s.state_write(&[], Some(&m)).unwrap();
+            s.write([], Some(&m)).unwrap();
             if let Ok(l) = load(&s) {
                 assert_ne!(l.unwrap().parent_root, state_root(&before), "case {i}");
             }
         }
-        s.state_write(&[], Some(&good)).unwrap();
+        s.write([], Some(&good)).unwrap();
         check_load(&s, &before, &now, 91);
         // a skipped block and a header with another root are refused
-        assert!(m.step(&s, &now, &now, 93, &state_root(&now)).is_err());
-        let e = m.step(&s, &now, &now, 92, &[1; 32]).err().unwrap();
+        assert!(m.step(&now, &now, 93, &state_root(&now)).is_err());
+        let e = m.step(&now, &now, 92, &[1; 32]).err().unwrap();
         assert!(e.to_string().contains("differs from the header"), "{e}");
         // one wrong entry on disk, in each tree in turn: the next block sees another root, and the
         // next start writes the state again
         for (i, tag) in TAGS.into_iter().enumerate() {
-            let v = s.state_views(&[tag]).unwrap().remove(0);
+            let v = s.views(&[tag]).unwrap().remove(0);
             let bad = Updates::from([([tag; 32], Some(([1; 32], vec![1])))]);
-            s.state_write(&[(tag, statedb::apply(&v, &bad).unwrap())], None)
+            s.write([(tag, &statedb::apply(&v, &bad).unwrap())], None)
                 .unwrap();
-            let e = m.step(&s, &now, &now, 92, &state_root(&now)).err().unwrap();
+            let e = m.step(&now, &now, 92, &state_root(&now)).err().unwrap();
             assert!(
                 e.to_string().contains(&format!("root of {}", NAMES[i])),
                 "{e}"
@@ -864,16 +1023,16 @@ mod tests {
             check(&s, &now, 91);
         }
         // code whose hash is not its name: only the code itself shows it
-        let v = s.state_views(&[8]).unwrap().remove(0);
+        let v = s.views(&[8]).unwrap().remove(0);
         let (h, _) = now.v3.code.iter().next().unwrap();
         let bad = entry(h, &Arc::new(vec![7u8; 300]), &[]);
         let ups = Updates::from([(tree_key(8, h), Some(bad))]);
-        s.state_write(&[(8, statedb::apply(&v, &ups).unwrap())], None)
+        s.write([(8, &statedb::apply(&v, &ups).unwrap())], None)
             .unwrap();
         let e = verify(&s).err().unwrap().to_string();
         assert!(e.contains("not what its hash says"), "{e}");
         // a damaged key file is found by verify, which leaves it alone
-        s.state_reset(&TAGS).unwrap();
+        s.reset().unwrap();
         drop(Mirror::open(&s, Some(&before), &now, 91).unwrap());
         check(&s, &now, 91);
         let p = d.join(KEY_FILE);
@@ -884,6 +1043,105 @@ mod tests {
         assert!(matches!(verify(&s), Err(StateErr::Damaged(_))));
         assert_eq!(std::fs::read(&p).unwrap(), raw);
         drop(s);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// Blocks collected in memory and written by the other thread, a few at a time: at every moment the state
+    /// on disk is exactly the one after some earlier block, and a restart from it gets to the newest.
+    #[test]
+    fn blocks_written_together_by_another_thread() {
+        let d = std::env::temp_dir().join(format!("qchain-mirror-batch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let mut s = store(&d);
+        let (mut states, mut r) = (vec![State::default()], Rng(11));
+        for h in 1..=300 {
+            let mut x = states[h - 1].clone();
+            mutate(&mut x, &mut r, h as u64);
+            states.push(x);
+        }
+        let (mut m, _) = Mirror::open(&s, Some(&states[0]), &states[1], 1).unwrap();
+        let (mut h, mut partly, mut busy) = (1usize, 0, 0);
+        while h < 300 {
+            m.flush_blocks = 1 + r.below(9);
+            for _ in 0..r.below(25) {
+                if h == 300 {
+                    break;
+                }
+                h += 1;
+                m.step(
+                    &states[h - 1],
+                    &states[h],
+                    h as u64,
+                    &state_root(&states[h]),
+                )
+                .unwrap();
+                assert!(m.height - m.written <= MAX_LAG);
+                busy += (m.writing.is_some() && m.waiting.is_some()) as u32;
+            }
+            // stop here, with anything between nothing and everything written
+            drop((m, s));
+            s = store(&d);
+            let l = load(&s).unwrap().unwrap();
+            let on = l.height as usize;
+            assert!(on <= h && h - on <= MAX_LAG as usize);
+            check(&s, &states[on], on as u64);
+            check_load(&s, &states[on - 1], &states[on], on as u64);
+            partly += (on < h) as u32;
+            (m, _) = Mirror::resume(&s, &l, Some(&states[h - 1]), &states[h], h as u64).unwrap();
+            assert_eq!((m.height, m.written), (h as u64, h as u64));
+            check_load(&s, &states[h - 1], &states[h], h as u64);
+        }
+        assert!(
+            partly >= 5,
+            "stopped {partly} times with blocks not written"
+        );
+        assert!(busy >= 5, "{busy} blocks came while the writer was busy");
+        // a writer that is held up: blocks go on until too much is waiting, then the next one waits
+        m.flush_blocks = 2;
+        let mut x = states[300].clone();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let mut wait = Some(wait);
+        let full = 300 + MAX_LAG;
+        for h in 301..=full {
+            let before = x.clone();
+            mutate(&mut x, &mut r, h);
+            if h == full {
+                let go = go.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(100));
+                    go.send(()).unwrap();
+                });
+            }
+            m.step(&before, &x, h, &state_root(&x)).unwrap();
+            if h == 302 {
+                // the write that has begun, but it finishes only when told
+                let ((b, t), wait) = (m.writing.take().unwrap(), wait.take().unwrap());
+                let held = move || {
+                    wait.recv().unwrap();
+                    t.join().unwrap()
+                };
+                m.writing = Some((b, std::thread::spawn(held)));
+            }
+            if h < full {
+                assert_eq!((m.written, m.times.waited), (300, Duration::ZERO));
+            }
+        }
+        assert_eq!(m.written, 302);
+        assert!(m.times.waited >= Duration::from_millis(90));
+        m.flush().unwrap();
+        check(&s, &x, full);
+        // a disk that fails: the error comes with a later block, not silently
+        let before = x.clone();
+        mutate(&mut x, &mut r, 400);
+        let h = m.height + 1;
+        m.step(&before, &x, h, &state_root(&x)).unwrap();
+        let b = m.waiting.take().unwrap();
+        let fail = std::thread::spawn(|| Err(StateErr::Io("disk full".into())));
+        m.writing = Some((Arc::new(b), fail));
+        let e = m.flush().err().unwrap();
+        assert!(e.to_string().contains("disk full"), "{e}");
+        drop((m, s));
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

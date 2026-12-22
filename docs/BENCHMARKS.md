@@ -464,21 +464,30 @@ MB with the option, 258–276 MB without. After SIGKILL (3 times) the node start
 re-executed no block: load and check 11–13 s, answering after 21–25 s. A node without it re-executed 70
 blocks in 2.2 s and answered after 14 s, so on a chain this short the option makes a restart slower.
 
-**On the Windows laptop** (`windows/state-db-test.bat`, source `06af2a5`), one run, next to the same two
-commands on the cloud machine (the higher of two runs):
+The table above was measured with the state written in the block's own transaction. "Save" is now on another
+thread (next section).
 
-| | Laptop | Cloud machine |
+## Does a block wait for its state? (2026-12-22)
+
+`state_db_bench --pace 1000`: a block a second for 60 seconds, 200,000 entries stored at the start. "Block's own
+sync" is 8 KiB appended to a file and synced before the state, standing in for the block log.
+
+| Windows laptop (NVMe SSD) | 600 account updates per block | 4,000 storage writes per block (two runs) |
 |---|---|---|
-| 200,000 accounts, 600 updates per block, 100 blocks: roots, median | 40 ms | 37 ms |
-| Save: median / p95 / slowest | 93 / 191 / 767 ms | 31 / 39 / 92 ms |
-| Load and check at a start | 3.5 s | 3.5 s |
-| 200,000 storage entries, 4,000 writes per block, 30 blocks: roots, median | 224 ms | 216 ms |
-| Save: median / p95 / slowest | 388 / **5,116** / **5,545** ms | 129 / 186 / 259 ms |
-| Load and check at a start | 4.0 s | 4.5 s |
+| **Before** (state in the block's transaction, blocks as fast as they go): save, median | 93 to 109 ms (three runs) | 388 to 512 ms (five runs) |
+| Before: slowest save | 273 to 3,108 ms | 682 to 5,545 ms |
+| **Now:** compute and compare the roots, median / p95 / slowest | 38 / 74 / 81 ms | 212 / 368 / 667 and 237 / 374 / 534 ms |
+| Now: waiting for the state to be written | 0 ms | 0 ms |
+| Now: writing it, other thread, median / slowest | 335 / 410 ms | 1,333 / 2,173 and 1,799 / 7,348 ms |
+| Now: slowest single sync of the state | 238 ms | 926 and 6,616 ms |
+| Now: block's own sync, median / slowest | 2.6 / 9 ms | 3.3 / 10 and 4.2 / 147 ms |
 
-Computing is as fast there; saving is about three times slower, and at least two of the 30 blocks full of
-storage writes took over 5 s to save. That is longer than the 1 s block time. The cause has not been looked
-into (open before step 5).
+- In the last run the disk took 6.6 s for one sync, and no block waited for it.
+- With blocks as fast as they go (no pause), the same 4,000 writes: slowest block here 0.94 s, slowest sync of the
+  block's own 8 KiB 1.16 s, both while the state was being written. A disk kept busy like that does delay blocks.
+- Cloud machine, 600 updates, a block a second: roots 47 ms median, 66 ms slowest; no waiting.
+- One write now covers up to 16 blocks, so records changed by several of them are written once: 60 blocks of 600
+  updates wrote 102 MB in 4 writes.
 
 ## Phase 2 state storage, 16 accounts per record (2026-12-22, current)
 

@@ -18,8 +18,6 @@
 
 use crate::chain::{Block, Tx, TxKind};
 use crate::crypto::{Address, Hash, de};
-use crate::mirror::{Pending, StateMeta};
-use crate::statedb::{Changes, StateErr, View};
 use redb::{
     Database, Durability, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition,
 };
@@ -547,13 +545,13 @@ impl Store {
         // redb verifies every page checksum at open and reports a damaged file as an error; a
         // plain open may instead panic on one (seen in the Phase 1 review: index out of bounds in
         // its allocator). The check reads the whole file: cheap while the database holds only
-        // block locations and indexes (Phase 1), to be revisited for state in Phase 2.
+        // block locations and indexes. The state has a file of its own (statefile.rs).
         let path = dir.join("state.redb");
         let opened = std::panic::catch_unwind(|| {
             Database::builder()
                 .set_cache_size(Store::db_cache_bytes())
                 .set_check_integrity_on_open(true)
-                .create(&path)
+                .create_with_backend(crate::dbfile::DbFile::open(&path)?)
         });
         let db = match opened {
             Ok(Ok(db)) => db,
@@ -898,113 +896,16 @@ impl Store {
         })
     }
 
-    // ---------- state on disk (mirror.rs) ----------
-
-    /// What the stored state is of; `None` if there is none, or not all of it.
-    pub fn state_meta(&self) -> Option<StateMeta> {
-        let r = self.db.begin_read().ok()?;
-        let t = r.open_table(META).ok()?;
-        let get = |k: &str| -> Option<u64> {
-            Some(u64::from_be_bytes(t.get(k).ok()??.value().try_into().ok()?))
-        };
-        Some(StateMeta {
-            height: get("state_height")?,
-            keys: get("state_keys")?,
-            rest: t.get("state_rest").ok()??.value().to_vec(),
-            parent: match t.get("state_parent").ok()? {
-                None => None,
-                Some(v) => Some(de(v.value())?),
-            },
-        })
-    }
-
-    /// The stored state's trees, all as of the same commit.
-    pub fn state_views(&self, tags: &[u8]) -> Result<Vec<View>, StateErr> {
-        let r = self.db.begin_read();
-        let r = r.map_err(|e| StateErr::Io(e.to_string()))?;
-        tags.iter().map(|t| View::open(&r, *t)).collect()
-    }
-
-    /// Forget the stored state and start these trees empty.
-    pub fn state_reset(&self, tags: &[u8]) -> Result<(), StateErr> {
-        let io = |e: redb::Error| StateErr::Io(e.to_string());
-        let w = self.write().map_err(io)?;
-        {
-            let mut m = w.open_table(META).map_err(|e| io(e.into()))?;
-            for k in ["state_height", "state_keys", "state_rest", "state_parent"] {
-                m.remove(k).map_err(|e| io(e.into()))?;
-            }
-        }
-        crate::statedb::reset(&w, tags)?;
-        w.commit().map_err(|e| io(e.into()))
-    }
-
-    /// Write state outside a block commit (all of it, in parts). It counts as stored only with the part
-    /// that carries `meta`.
-    pub fn state_write(
-        &self,
-        trees: &[(u8, Changes)],
-        meta: Option<&StateMeta>,
-    ) -> Result<(), StateErr> {
-        let io = |e: redb::Error| StateErr::Io(e.to_string());
-        let w = self.write().map_err(io)?;
-        Store::put_state(&w, trees)?;
-        if let Some(m) = meta {
-            Store::put_state_meta(&w, m).map_err(io)?;
-        }
-        w.commit().map_err(|e| io(e.into()))
-    }
-
-    fn put_state(w: &redb::WriteTransaction, trees: &[(u8, Changes)]) -> Result<(), StateErr> {
-        for (tag, c) in trees {
-            if !c.is_noop() {
-                crate::statedb::write(w, *tag, c)?;
-            }
-        }
-        Ok(())
-    }
-
-    fn put_state_meta(w: &redb::WriteTransaction, s: &StateMeta) -> Result<(), redb::Error> {
-        let mut m = w.open_table(META)?;
-        m.insert("state_height", &s.height.to_be_bytes()[..])?;
-        m.insert("state_keys", &s.keys.to_be_bytes()[..])?;
-        m.insert("state_rest", s.rest.as_slice())?;
-        match &s.parent {
-            Some(p) => {
-                m.insert("state_parent", crate::codec::to_vec(p).unwrap().as_slice())?;
-            }
-            None => drop(m.remove("state_parent")?),
-        }
-        Ok(())
-    }
-
     /// Record blocks that became final, in order, in one durable transaction: their locations,
     /// hashes, the tip (`committed_height`) and, on an indexing role, their transactions and
-    /// receipts. Heights at or below `index_height` are not indexed again. `state`: what the last of these
-    /// blocks changed, when the node keeps the state on disk; stored with the block or not at all.
-    pub fn commit(&self, items: &[Item], state: Option<&Pending>) -> Result<(), StateErr> {
-        let io = |e: redb::Error| StateErr::Io(e.to_string());
+    /// receipts. Heights at or below `index_height` are not indexed again.
+    pub fn commit(&self, items: &[Item]) -> Result<(), redb::Error> {
         if items.is_empty() {
             return Ok(());
         }
-        let w = self.write().map_err(io)?;
-        self.put_blocks(&w, items).map_err(io)?;
-        if let Some(p) = state {
-            assert_eq!(
-                Some(p.meta.height),
-                items.last().map(|i| i.block.header.height),
-                "state of another block"
-            );
-            Store::put_state(&w, &p.trees)?;
-            Store::put_state_meta(&w, &p.meta).map_err(io)?;
-        }
-        crate::failpoint::hit("before_db_commit", || {});
-        w.commit().map_err(|e| io(e.into()))
-    }
-
-    fn put_blocks(&self, w: &redb::WriteTransaction, items: &[Item]) -> Result<(), redb::Error> {
         let idx_from = self.index_height();
         let mut tx_count = self.tx_count();
+        let w = self.write()?;
         let mut indexed = idx_from;
         {
             let mut m = w.open_table(META)?;
@@ -1042,6 +943,8 @@ impl Store {
             m.insert("index_height", &indexed.to_be_bytes()[..])?;
             m.insert("tx_count", &tx_count.to_be_bytes()[..])?;
         }
+        crate::failpoint::hit("before_db_commit", || {});
+        w.commit()?;
         Ok(())
     }
 
@@ -1270,14 +1173,11 @@ mod tests {
             } else {
                 None
             };
-            s.commit(
-                &[Item {
-                    stored,
-                    block: &bs[h],
-                    receipts: &[],
-                }],
-                None,
-            )
+            s.commit(&[Item {
+                stored,
+                block: &bs[h],
+                receipts: &[],
+            }])
             .unwrap();
         }
         assert!(s.segments().len() > 3, "{:?}", s.segments());
