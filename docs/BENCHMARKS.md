@@ -467,7 +467,7 @@ blocks in 2.2 s and answered after 14 s, so on a chain this short the option mak
 The table above was measured with the state written in the block's own transaction. "Save" is now on another
 thread (next section).
 
-## Accounts on disk only, `--low-memory` (2026-12-22)
+## State on disk only, `--low-memory` (2026-12-22)
 
 `state_db_bench --accounts 1000000 --keys 200000 --blocks 40 [--low-memory 1]`, 2-core cloud machine, 64 MiB database
 cache, 600 random accounts changed per block.
@@ -478,6 +478,22 @@ cache, 600 random accounts changed per block.
 | After 40 blocks (its database cache filling) | | 169 MiB |
 | Change 600 accounts and compute the root, median / slowest | 21 / 47 ms | 69 / 123 ms |
 | Load the state at a start | 11.0 s | under 0.01 s |
+
+
+**Contract storage**, `--accounts 1000 --storage 1000000 --reads 47000 --writes 4000`, 1M entries of 32 bytes in one contract:
+
+| 1M storage entries | In memory | `--low-memory`, 64 MiB state cache | 512 MiB state cache |
+|---|---|---|---|
+| Process memory once the state is there | 424 MiB | **78 MiB** | 78 MiB |
+| 47,000 random reads (about the most in one block): first | 109 ms | 2.8 to 5.3 s | 2.6 s |
+| The same reads again | 162 ms | 2.3 s | 0.8 s |
+| 4,000 writes and the roots, median / slowest | 0.27 / 0.38 s, and 0.29 s for the copy on disk | 0.53 / 0.87 s, and 0.05 s | 0.38 / 0.46 s, and 0.24 s (before the last change) |
+
+- 47,000 reads of 16 kB values (20,000 entries): 7 to 10 s with `--low-memory`. What this means: STORAGE.md, "Reads cost
+  more than their gas".
+- Memory while blocks full of writes come in: 366 to 387 MiB, mostly changes waiting to be written.
+
+For the accounts:
 
 - So it is about three times slower for the accounts part of a block, and that part stays well under the 1 s block
   time.

@@ -91,9 +91,7 @@ pub const MAX_ABORT_BYTES: usize = 256;
 pub const MAX_MEMORY_BYTES: usize = 1 << 20;
 pub const MAX_RECURSION_DEPTH: usize = 256;
 
-/// A contract's key-value storage. Persistent (structure-sharing), so the copy made when a contract
-/// first writes in a block costs O(log n), not the whole storage. Encodes as a `BTreeMap`.
-pub type Storage = imbl::OrdMap<Vec<u8>, Vec<u8>>;
+pub use crate::storage::{Storage, StorageMap};
 
 /// Smallest fee that buys `gas`.
 pub fn gas_fee(gas: u64) -> u64 {
@@ -166,7 +164,7 @@ impl crate::smt::Leaf for Arc<Vec<u8>> {
 }
 
 pub type Contracts = crate::smt::TMap<Address, ContractInfo, 7>;
-pub type Code = crate::smt::TMap<Hash, Arc<Vec<u8>>, 8>;
+pub use crate::code::Code;
 
 /// Everything the contracts of one transaction can reach. The chain moves these maps out of its
 /// state while the transaction runs and back afterwards, and applies the coin movements.
@@ -174,7 +172,7 @@ pub struct World {
     pub accounts: crate::chain::Accounts,
     pub contracts: Contracts,
     pub code: Code,
-    pub storage: crate::smt::StorageMap,
+    pub storage: StorageMap,
     pub height: u64,
     pub read_only: bool,
     /// coin movements so far, in order (so they can be undone to a checkpoint)
@@ -201,7 +199,7 @@ impl World {
         accounts: crate::chain::Accounts,
         contracts: Contracts,
         code: Code,
-        storage: crate::smt::StorageMap,
+        storage: StorageMap,
         height: u64,
         read_only: bool,
     ) -> Box<World> {
@@ -267,14 +265,7 @@ impl World {
         }
     }
     /// The maps, to move back into the state.
-    pub fn into_parts(
-        self,
-    ) -> (
-        crate::chain::Accounts,
-        Contracts,
-        Code,
-        crate::smt::StorageMap,
-    ) {
+    pub fn into_parts(self) -> (crate::chain::Accounts, Contracts, Code, StorageMap) {
         (self.accounts, self.contracts, self.code, self.storage)
     }
     /// Undo the whole transaction (for a failure found after the contracts ran).
@@ -538,7 +529,7 @@ fn linker() -> &'static Linker<Host> {
             |mut c: Caller<'_, Host>, kp: i32, kl: i32, vp: i32, cap: i32| -> Result<i32, Error> {
                 charge(&mut c, GAS_HOST_CALL + GAS_STORAGE_READ)?;
                 let key = read(&mut c, kp, kl, MAX_KEY_BYTES)?;
-                let Some(v) = c.data().storage.get(&key).cloned() else {
+                let Some(v) = c.data().storage.get(&key) else {
                     return Ok(-1);
                 };
                 let n = v.len().min(cap as u32 as usize);
@@ -807,7 +798,7 @@ pub fn run(
         .contracts
         .get(&me)
         .and_then(|c| world.code.get(&c.code_hash))
-        .map(|c| call_upfront(c))
+        .map(|c| call_upfront(&c))
         .unwrap_or(GAS_CALL_BASE);
     match entry {
         Some(m) => run_entry(
@@ -863,7 +854,10 @@ pub fn run_entry(
     if gas < upfront {
         return (world, fail(gas, "out of gas"));
     }
-    let code = world.code[&code_hash].clone();
+    let code = world
+        .code
+        .get(&code_hash)
+        .expect("a contract's code is there");
     let Some(module) = module(&code_hash, &code) else {
         return (world, fail(upfront, "invalid code"));
     };

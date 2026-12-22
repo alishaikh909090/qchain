@@ -156,7 +156,7 @@ wire format do not change: a node with state on disk and one with it in memory m
 | 3 | Contracts, code and contract storage the same way; also validators, delegations, reward and signing records, and the rest of what the state root covers | Done, on `main`, same option |
 | 4 | Start from the state on disk without a snapshot or replay; catch up after a crash; `db verify` for it; crash and simulated power-cut tests; compact parent proof | Done, on `main`, same option |
 | 5a | Accounts on disk only, read when needed; measured with 1M accounts | Done, on `main`: `--low-memory`, off by default, experimental |
-| 5b | Contract storage and code the same way | Not started: they are still in memory |
+| 5b | Contract storage and code the same way | Done, on `main`, same option |
 | 5c | Open the file without reading all of it; make it the default; release | Not started |
 
 ### Step 1: what is stored
@@ -242,40 +242,52 @@ to 5.5 s to save, with a block time of 1 s. `windows/disk-test.bat` showed three
 The block's own data (the block log, `tip.bin`, `state.redb`) is synced before the block counts as final, as
 before. On a disk that stalls, that still takes as long as the disk takes.
 
-### Step 5a: `--low-memory`
+### Steps 5a and 5b: `--low-memory`
 
-`qchain node --low-memory` (or `QCHAIN_LOW_MEMORY=1`), protocol 3 only, implies `--state-db`. The accounts are the
-largest part of the state: one that has spent takes over 2 KB, mostly its public key.
+`qchain node --low-memory` (or `QCHAIN_LOW_MEMORY=1`), protocol 3 only, implies `--state-db`. **Not for validators on a
+chain where strangers can deploy contracts** (see "Reads cost more than their gas" below); the node warns.
 
-- **In memory** are only the accounts changed since the newest final block, and up to two sets of tree changes the
-  writer has not finished. Every other account is read from `trees.redb` when it is needed (`src/accounts.rs`).
-- **Every read is checked** from the record up to the accounts tree's root, and that root is part of the state root
-  in the finalized block's header. "No such account" is also only believed when the tree shows it.
+- **On disk only:** accounts with their public keys, contract storage, contract code: the parts that grow with use.
+- **In memory** are what was changed since the newest final block, up to two sets of tree changes the writer has not
+  finished, and a cache of checked tree records (`--state-cache-mb`, 64). Everything else is read from `trees.redb` when
+  it is needed (`src/treebase.rs`, `accounts.rs`, `storage.rs`, `code.rs`).
+- **Every read is checked** from the record up to its tree's root, and that root is part of the state root in the
+  finalized block's header. "Not there" is also only believed when the tree shows it. The cache holds records that
+  were checked, by their hash and place, so it is right for the state of any block.
 - **The root of a proposal** is computed from the stored tree and the changes, without writing anything. After the
   block is final the state continues on a new view that includes it. Older views stay readable, so contract
   queries on another thread see one block's state.
-- **A start** loads everything but the accounts. A damaged account is therefore found when it is read, or by
+- **A start** loads everything but those trees. A damaged record is therefore found when it is read, or by
   `db verify`, not at the start. Then the node stops rather than guess, leaves the marker `trees.damaged`, and
   the next start sets the file aside and writes the state again by executing the blocks from the newest
   usable snapshot or genesis.
 - **No `snapshot.bin`** is written: it is the whole state in one piece. An existing one is kept and still used if the
   stored state is lost.
-- **Still in memory:** contracts, their code and storage, validators, delegations, the block cache, two database
-  caches. The genesis state is built in memory at every start (bounded by the 16 MB limit of `genesis.bin`) and
-  given back afterwards.
+- **A contract's storage cannot be listed:** entries are stored by hash. `/api/contract` says `storage_listed: false`
+  and the explorer shows that.
+- **Still in memory:** contract records (not their code or storage), validators, delegations, reward and signing
+  records, the block cache, two database caches. The genesis state is built in memory at every start (bounded by
+  the 16 MB limit of `genesis.bin`) and given back afterwards.
 
-Tested: the same random blocks with the accounts in memory and on disk, compared at every block (roots, accounts,
-sums), with proposals dropped, old views read and restarts; a live network of two such validators and two
-normal ones (`MODE=--low-memory tests/state_db.sh`), and with all validators in this mode:
-`testnet-contracts`, every point of `storage_crash.sh`, 40 random kills, 30 simulated power cuts. Not tested:
-Windows; a live chain with millions of accounts; days of running.
+**Reads cost more than their gas.** A block may hold about 47,000 storage reads. From memory they take 0.1 s. From disk
+they take 0.8 s when every record is in the cache, and 2 to 5 s when not (1M entries of 32 bytes); 7 to 10 s with values
+of 16 kB. The propose timeout is 3 s. Someone who first fills a contract with enough entries could send blocks that
+low-memory validators cannot follow in time. Gas prices are consensus rules and were set for state in memory;
+charging more for reads, and by the byte, needs a new protocol version and so a new chain (AUDIT_PREP O26).
 
-Open before 5b and 5c:
+Tested: the same random blocks with this state in memory and on disk, compared at every block (roots, accounts,
+sums), with proposals dropped, old views read and restarts; every block of every contract unit test executed on a
+second chain with its state on disk, with receipts and views compared; a live network of two such validators and two
+normal ones (`MODE=--low-memory tests/state_db.sh`); and with all validators in this mode `testnet-contracts`, every
+point of `storage_crash.sh`, 40 random kills, 30 simulated power cuts. Not tested: Windows; a live chain with
+millions of accounts or entries.
+
+Open before 5c:
 
 - Loading reads the whole state: about 15 s for 1M accounts. On a short chain that is slower than re-executing
   it. With `--low-memory` the accounts are not loaded.
-- Computing the roots for a block full of storage writes takes 0.2 to 0.3 s with 200,000 to 440,000 entries
-  stored, on top of executing it, and the block does wait for that.
+- A block full of storage writes takes 0.3 s to compute the roots with the state in memory, and 0.5 s (at most 0.9 s
+  seen) with `--low-memory` and 1M entries stored, on top of executing it. The block does wait for that.
 - `trees.redb` is checked in full at every open, as `state.redb` is (F45). With gigabytes of state that takes
   too long. It needs another way to catch a damaged file without a panic.
 - With `--state-db` there are two databases, each with its own page cache (`--db-cache-mb`).

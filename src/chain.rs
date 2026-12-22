@@ -492,7 +492,7 @@ pub struct StateV3 {
     pub contracts: crate::vm::Contracts,
     /// code hash (SHA3-256 of the code) -> code (committed by its hash alone)
     pub code: crate::vm::Code,
-    pub storage: crate::smt::StorageMap,
+    pub storage: crate::storage::StorageMap,
     /// Receipts of the contract transactions in the current block, in block order.
     pub receipts: Vec<crate::vm::Receipt>,
 }
@@ -1494,7 +1494,7 @@ pub struct ViewSnapshot {
     accounts: Accounts,
     contracts: crate::vm::Contracts,
     code: crate::vm::Code,
-    storage: crate::smt::StorageMap,
+    storage: crate::storage::StorageMap,
 }
 
 impl ViewSnapshot {

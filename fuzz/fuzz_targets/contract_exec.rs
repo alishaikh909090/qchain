@@ -159,7 +159,7 @@ fn check(f: &Fixture, s: &mut State, t: &Tx) {
                 expect.v3.receipts = s.v3.receipts.clone();
                 // a failed call puts back the storage map it took out (possibly as a new entry)
                 for (c, st) in s.v3.storage.iter() {
-                    let old = before.v3.storage.get(c).cloned().unwrap_or_default();
+                    let old = before.v3.storage.get(c).unwrap_or_default();
                     assert_eq!(**st, *old, "failed contract changed storage");
                 }
                 expect.v3.storage = s.v3.storage.clone();

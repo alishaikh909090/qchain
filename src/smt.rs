@@ -234,11 +234,11 @@ pub fn tree_key<K: Serialize>(tag: u8, k: &K) -> Hash {
     sha3(&m)
 }
 
-struct Cache<K> {
-    tree: Smt,
-    dirty: BTreeSet<K>,
+pub(crate) struct Cache<K> {
+    pub(crate) tree: Smt,
+    pub(crate) dirty: BTreeSet<K>,
     /// the tree was not kept up to date (`forget_changes`): rebuild it from the map when asked
-    stale: bool,
+    pub(crate) stale: bool,
 }
 
 /// An ordered map with an incrementally maintained Merkle root (see the module documentation).
@@ -452,7 +452,7 @@ impl<'a, K: Ord + Clone, V: Clone, const TAG: u8> IntoIterator for &'a TMap<K, V
 }
 
 /// Encode an ordered map exactly as a `BTreeMap` (length, then entries in key order).
-fn ser_map<'a, K: Serialize + 'a, V: Serialize + 'a, S: Serializer>(
+pub(crate) fn ser_map<'a, K: Serialize + 'a, V: Serialize + 'a, S: Serializer>(
     len: usize,
     it: impl Iterator<Item = (&'a K, &'a V)>,
     s: S,
@@ -478,192 +478,6 @@ impl<'de, K: Deserialize<'de> + Ord + Clone, V: Deserialize<'de> + Clone, const 
 {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         BTreeMap::<K, V>::deserialize(d).map(|m| Self::from_map(m.into_iter().collect()))
-    }
-}
-
-/// A changed storage entry: contract, key, value now.
-pub type StorageChange<'a> = (&'a crate::crypto::Address, &'a Vec<u8>, Option<&'a Vec<u8>>);
-
-/// Contracts' storage, with one Merkle tree over every (contract, key): tree key
-/// `tree_key(9, (contract, key))`, leaf value the stored bytes. Storage is changed inside the VM, so
-/// the changed keys are reported by the caller (`put_back`) instead of being tracked here.
-pub struct StorageMap {
-    map: OrdMap<crate::crypto::Address, Arc<crate::vm::Storage>>,
-    cache: Mutex<Cache<(crate::crypto::Address, Vec<u8>)>>,
-}
-
-impl StorageMap {
-    pub fn get(&self, c: &crate::crypto::Address) -> Option<&Arc<crate::vm::Storage>> {
-        self.map.get(c)
-    }
-    pub fn contains_key(&self, c: &crate::crypto::Address) -> bool {
-        self.map.contains_key(c)
-    }
-    pub fn len(&self) -> usize {
-        self.map.len()
-    }
-    pub fn is_empty(&self) -> bool {
-        self.map.is_empty()
-    }
-    pub fn iter(
-        &self,
-    ) -> imbl::ordmap::Iter<
-        '_,
-        crate::crypto::Address,
-        Arc<crate::vm::Storage>,
-        imbl::shared_ptr::DefaultSharedPtr,
-    > {
-        self.map.iter()
-    }
-    /// (contract, key) pairs whose value differs from `old`, with the value here (`None`: only `old` has
-    /// it). As `TMap::changed_since`, parts the two share are skipped.
-    pub fn changed_since<'a>(&'a self, old: &'a Self) -> Vec<StorageChange<'a>> {
-        use imbl::ordmap::DiffItem;
-        let mut out = vec![];
-        for d in old.map.diff(&self.map) {
-            let (c, was, now) = match d {
-                DiffItem::Add(c, now) => (c, None, Some(now)),
-                DiffItem::Update {
-                    old: (_, was),
-                    new: (c, now),
-                } => (c, Some(was), Some(now)),
-                DiffItem::Remove(c, was) => (c, Some(was), None),
-            };
-            match (was, now) {
-                (Some(was), Some(now)) => out.extend(was.diff(now).map(|d| match d {
-                    DiffItem::Add(k, v) => (c, k, Some(v)),
-                    DiffItem::Update { new: (k, v), .. } => (c, k, Some(v)),
-                    DiffItem::Remove(k, _) => (c, k, None),
-                })),
-                (None, Some(now)) => out.extend(now.iter().map(|(k, v)| (c, k, Some(v)))),
-                (Some(was), None) => out.extend(was.keys().map(|k| (c, k, None))),
-                (None, None) => {}
-            }
-        }
-        out
-    }
-    /// Take a contract's storage out to run it (no change recorded).
-    pub fn take(&mut self, c: &crate::crypto::Address) -> Arc<crate::vm::Storage> {
-        self.map.remove(c).unwrap_or_default()
-    }
-    /// Put a contract's storage back after a run that changed the keys in `changed`.
-    pub fn put_back<'a>(
-        &mut self,
-        c: crate::crypto::Address,
-        s: Arc<crate::vm::Storage>,
-        changed: impl IntoIterator<Item = &'a Vec<u8>>,
-    ) {
-        let dirty = &mut self.cache.get_mut().unwrap().dirty;
-        for k in changed {
-            dirty.insert((c, k.clone()));
-        }
-        self.map.insert(c, s);
-    }
-    pub fn root(&self) -> Hash {
-        let mut c = self.cache.lock().unwrap();
-        if c.stale {
-            c.tree = Smt::default();
-            c.dirty = self
-                .map
-                .iter()
-                .flat_map(|(a, s)| s.keys().map(move |k| (*a, k.clone())))
-                .collect();
-            c.stale = false;
-        }
-        let dirty = std::mem::take(&mut c.dirty);
-        if c.tree.is_empty() {
-            let leaf = |(a, k): (crate::crypto::Address, Vec<u8>)| {
-                let v = self.map.get(&a)?.get(&k)?;
-                Some((tree_key(9, &(a, &k)), sha3(v)))
-            };
-            c.tree = Smt::build(dirty.into_iter().filter_map(leaf).collect());
-            return c.tree.root();
-        }
-        for (a, k) in dirty {
-            let tk = tree_key(9, &(a, &k));
-            match self.map.get(&a).and_then(|s| s.get(&k)) {
-                Some(v) => c.tree.insert(tk, sha3(v)),
-                None => {
-                    c.tree.remove(&tk);
-                }
-            }
-        }
-        c.tree.root()
-    }
-    /// As `TMap::forget_changes`.
-    pub fn forget_changes(&self) {
-        let mut c = self.cache.lock().unwrap();
-        c.dirty.clear();
-        c.stale = true;
-    }
-    fn from_map(map: OrdMap<crate::crypto::Address, Arc<crate::vm::Storage>>) -> Self {
-        let dirty = map
-            .iter()
-            .flat_map(|(a, s)| s.keys().map(move |k| (*a, k.clone())))
-            .collect();
-        StorageMap {
-            map,
-            cache: Mutex::new(Cache {
-                tree: Smt::default(),
-                dirty,
-                stale: false,
-            }),
-        }
-    }
-}
-
-impl FromIterator<(crate::crypto::Address, Arc<crate::vm::Storage>)> for StorageMap {
-    fn from_iter<I: IntoIterator<Item = (crate::crypto::Address, Arc<crate::vm::Storage>)>>(
-        it: I,
-    ) -> Self {
-        Self::from_map(it.into_iter().collect())
-    }
-}
-
-impl std::ops::Index<&crate::crypto::Address> for StorageMap {
-    type Output = Arc<crate::vm::Storage>;
-    fn index(&self, c: &crate::crypto::Address) -> &Self::Output {
-        &self.map[c]
-    }
-}
-
-impl Clone for StorageMap {
-    fn clone(&self) -> Self {
-        let c = self.cache.lock().unwrap();
-        StorageMap {
-            map: self.map.clone(),
-            cache: Mutex::new(Cache {
-                tree: c.tree.clone(),
-                dirty: c.dirty.clone(),
-                stale: c.stale,
-            }),
-        }
-    }
-}
-impl Default for StorageMap {
-    fn default() -> Self {
-        Self::from_map(OrdMap::new())
-    }
-}
-impl PartialEq for StorageMap {
-    fn eq(&self, o: &Self) -> bool {
-        self.map == o.map
-    }
-}
-impl fmt::Debug for StorageMap {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.map.fmt(f)
-    }
-}
-impl Serialize for StorageMap {
-    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        ser_map(self.map.len(), self.map.iter(), s)
-    }
-}
-impl<'de> Deserialize<'de> for StorageMap {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        BTreeMap::<crate::crypto::Address, Arc<crate::vm::Storage>>::deserialize(d)
-            .map(|m| Self::from_map(m.into_iter().collect()))
     }
 }
 

@@ -18,6 +18,43 @@ struct Net {
     vals: Vec<Keypair>,
     users: Vec<Keypair>,
     supply: u64,
+    low: Option<Low>,
+}
+
+/// The same chain again with accounts, contract storage and code read from disk (`--low-memory`). It executes
+/// every block of every test here itself, so any difference in what a contract sees or does gives another
+/// state root and the block is refused.
+struct Low {
+    c: Chain,
+    mirror: crate::mirror::Mirror,
+    dir: std::path::PathBuf,
+}
+impl Low {
+    fn new(g: &Genesis) -> Low {
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("qchain-low-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut c = Chain::from_genesis_protocol(g, 3);
+        let file = Arc::new(crate::statefile::StateFile::open(&dir).unwrap());
+        let (mirror, _) = crate::mirror::Mirror::open(&file, None, &c.state, 0).unwrap();
+        mirror.put_on_disk(&mut c.state).unwrap();
+        Low { c, mirror, dir }
+    }
+    fn block(&mut self, b: Block) {
+        let (before, h, root) = (self.c.state.clone(), b.header.height, b.header.state_root);
+        self.c
+            .commit(b)
+            .expect("the block commits with the state on disk too");
+        self.mirror.step(&before, &self.c.state, h, &root).unwrap();
+        self.mirror.put_on_disk(&mut self.c.state).unwrap();
+        assert!(self.c.state.v3.storage.is_on_disk());
+    }
+}
+impl Drop for Low {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
 }
 
 impl Net {
@@ -34,6 +71,7 @@ impl Net {
             vals,
             users,
             supply: 4 * 100_000 + 3 * 1_000_000,
+            low: (protocol >= 3).then(|| Low::new(&g)),
         }
     }
     fn addr(&self, u: usize) -> Address {
@@ -46,8 +84,13 @@ impl Net {
     /// Commit the next block with these transactions; returns what the leader dropped.
     fn block(&mut self, txs: &[Tx]) -> Vec<(Hash, Reject)> {
         let (b, d) = next(&self.c, &self.vals, txs, &[0, 1, 2, 3]);
-        self.c.commit(b).expect("block commits");
+        self.c.commit(b.clone()).expect("block commits");
         invariants(&self.c, self.supply);
+        if let Some(l) = &mut self.low {
+            l.block(b);
+            assert_eq!(l.c.state.v3.receipts, self.c.state.v3.receipts);
+            assert_eq!(l.c.state.supply(), self.c.state.supply());
+        }
         d
     }
     fn receipt(&self, tx: &Tx) -> Receipt {
@@ -95,15 +138,15 @@ impl Net {
         self.run(tx)
     }
     fn view(&self, c: &Address, method: &str, input: &[u8]) -> vm::Frame {
-        view_call(
-            &self.c.state,
-            c,
-            method,
-            input.to_vec(),
-            [0; 32],
-            self.c.height(),
-        )
-        .unwrap()
+        let on =
+            |s: &State| view_call(s, c, method, input.to_vec(), [0; 32], self.c.height()).unwrap();
+        let f = on(&self.c.state);
+        if let Some(l) = &self.low {
+            let g = on(&l.c.state);
+            let all = |f: &vm::Frame| (f.ok, f.gas_used, f.ret.clone(), f.error.clone());
+            assert_eq!(all(&g), all(&f), "a view with the state on disk");
+        }
+        f
     }
     fn view_u64(&self, c: &Address, method: &str, input: &[u8]) -> u64 {
         let o = self.view(c, method, input);
@@ -699,7 +742,7 @@ fn gas_benchmark() {
         ),
     ];
     let gas = 20_000_000;
-    let mut big = vm::Storage::new();
+    let mut big = vm::Storage::default();
     big.insert(vec![0], vec![7; 16384]);
     // 1,000 keys so lookups walk a real tree
     for i in 0..1000u32 {

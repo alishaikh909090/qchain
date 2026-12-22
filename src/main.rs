@@ -134,10 +134,13 @@ enum Cmd {
         /// block (docs/STORAGE.md, Phase 2; experimental, protocol 3 chains only, uses more disk)
         #[arg(long, env = "QCHAIN_STATE_DB", value_parser = clap::builder::BoolishValueParser::new())]
         state_db: bool,
-        /// keep the accounts on disk only and read them when needed (implies --state-db; experimental,
-        /// protocol 3 chains only, slower)
+        /// keep accounts, contract storage and code on disk only and read them when needed (implies
+        /// --state-db; experimental, protocol 3 chains only, slower)
         #[arg(long, env = "QCHAIN_LOW_MEMORY", value_parser = clap::builder::BoolishValueParser::new())]
         low_memory: bool,
+        /// with --low-memory: most MiB of checked state records kept in memory
+        #[arg(long, env = "QCHAIN_STATE_CACHE_MB", default_value_t = qchain::statedb::STATE_CACHE_MB as u64, value_parser = clap::value_parser!(u64).range(4..=65536))]
+        state_cache_mb: u64,
     },
     /// Offline tools for a stopped node's directory (docs/STORAGE.md)
     Db {
@@ -522,8 +525,10 @@ fn main() {
             role,
             state_db,
             low_memory,
+            state_cache_mb,
         } => {
             qchain::store::Store::set_db_cache_mb(db_cache_mb as usize);
+            qchain::statedb::NodeCache::set_mb(state_cache_mb as usize);
             node::run(
                 &dir,
                 node::NodeOpts {

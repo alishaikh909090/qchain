@@ -42,7 +42,7 @@
 use crate::crypto::{Address, Hash, address_of, sha3};
 use imbl::OrdMap;
 use redb::{ReadOnlyTable, ReadTransaction, ReadableTable, TableDefinition, WriteTransaction};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
@@ -89,7 +89,7 @@ fn damaged<T>(what: impl Into<String>) -> Result<T, StateErr> {
 }
 
 /// A subtree: where it is stored, how many entries it has, and its hash.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Ref {
     /// the bits its keys share, then zeros (one entry: its key)
     key: Hash,
@@ -127,7 +127,7 @@ impl Ref {
     }
 }
 
-type NodeId = (Hash, u16);
+pub type NodeId = (Hash, u16);
 /// value hash, payload
 pub type Entry = (Hash, Vec<u8>);
 /// An entry as its bucket holds it.
@@ -182,6 +182,88 @@ pub trait Source {
     fn bucket(&self, id: &NodeId) -> Result<Option<Bucket>, StateErr>;
     /// The payload of entry `key`, if it is stored apart.
     fn blob(&self, key: &Hash) -> Result<Option<Vec<u8>>, StateErr>;
+    /// Where nodes and buckets that were read and checked are remembered.
+    fn cache(&self) -> Option<&NodeCache> {
+        None
+    }
+}
+
+/// Nodes and buckets that were read and checked against their parent, by that parent's whole reference to
+/// them (place, count and hash), so what is remembered is right for any tree that refers to it.
+/// Bounded: two halves; when the new one is full it becomes the old one, and the old one is dropped.
+pub struct NodeCache {
+    nodes: Mutex<Halves<(Ref, Ref)>>,
+    buckets: Mutex<Halves<Arc<Bucket>>>,
+}
+struct Halves<V> {
+    new: HashMap<Ref, V>,
+    old: HashMap<Ref, V>,
+    /// about how many bytes `new` takes, and may take
+    bytes: usize,
+    cap: usize,
+}
+impl<V: Clone> Halves<V> {
+    fn of(cap: usize) -> Mutex<Halves<V>> {
+        Mutex::new(Halves {
+            new: HashMap::new(),
+            old: HashMap::new(),
+            bytes: 0,
+            cap,
+        })
+    }
+    fn get(&mut self, r: &Ref, size: impl Fn(&V) -> usize) -> Option<V> {
+        if let Some(v) = self.new.get(r) {
+            return Some(v.clone());
+        }
+        let v = self.old.remove(r)?;
+        self.put(*r, v.clone(), size(&v));
+        Some(v)
+    }
+    fn put(&mut self, r: Ref, v: V, size: usize) {
+        if self.bytes >= self.cap {
+            self.old = std::mem::take(&mut self.new);
+            self.bytes = 0;
+        }
+        self.bytes += size;
+        self.new.insert(r, v);
+    }
+}
+/// What an entry of each kind takes in memory, with its place in the map.
+const NODE_BYTES: usize = 300;
+fn bucket_bytes(b: &Arc<Bucket>) -> usize {
+    let entry = |(_, (_, x)): &(Hash, (Hash, Body))| match x {
+        Body::Here(p) => p.len() + 16,
+        Body::Apart(_) => 0,
+    };
+    160 + b.len() * size_of::<(Hash, (Hash, Body))>() + b.iter().map(entry).sum::<usize>()
+}
+
+/// Most MiB of checked tree nodes and buckets in memory (`--state-cache-mb`).
+pub const STATE_CACHE_MB: usize = 64;
+static CACHE_BYTES: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(STATE_CACHE_MB << 20);
+
+impl NodeCache {
+    /// For caches made after this (set once at start).
+    pub fn set_mb(mb: usize) {
+        CACHE_BYTES.store(mb << 20, std::sync::atomic::Ordering::Relaxed);
+    }
+    fn node(&self, r: &Ref) -> Option<(Ref, Ref)> {
+        self.nodes.lock().unwrap().get(r, |_| NODE_BYTES)
+    }
+    fn bucket(&self, r: &Ref) -> Option<Arc<Bucket>> {
+        self.buckets.lock().unwrap().get(r, bucket_bytes)
+    }
+}
+impl Default for NodeCache {
+    /// A third for inner nodes: with them in memory, a read needs one record from the database.
+    fn default() -> NodeCache {
+        let bytes = CACHE_BYTES.load(std::sync::atomic::Ordering::Relaxed);
+        NodeCache {
+            nodes: Halves::of(bytes / 6),
+            buckets: Halves::of(bytes / 3),
+        }
+    }
 }
 
 fn at(r: &Ref) -> String {
@@ -189,6 +271,9 @@ fn at(r: &Ref) -> String {
 }
 
 fn load_node(s: &(impl Source + ?Sized), r: &Ref) -> Result<(Ref, Ref), StateErr> {
+    if let Some(n) = s.cache().and_then(|c| c.node(r)) {
+        return Ok(n);
+    }
     let Some((a, b)) = s.node(&r.id())? else {
         return damaged(format!("tree node {} is missing", at(r)));
     };
@@ -207,16 +292,31 @@ fn load_node(s: &(impl Source + ?Sized), r: &Ref) -> Result<(Ref, Ref), StateErr
     {
         return damaged(format!("tree node {} does not match its parent", at(r)));
     }
+    if let Some(c) = s.cache() {
+        c.nodes.lock().unwrap().put(*r, (a, b), NODE_BYTES);
+    }
     Ok((a, b))
 }
 
 fn load_bucket(s: &(impl Source + ?Sized), r: &Ref) -> Result<Bucket, StateErr> {
+    shared_bucket(s, r).map(|b| Arc::try_unwrap(b).unwrap_or_else(|b| (*b).clone()))
+}
+
+fn shared_bucket(s: &(impl Source + ?Sized), r: &Ref) -> Result<Arc<Bucket>, StateErr> {
+    if let Some(b) = s.cache().and_then(|c| c.bucket(r)) {
+        return Ok(b);
+    }
     let Some(b) = s.bucket(&r.id())? else {
         return damaged(format!("entries {} are missing", at(r)));
     };
     // in order, and exactly the subtree the parent holds: place, count and hash
     if !b.is_sorted_by(|x, y| x.0 < y.0) || subtree(&b) != Some(*r) {
         return damaged(format!("entries {} do not match their parent", at(r)));
+    }
+    let b = Arc::new(b);
+    if let Some(c) = s.cache() {
+        let size = bucket_bytes(&b);
+        c.buckets.lock().unwrap().put(*r, b.clone(), size);
     }
     Ok(b)
 }
@@ -263,10 +363,10 @@ pub fn get(s: &(impl Source + ?Sized), key: &Hash) -> Result<Option<Entry>, Stat
         }
         r = if bit(key, r.bit) { b } else { a };
     }
-    let mut b = load_bucket(s, &r)?;
+    let b = shared_bucket(s, &r)?;
     match b.binary_search_by(|x| x.0.cmp(key)) {
         Ok(i) => {
-            let (val, body) = b.swap_remove(i).1;
+            let (val, body) = b[i].1.clone();
             Ok(Some((val, payload(s, key, body)?)))
         }
         Err(_) => Ok(None),

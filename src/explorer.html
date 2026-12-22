@@ -421,7 +421,7 @@ function contractCard(c) {
     <dt>Deployed by</dt><dd>${who(c.deployer)} at block ${blk(c.deployed_at)}</dd>
     <dt>Code</dt><dd>${fmt(c.code_bytes)} bytes of WebAssembly <span class="muted mono">sha3 ${esc(c.code_hash)}</span>${c.upgraded_at ? ` <span class="muted">(replaced at block ${blk(c.upgraded_at)})</span>` : ''}</dd>
     <dt>Upgrades</dt><dd>${c.admin ? 'its code can be replaced by ' + who(c.admin) : '<b>immutable</b>: nobody can change its code'}</dd>
-    <dt>Storage</dt><dd>${fmt(c.storage_entries)} ${c.storage_entries === 1 ? 'entry' : 'entries'}, ${fmt(c.storage_bytes)} bytes</dd>
+    <dt>Storage</dt><dd>${c.storage_listed === false ? 'not listed by this node (--low-memory)' : `${fmt(c.storage_entries)} ${c.storage_entries === 1 ? 'entry' : 'entries'}, ${fmt(c.storage_bytes)} bytes`}</dd>
     ${c.storage.length ? `<dt>Entries</dt><dd>${c.storage.slice(0, 20).map((x) => `<div class="mono" style="font-size:12px">${esc(x.key_text || x.key)} = ${esc(x.value)}</div>`).join('')}${c.storage_entries > 20 ? '<div class="muted">…</div>' : ''}</dd>` : ''}
   </dl>
   <form class="form" id="cv" style="margin-top:12px"><input id="cv-m" placeholder="Method to read (e.g. name, count)" spellcheck="false" aria-label="Method"><input id="cv-i" placeholder="Input as hex (optional)" spellcheck="false" aria-label="Input"><button>Read (free)</button></form>

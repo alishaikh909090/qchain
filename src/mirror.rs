@@ -33,6 +33,7 @@ use crate::chain::{
     Account, Accounts, SignWindow, State, Unbond, ValInfo, Validators, rest_v3, root_v3,
     select_active, state_root, tree_roots,
 };
+use crate::code::{CODE_TAG, Code};
 use crate::crypto::{Address, Hash, sha3};
 use crate::smt::{Leaf, TMap, tree_key};
 use crate::statedb::{
@@ -40,6 +41,8 @@ use crate::statedb::{
     View,
 };
 use crate::statefile::StateFile;
+use crate::storage::StorageMap;
+use crate::treebase::TreeBase;
 use serde::{Serialize, de::DeserializeOwned};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
@@ -61,7 +64,7 @@ const NAMES: [&str; 9] = [
     "contract storage entries",
 ];
 /// Tag of the contract storage tree, as in `smt::StorageMap`.
-const STORAGE_TAG: u8 = 9;
+pub(crate) const STORAGE_TAG: u8 = 9;
 /// Most entries, and about most bytes, per transaction when the whole state is written.
 const BATCH: usize = 20_000;
 const BATCH_BYTES: usize = 16 << 20;
@@ -220,12 +223,12 @@ fn account_update(
 }
 
 /// An entry of any other tree: its data is the encoded key and value.
-fn entry<K: Serialize, V: Serialize>(k: &K, v: &V, leaf: &[u8]) -> Entry {
+pub(crate) fn entry<K: Serialize, V: Serialize>(k: &K, v: &V, leaf: &[u8]) -> Entry {
     (sha3(leaf), crate::codec::to_vec(&(k, v)).unwrap())
 }
 
 /// Read such an entry back, checking that key and value are what the tree commits to.
-fn read<K: Serialize + DeserializeOwned, V: DeserializeOwned>(
+pub(crate) fn read<K: Serialize + DeserializeOwned, V: DeserializeOwned>(
     tag: u8,
     key: &Hash,
     e: &Entry,
@@ -286,7 +289,18 @@ fn other_updates(old: &State, new: &State) -> Vec<(u8, Updates, Hash)> {
             map_updates(&o3.contracts, &n3.contracts),
             n3.contracts.root(),
         ),
-        (8, map_updates(&o3.code, &n3.code), n3.code.root()),
+        (
+            CODE_TAG,
+            (n3.code.changed_since(&o3.code).into_iter())
+                .map(|(h, c)| {
+                    (
+                        tree_key(CODE_TAG, h),
+                        c.map(|c| entry(h, c, &c.leaf_bytes())),
+                    )
+                })
+                .collect(),
+            n3.code.root(),
+        ),
         (STORAGE_TAG, storage, n3.storage.root()),
     ]
 }
@@ -515,7 +529,12 @@ impl Mirror {
                 assert_eq!(tag, TAGS[i]);
                 (ups, want)
             };
-            let c = statedb::apply(src, &ups)?;
+            let known = (TAGS[i] == STORAGE_TAG).then(|| after.v3.storage.changes());
+            let c = match known.flatten() {
+                // computed for the state root already, on this same tree
+                Some((h, c)) if h == self.height => (*c).clone(),
+                _ => statedb::apply(src, &ups)?,
+            };
             if c.root() != want {
                 return Err(StateErr::Damaged(format!(
                     "root of {} on disk {} differs from memory {} at block {height}",
@@ -628,24 +647,22 @@ impl Mirror {
         Ok(())
     }
 
-    /// The accounts after block `self.height`, to use from here instead of from memory.
-    pub fn base(&self) -> Result<Accounts, StateErr> {
-        let view = self.file.views(&[ACCOUNTS_TAG])?.remove(0);
-        // on top of the view whether or not it shows them already
-        let over = (self.writing.iter().map(|(b, _)| &b.trees[0]))
-            .chain(self.waiting.iter().map(|b| &b.trees[0]))
-            .cloned()
-            .collect();
+    /// Let `s`, the state after block `self.height`, go on with its accounts, contract storage and code read
+    /// from here instead of from memory.
+    pub fn put_on_disk(&self, s: &mut State) -> Result<(), StateErr> {
+        let views = self.file.views(&ON_DISK)?;
+        let tree = |tag: u8, view| {
+            // on top of the view whether or not it shows them already
+            let i = tag as usize - 1;
+            let over = (self.writing.iter().map(|(b, _)| &b.trees[i]))
+                .chain(self.waiting.iter().map(|b| &b.trees[i]))
+                .cloned()
+                .collect();
+            self.file.tree(self.height, view, over)
+        };
         let keys = self.reader.upto(&self.keys);
-        let base = Base::new(
-            self.file.dir(),
-            self.height,
-            view,
-            over,
-            keys,
-            self.balances,
-        );
-        Ok(Accounts::on(Arc::new(base)))
+        attach(s, &self.file, views, tree, keys, self.balances);
+        Ok(())
     }
 
     /// Write everything and wait until it is on disk.
@@ -719,9 +736,28 @@ pub fn load(file: &StateFile) -> Result<Option<Loaded>, StateErr> {
     load_with(file, false)
 }
 
-/// Load the stored state but leave the accounts on disk. Their records are then not checked now but each
-/// time one is read, up to the root record, and that must fit the block's header like everything else.
-pub fn load_leaving_accounts(file: &StateFile) -> Result<Option<Loaded>, StateErr> {
+/// The trees that can stay on disk: accounts, code, contract storage.
+const ON_DISK: [u8; 3] = [ACCOUNTS_TAG, CODE_TAG, STORAGE_TAG];
+
+fn attach(
+    s: &mut State,
+    file: &StateFile,
+    views: Vec<View>,
+    tree: impl Fn(u8, View) -> TreeBase,
+    keys: KeyReader,
+    balances: u64,
+) {
+    let mut t = (ON_DISK.into_iter().zip(views)).map(|(tag, view)| tree(tag, view));
+    let mut next = || t.next().expect("a view for each");
+    s.accounts = Accounts::on(Arc::new(Base::new(next(), keys, balances)));
+    s.v3.code = Code::on(Arc::new(next()), file.recent_code());
+    s.v3.storage = StorageMap::on(Arc::new(next()));
+}
+
+/// Load the stored state but leave accounts, code and contract storage on disk. Their records are then not
+/// checked now but each time one is read, up to the root record, and that must fit the block's header
+/// like everything else.
+pub fn load_small(file: &StateFile) -> Result<Option<Loaded>, StateErr> {
     load_with(file, true)
 }
 
@@ -759,15 +795,21 @@ fn load_with(file: &StateFile, leave: bool) -> Result<Option<Loaded>, StateErr> 
             storage.entry(a).or_default(); // every contract has a storage, if an empty one
             s.v3.contracts.insert(a, x);
         }
-        Item::Code(h, x) => drop(s.v3.code.insert(h, x)),
+        Item::Code(h, x) => s.v3.code.insert(h, x),
         Item::Storage((c, k), x) => drop(storage.entry(c).or_default().insert(k, x)),
     })?;
     s.v3.storage = storage.into_iter().map(|(c, x)| (c, x.into())).collect();
     if leave {
-        let view = file.views(&[ACCOUNTS_TAG])?.remove(0);
         let keys = KeyFile::open_read(&file.key_path(), meta.keys)?.reader()?;
-        let base = Base::new(file.dir(), meta.height, view, vec![], keys, meta.balances);
-        s.accounts = Accounts::on(Arc::new(base));
+        let tree = |_, view| file.tree(meta.height, view, vec![]);
+        attach(
+            &mut s,
+            file,
+            file.views(&ON_DISK)?,
+            tree,
+            keys,
+            meta.balances,
+        );
     } else if s.accounts.balances() != meta.balances {
         return Err(StateErr::Damaged("sum of balances".into()));
     }
@@ -797,7 +839,7 @@ enum Item {
 }
 
 /// Read every record of the stored state, check it, and hand each entry to `f`. Returns the number of
-/// entries in each tree. `leave`: skip the accounts.
+/// entries in each tree. `leave`: skip the trees that stay on disk.
 fn read_all(
     file: &StateFile,
     meta: &StateMeta,
@@ -816,7 +858,7 @@ fn read_all(
     let mut entries = [0; 9];
     let views: Vec<View> = file.views(&TAGS)?;
     for (i, view) in views.iter().enumerate() {
-        if leave && TAGS[i] == ACCOUNTS_TAG {
+        if leave && ON_DISK.contains(&TAGS[i]) {
             continue;
         }
         entries[i] = view.verify(|k, e| {
@@ -968,9 +1010,16 @@ mod tests {
         s.v3.storage.put_back(c, st, &touched);
         if r.below(12) == 0 {
             // a contract that goes away with everything in it
-            let keys: Vec<Vec<u8>> = s.v3.storage[&c].keys().cloned().collect();
-            s.v3.storage.put_back(c, Default::default(), &keys);
-            s.v3.storage.take(&c); // as a failed deploy does: no empty storage is left behind
+            // every key there can be, since storage on disk cannot be listed
+            let keys: Vec<Vec<u8>> = (0..80u64).map(|k| k.to_le_bytes()[..2].to_vec()).collect();
+            let mut st = s.v3.storage.take(&c);
+            for k in &keys {
+                Arc::make_mut(&mut st).remove(k);
+            }
+            s.v3.storage.put_back(c, st, &keys);
+            if !s.v3.storage.is_on_disk() {
+                s.v3.storage.take(&c); // as a failed deploy does: no empty storage is left behind
+            }
             s.v3.contracts.remove(&c);
         }
     }
@@ -1269,7 +1318,7 @@ mod tests {
         mutate(&mut mem, &mut r, 21);
         let (mut m, _) = Mirror::open(&s, Some(&genesis), &mem, 21).unwrap();
         let mut low = mem.clone();
-        low.accounts = m.base().unwrap();
+        m.put_on_disk(&mut low).unwrap();
         let mut old: Vec<(State, State)> = vec![];
         let last = if cfg!(debug_assertions) { 60 } else { 250 };
         for h in 22..=last {
@@ -1287,7 +1336,7 @@ mod tests {
             mutate(&mut mem, &mut Rng(seed), h);
             same(&low, &mem, &mut r);
             m.step(&low_before, &low, h, &state_root(&mem)).unwrap();
-            low.accounts = m.base().unwrap();
+            m.put_on_disk(&mut low).unwrap();
             assert!(low.accounts.base().is_some());
             same(&low, &mem, &mut r);
             old.push((low.clone(), mem.clone()));
@@ -1310,19 +1359,19 @@ mod tests {
                 old.clear();
                 drop((m, low, low_before, a, s));
                 s = store(&d);
-                let l = load_leaving_accounts(&s).unwrap().unwrap();
+                let l = load_small(&s).unwrap().unwrap();
                 assert_eq!((l.height, l.root), (h, state_root(&mem)));
                 same(&l.state, &mem, &mut r);
                 (m, _) = Mirror::resume(&s, &l, None, &l.state, h).unwrap();
                 low = l.state.clone();
-                low.accounts = m.base().unwrap();
+                m.put_on_disk(&mut low).unwrap();
             }
         }
         m.hold.store(false, SeqCst);
         m.flush().unwrap();
         check(&s, &mem, last);
         // several blocks executed on a loaded state before they are written, as after a crash
-        let l = load_leaving_accounts(&s).unwrap().unwrap();
+        let l = load_small(&s).unwrap().unwrap();
         let (mut far, mut before) = (l.state.clone(), l.state.clone());
         for h in last + 1..=last + 4 {
             before = far.clone();
@@ -1333,7 +1382,7 @@ mod tests {
         same(&far, &mem, &mut r);
         drop(m);
         let (m, _) = Mirror::resume(&s, &l, Some(&before), &far, last + 4).unwrap();
-        far.accounts = m.base().unwrap();
+        m.put_on_disk(&mut far).unwrap();
         same(&far, &mem, &mut r);
         check(&s, &mem, last + 4);
         // an account changed on disk: reading it stops the node, it is not believed
@@ -1351,7 +1400,7 @@ mod tests {
         )
         .unwrap();
         s.write([(ACCOUNTS_TAG, &e)], None).unwrap();
-        let l = load_leaving_accounts(&s).unwrap().unwrap();
+        let l = load_small(&s).unwrap().unwrap();
         assert_ne!(
             l.root,
             state_root(&mem),

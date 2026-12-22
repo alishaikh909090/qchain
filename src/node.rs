@@ -427,7 +427,7 @@ struct Node {
     store: Arc<crate::store::Store>,
     /// state also kept on disk (`--state-db`, mirror.rs)
     mirror: Option<crate::mirror::Mirror>,
-    /// accounts on disk only (`--low-memory`)
+    /// accounts, contract storage and code on disk only (`--low-memory`)
     low_memory: bool,
     snapshot_every: u64,
     block_time: Duration,
@@ -923,7 +923,7 @@ impl Node {
         if let Some(old) = old {
             self.mirror_step(&old);
             if self.low_memory {
-                self.accounts_to_disk();
+                self.state_to_disk();
             }
         }
         if let Some(parent) = parent {
@@ -1005,7 +1005,7 @@ impl Node {
         let waited = m.times.waited;
         if let Err(e) = m.step(old, &self.chain.state, tip.height, &tip.state_root) {
             if self.low_memory {
-                crate::accounts::stop(&self.data, &e);
+                crate::treebase::stop(&self.data, &e);
             }
             let (h, on) = (tip.height, m.written);
             self.log(format!(
@@ -1027,12 +1027,11 @@ impl Node {
         }
     }
 
-    /// `--low-memory`: go on with the accounts read from disk, dropping the ones the block changed from memory.
-    fn accounts_to_disk(&mut self) {
+    /// `--low-memory`: go on with the state read from disk, dropping what the block changed from memory.
+    fn state_to_disk(&mut self) {
         let m = self.mirror.as_ref().expect("the node stops when it is off");
-        match m.base() {
-            Ok(a) => self.chain.state.accounts = a,
-            Err(e) => crate::accounts::stop(&self.data, &e),
+        if let Err(e) = m.put_on_disk(&mut self.chain.state) {
+            crate::treebase::stop(&self.data, &e);
         }
     }
 
@@ -2093,7 +2092,9 @@ impl Node {
                 let Some(info) = s.v3.contracts.get(&a) else {
                     return err(404, "no contract at this address");
                 };
-                let st = s.v3.storage.get(&a).cloned().unwrap_or_default();
+                // on disk (--low-memory) entries are stored by hash and cannot be listed by contract
+                let listed = !s.v3.storage.is_on_disk();
+                let st = (listed.then(|| s.v3.storage.get(&a)).flatten()).unwrap_or_default();
                 let code = s.v3.code.get(&info.code_hash).map(|c| c.len()).unwrap_or(0);
                 ok_json(serde_json::json!({
                     "address": hex::encode(a),
@@ -2104,8 +2105,9 @@ impl Node {
                     "admin": info.admin.map(hex::encode),
                     "upgraded_at": (info.upgraded_at > 0).then_some(info.upgraded_at),
                     "balance": s.acct(&a).balance,
-                    "storage_entries": st.len(),
-                    "storage_bytes": st.iter().map(|(k, v)| k.len() + v.len()).sum::<usize>(),
+                    "storage_listed": listed,
+                    "storage_entries": listed.then(|| st.len()),
+                    "storage_bytes": listed.then(|| st.iter().map(|(k, v)| k.len() + v.len()).sum::<usize>()),
                     "storage": st.iter().take(API_LIST_MAX).map(|(k, v)| serde_json::json!({
                         "key": hex::encode(k),
                         "key_text": crate::api::printable(k),
@@ -2561,7 +2563,7 @@ fn restore(
             return None;
         }
         let l = if o.low_memory {
-            crate::mirror::load_leaving_accounts(file)
+            crate::mirror::load_small(file)
         } else {
             crate::mirror::load(file)
         };
@@ -2775,11 +2777,13 @@ fn restore(
         &chain,
     );
     if o.low_memory {
-        let a = match &mirror {
-            Some(m) => m.base(),
+        let r = match &mirror {
+            Some(m) => m.put_on_disk(&mut chain.state),
             None => Err(crate::statedb::StateErr::Io("it is not available".into())),
         };
-        chain.state.accounts = a.unwrap_or_else(|e| crate::accounts::stop(data, &e));
+        if let Err(e) = r {
+            crate::treebase::stop(data, &e);
+        }
     }
     (chain, store, mirror)
 }
@@ -2802,7 +2806,7 @@ fn open_state_file(
         );
         return None;
     }
-    let marked = data.join(crate::accounts::DAMAGED);
+    let marked = data.join(crate::treebase::DAMAGED);
     if let Ok(why) = fs::read_to_string(&marked) {
         println!(
             "[{}] state on disk not used to start: found damaged while the node ran ({why}). It is \
@@ -2812,7 +2816,7 @@ fn open_state_file(
         set_aside_file(data, FILE);
         set_aside_file(data, crate::mirror::KEY_FILE);
         if let Err(e) = fs::remove_file(&marked) {
-            storage_fatal(crate::accounts::DAMAGED, e);
+            storage_fatal(crate::treebase::DAMAGED, e);
         }
     }
     let mut r = StateFile::open(data);
@@ -2844,7 +2848,7 @@ fn open_mirror(
     let (s, h) = (&chain.state, chain.height());
     let r = match loaded.map(|l| Mirror::resume(file, l, before, s, h)) {
         Some(Ok(m)) => Ok(m),
-        Some(Err(e)) if s.accounts.base().is_some() => crate::accounts::stop(file.dir(), &e),
+        Some(Err(e)) if s.accounts.base().is_some() => crate::treebase::stop(file.dir(), &e),
         Some(Err(e)) => {
             println!("[{}] state-db: {e}; writing all of it again", o.key);
             Mirror::open(file, before, s, h)
@@ -2995,7 +2999,7 @@ pub struct NodeOpts {
     pub role: Option<crate::store::Role>,
     /// also keep the state on disk and compare its root at every block (mirror.rs)
     pub state_db: bool,
-    /// keep the accounts on disk only (accounts.rs); needs `state_db`
+    /// keep accounts, contract storage and code on disk only (treebase.rs); needs `state_db`
     pub low_memory: bool,
 }
 
@@ -3046,11 +3050,18 @@ pub fn run(dir: &Path, mut o: NodeOpts) {
     }
     let (chain_restored, store, mirror) = restore(&data, &g, protocol, chain, &o);
     if o.low_memory {
-        crate::accounts::release_memory(); // the genesis state was built in memory
+        crate::treebase::release_memory(); // the genesis state was built in memory
     }
     let chain = chain_restored;
     let me = key.address();
     let is_val = chain.state.is_active(&me);
+    if o.low_memory && is_val {
+        println!(
+            "[{}] WARNING: --low-memory on a validator: a block full of contract storage reads can take \
+             seconds from disk (docs/STORAGE.md). Use it where nobody hostile can deploy contracts",
+            o.key
+        );
+    }
     // address we tell peers to dial: --external, else the listen address if it is concrete
     let advertise = o
         .external

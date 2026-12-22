@@ -7,6 +7,7 @@ pub mod api;
 pub mod blocklog;
 pub mod chain;
 pub mod client;
+pub mod code;
 pub mod codec;
 pub mod consensus;
 #[cfg(test)]
@@ -26,7 +27,9 @@ pub mod smt;
 pub mod spv;
 pub mod statedb;
 pub mod statefile;
+pub mod storage;
 pub mod store;
+pub mod treebase;
 #[cfg(test)]
 mod vectors;
 pub mod vm;

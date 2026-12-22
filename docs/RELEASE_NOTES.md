@@ -1,13 +1,16 @@
 # Release notes
 
-## Unreleased (on main after v0.21.3) — accounts on disk, no protocol change
+## Unreleased (on main after v0.21.3) — state on disk, no protocol change
 
 Not audited. Consensus, block encoding and wire format unchanged.
 
-- **`--low-memory` (Phase 2 step 5a, off by default, experimental, protocol 3):** the node keeps its accounts on disk
-  only and reads them when needed, each read checked up to the state root. With 1M accounts, 200,000 of them with
-  a public key, memory falls from 731 to 78 MiB (169 MiB after 40 blocks), for about three times the time per changed
-  account. Contract storage is still in memory. Details, tests and limits: STORAGE.md.
+- **`--low-memory` (Phase 2 steps 5a and 5b, off by default, experimental, protocol 3):** the node keeps accounts, contract
+  storage and contract code on disk only and reads them when needed, each read checked up to the state root. With 1M
+  accounts, 200,000 of them with a public key, memory falls from 731 to 78 MiB; with 1M contract storage entries from
+  424 to 78 MiB. It is slower, and **not for validators where strangers can deploy contracts**: a block full of storage
+  reads can take seconds, because read gas was priced for state in memory (O26). Details, tests and limits: STORAGE.md.
+- **Contract unit tests** now execute every block a second time on a chain with its state on disk.
+- `/api/contract/<address>` has a new field `storage_listed`; when it is false, the entry fields are null or empty.
 
 ## v0.21.3 — consensus restart fix, experimental state on disk (no protocol change)
 

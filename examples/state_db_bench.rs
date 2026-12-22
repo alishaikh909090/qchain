@@ -4,11 +4,11 @@
 //!
 //! Usage: cargo run --release --example state_db_bench -- --accounts 1000000 --keys 200000 --storage 1000000
 //!        --value 32 [--blocks 100] [--changes 600] [--writes 2000] --dir /tmp/sdb
-use qchain::accounts::release_memory;
 use qchain::chain::{Account, State, state_root};
 use qchain::crypto::{address_of, sha3};
-use qchain::mirror::{Mirror, load, load_leaving_accounts};
+use qchain::mirror::{Mirror, load, load_small};
 use qchain::statefile::StateFile;
+use qchain::treebase::release_memory;
 use std::io::Write;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -59,6 +59,7 @@ fn main() {
     let (value, blocks) = (arg("--value", 32) as usize, arg("--blocks", 100));
     let (changes, writes) = (arg("--changes", 600), arg("--writes", 0));
     let _ = std::fs::remove_dir_all(dir);
+    qchain::statedb::NodeCache::set_mb(arg("--state-cache-mb", 64) as usize);
     std::fs::create_dir_all(dir).unwrap();
     println!(
         "{n} accounts ({keys} with a key), {entries} storage entries of {value} B; per block {changes} \
@@ -110,12 +111,34 @@ fn main() {
     // --low-memory 1: from here on the accounts are read from disk only
     let low = arg("--low-memory", 0) > 0;
     if low {
-        s.accounts = m.base().unwrap();
+        m.put_on_disk(&mut s).unwrap();
         release_memory();
         println!(
             "memory with the accounts on disk only: {:.0} MiB (all in memory: {in_memory:.0} MiB)",
             rss()
         );
+    }
+    // --reads: storage reads by a contract in one block; at 2,100 gas each a full block has about 47,000
+    let reads = arg("--reads", 0);
+    if reads > 0 && entries > 0 {
+        for (what, seed) in [
+            ("random entries", 1),
+            ("other random entries", 2),
+            ("the same again", 2),
+        ] {
+            let st = s.v3.storage.clone().take(&c);
+            let t = Instant::now();
+            for j in 0..reads {
+                let k = key(mix(seed << 40 | j) % entries);
+                assert_eq!(st.get(&k).map(|v| v.len()), Some(value));
+            }
+            let t = ms(t.elapsed());
+            println!(
+                "{reads} storage reads, {what}: {t:.0} ms, {:.1} us each",
+                t * 1e3 / reads as f64
+            );
+        }
+        println!("memory after these reads: {:.0} MiB", rss());
     }
     // --pace: a block every so many ms, as on a chain; 0: as fast as it goes
     let pace = Duration::from_millis(arg("--pace", 0));
@@ -151,7 +174,7 @@ fn main() {
         let written = m.written;
         m.step(&before, &s, h, &root).unwrap();
         if low {
-            s.accounts = m.base().unwrap();
+            m.put_on_disk(&mut s).unwrap();
         }
         step.push(ms(t.elapsed()));
         if m.written > written {
@@ -216,7 +239,7 @@ fn main() {
         release_memory();
         let before = rss();
         let t = Instant::now();
-        let l = load_leaving_accounts(&file).unwrap().unwrap();
+        let l = load_small(&file).unwrap().unwrap();
         assert!(l.root == want);
         println!(
             "start leaving the accounts on disk: {:.2} s, memory {before:.0} -> {:.0} MiB",

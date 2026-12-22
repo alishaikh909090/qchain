@@ -1,90 +1,39 @@
 //! The accounts of a state: all in memory, or on disk with only the changed ones in memory
 //! (`--low-memory`, Phase 2 step 5, docs/STORAGE.md).
 //!
-//! On disk (`Base`) means: the accounts tree as of one block, read through `statedb`. Every account read
-//! is checked up to that tree's root, which the node has compared with a finalized block's header, so a
-//! damaged file cannot give a wrong balance. An account that is not there has been shown not to be there.
+//! On disk (`Base`) means: the accounts tree as of one block (`treebase`), every read checked up to the
+//! root in that block's header.
 //! Changes go to the map in memory, over the base; when a block is final and handed to the writer
 //! (`mirror`), the state gets a new base that includes them and starts with no changes again.
 //!
 //! What a block does to the accounts, and the root, do not depend on where they are: the tests run both
 //! ways side by side.
-//!
-//! An account that cannot be read is neither "no account" nor an invalid transaction: going on would let this
-//! node disagree with the others. The process stops (`stop`), and a damaged file is marked so that the
-//! next start writes the state again from the blocks.
 use crate::chain::Account;
 use crate::crypto::{Address, Hash};
 use crate::smt::TMap;
-use crate::statedb::{
-    self, ACCOUNTS_TAG, AccountRec, Changes, Entry, KeyReader, Layer, Source, StateErr, View,
-};
+use crate::statedb::{ACCOUNTS_TAG, AccountRec, Entry, KeyReader, StateErr};
+use crate::treebase::{TreeBase, stop};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, ser::Error};
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 type Mem = TMap<Address, Account, ACCOUNTS_TAG>;
 
 /// The accounts after one block, on disk or on their way there. Never changes.
 pub struct Base {
-    pub height: u64,
-    view: View,
-    /// changes over the view that may not be written yet, oldest first
-    over: Vec<Changes>,
+    tree: TreeBase,
     keys: KeyReader,
     /// sum of all balances
     pub balances: u64,
-    dir: PathBuf,
 }
 
 impl Base {
-    pub fn new(
-        dir: &Path,
-        height: u64,
-        view: View,
-        over: Vec<Changes>,
-        keys: KeyReader,
-        balances: u64,
-    ) -> Base {
+    pub fn new(tree: TreeBase, keys: KeyReader, balances: u64) -> Base {
         Base {
-            height,
-            view,
-            over,
+            tree,
             keys,
             balances,
-            dir: dir.into(),
         }
-    }
-
-    fn with<T>(&self, f: impl FnOnce(&dyn Source) -> Result<T, StateErr>) -> Result<T, StateErr> {
-        fn go<T>(
-            under: &dyn Source,
-            over: &[Changes],
-            f: impl FnOnce(&dyn Source) -> Result<T, StateErr>,
-        ) -> Result<T, StateErr> {
-            match over {
-                [] => f(under),
-                [changes, rest @ ..] => {
-                    let l = Layer { under, changes };
-                    // one more layer each time; there are at most two
-                    match rest {
-                        [] => f(&l),
-                        [changes, ..] => f(&Layer { under: &l, changes }),
-                    }
-                }
-            }
-        }
-        assert!(self.over.len() <= 2);
-        go(&self.view, &self.over, f)
-    }
-
-    fn read(&self, s: &dyn Source, a: &Address) -> Result<Option<Account>, StateErr> {
-        let k = AccountRec::tree_key(a);
-        let Some(e) = statedb::get(s, &k)? else {
-            return Ok(None);
-        };
-        self.account(&k, &e).map(|(_, x)| Some(x))
     }
 
     fn account(&self, k: &Hash, e: &Entry) -> Result<(Address, Account), StateErr> {
@@ -95,61 +44,10 @@ impl Base {
     }
 
     fn get(&self, a: &Address) -> Option<Account> {
-        self.with(|s| self.read(s, a))
-            .unwrap_or_else(|e| stop(&self.dir, &e))
-    }
-
-    fn root(&self) -> Hash {
-        self.with(|s| statedb::root_hash(s))
-            .unwrap_or_else(|e| stop(&self.dir, &e))
-    }
-
-    /// The root after `ups`.
-    fn root_with(&self, ups: &BTreeMap<Hash, Option<Entry>>) -> Hash {
-        self.with(|s| Ok(statedb::apply(s, ups)?.root()))
-            .unwrap_or_else(|e| stop(&self.dir, &e))
-    }
-
-    fn len(&self) -> usize {
-        self.with(|s| Ok(s.root()?.map_or(0, |r| r.count() as usize)))
-            .unwrap_or_else(|e| stop(&self.dir, &e))
-    }
-}
-
-/// Written next to `trees.redb` when a record in it was found to be wrong while the node ran.
-pub const DAMAGED: &str = "trees.damaged";
-
-/// Stop the node: the state cannot be read.
-pub fn stop(dir: &Path, e: &StateErr) -> ! {
-    let bad = matches!(e, StateErr::Damaged(_));
-    if bad {
-        let _ = std::fs::write(dir.join(DAMAGED), e.to_string());
-    }
-    if cfg!(test) {
-        panic!("{e}");
-    }
-    eprintln!(
-        "FATAL: the state on disk cannot be read: {e}\nThe node stopped so that it does not decide \
-         anything from a wrong state. Its blocks are not affected.{}",
-        if bad {
-            " The next start sets the file aside and writes the state again from the blocks."
-        } else {
-            ""
-        }
-    );
-    std::process::exit(3);
-}
-
-/// Give memory that was freed back to the system. glibc keeps it otherwise, and what a start needs for a
-/// moment would count against the node for as long as it runs. Does nothing elsewhere.
-pub fn release_memory() {
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    {
-        unsafe extern "C" {
-            fn malloc_trim(pad: usize) -> i32;
-        }
-        // SAFETY: a glibc function without preconditions; it only returns free pages to the system
-        unsafe { malloc_trim(0) };
+        let k = AccountRec::tree_key(a);
+        let e = self.tree.get(&k)?;
+        let r = self.account(&k, &e);
+        Some(r.unwrap_or_else(|e| stop(self.tree.dir(), &e)).1)
     }
 }
 
@@ -266,7 +164,7 @@ impl Accounts {
             return self.mem.len();
         };
         let was = |a: &&Address| d.base.get(a).is_some();
-        d.base.len() + self.mem.keys().filter(|a| !was(a)).count()
+        d.base.tree.len() + self.mem.keys().filter(|a| !was(a)).count()
             - d.gone.iter().filter(was).count()
     }
     pub fn is_empty(&self) -> bool {
@@ -293,7 +191,7 @@ impl Accounts {
         let mut root = d.root.lock().unwrap();
         *root.get_or_insert_with(|| {
             if self.mem.is_empty() && d.gone.is_empty() {
-                return d.base.root();
+                return d.base.tree.root();
             }
             let mut ups = BTreeMap::new();
             for (a, x) in self.mem.iter() {
@@ -307,7 +205,7 @@ impl Accounts {
                 ups.insert(AccountRec::tree_key(a), Some(r.entry()));
             }
             ups.extend(d.gone.iter().map(|a| (AccountRec::tree_key(a), None)));
-            d.base.root_with(&ups)
+            d.base.tree.root_with(&ups)
         })
     }
     pub fn forget_changes(&self) {
@@ -340,12 +238,10 @@ impl Accounts {
             return Ok(self.clone());
         };
         let mut all = BTreeMap::new();
-        d.base.with(|s| {
-            statedb::walk(s, &mut |k, e| {
-                let (a, x) = d.base.account(k, e)?;
-                all.insert(a, x);
-                Ok(())
-            })
+        d.base.tree.walk(&mut |k, e| {
+            let (a, x) = d.base.account(k, e)?;
+            all.insert(a, x);
+            Ok(())
         })?;
         for a in &d.gone {
             all.remove(a);
@@ -382,7 +278,11 @@ impl PartialEq for Accounts {
 impl std::fmt::Debug for Accounts {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if let Some(d) = &self.disk {
-            write!(f, "accounts of block {} on disk, changed: ", d.base.height)?;
+            write!(
+                f,
+                "accounts of block {} on disk, changed: ",
+                d.base.tree.height
+            )?;
         }
         self.mem.fmt(f)
     }

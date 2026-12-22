@@ -9,10 +9,13 @@
 //!
 //! The state here is therefore of a block at or before the newest one, never after it: it is handed to the
 //! writer only when its block is committed.
+use crate::code::Recent;
 use crate::mirror::{KEY_FILE, StateMeta, TAGS};
-use crate::statedb::{self, Changes, StateErr, View};
+use crate::statedb::{self, Changes, NodeCache, StateErr, View};
+use crate::treebase::TreeBase;
 use redb::{Database, Durability, ReadableDatabase, ReadableTable, TableDefinition};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 pub const FILE: &str = "trees.redb";
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
@@ -20,6 +23,9 @@ const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
 pub struct StateFile {
     dir: PathBuf,
     db: Database,
+    /// for reading trees in use (`treebase`, `code`)
+    nodes: Arc<NodeCache>,
+    code: Arc<Recent>,
 }
 
 fn io(e: impl std::fmt::Display) -> StateErr {
@@ -49,7 +55,12 @@ impl StateFile {
         };
         crate::store::sync_dir(dir).map_err(io)?;
         let dir = dir.to_path_buf();
-        Ok(StateFile { dir, db })
+        Ok(StateFile {
+            dir,
+            db,
+            nodes: Default::default(),
+            code: Default::default(),
+        })
     }
 
     /// Open it if it is there (`db verify`).
@@ -86,6 +97,14 @@ impl StateFile {
     pub fn views(&self, tags: &[u8]) -> Result<Vec<View>, StateErr> {
         let r = self.db.begin_read().map_err(io)?;
         tags.iter().map(|t| View::open(&r, *t)).collect()
+    }
+
+    /// One of these trees, to read a state from.
+    pub fn tree(&self, height: u64, view: View, over: Vec<Changes>) -> TreeBase {
+        TreeBase::new(&self.dir, height, view, over, self.nodes.clone())
+    }
+    pub fn recent_code(&self) -> Arc<Recent> {
+        self.code.clone()
     }
 
     /// Forget the stored state and start every tree empty.
