@@ -274,7 +274,7 @@ chain where strangers can deploy contracts** (see "Reads cost more than their ga
 they take 0.8 s when every record is in the cache, and 2 to 5 s when not (1M entries of 32 bytes); 7 to 10 s with values
 of 16 kB. The propose timeout is 3 s. Someone who first fills a contract with enough entries could send blocks that
 low-memory validators cannot follow in time. Gas prices are consensus rules and were set for state in memory;
-charging more for reads, and by the byte, needs a new protocol version and so a new chain (AUDIT_PREP O26).
+charging more for reads, and by the byte, needs a new protocol version and so a new chain (AUDIT_PREP O26; proposed prices: PROPOSAL_READ_GAS.md).
 
 Tested: the same random blocks with this state in memory and on disk, compared at every block (roots, accounts,
 sums), with proposals dropped, old views read and restarts; every block of every contract unit test executed on a

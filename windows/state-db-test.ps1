@@ -120,7 +120,7 @@ foreach ($i in 0, 1, 2) {
 
 # how fast it is here, with a large state
 foreach ($b in '--accounts 200000 --keys 50000', '--accounts 1000 --storage 200000 --changes 0 --writes 4000 --blocks 30',
-    '--accounts 200000 --keys 50000 --low-memory 1', '--accounts 1000 --storage 200000 --changes 0 --writes 4000 --blocks 30 --low-memory 1') {
+    '--accounts 200000 --keys 50000 --low-memory 1', '--accounts 1000 --storage 200000 --changes 0 --writes 4000 --reads 47000 --blocks 30 --low-memory 1') {
     $f = Join-Path $D 'bench.txt'
     cmd /c "`"$Src\target\release\examples\state_db_bench.exe`" $b --dir `"$D\bench`" > `"$f`" 2>&1"
     $rc = $LASTEXITCODE

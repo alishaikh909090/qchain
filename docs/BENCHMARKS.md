@@ -497,7 +497,8 @@ For the accounts:
 
 - So it is about three times slower for the accounts part of a block, and that part stays well under the 1 s block
   time.
-- Opening `trees.redb` comes on top at a start (redb checks the whole file).
+- Opening `trees.redb` comes on top at a start: under 0.01 s since step 5c, whatever its size (before, redb checked the
+  whole file: 0.96 s for 1.1 GB in the page cache).
 - **Live**, 4 validators, 380,000 accounts in genesis (none with a key), after 5,056 transfers at 171 tx/s, all on
   the same block: 264 MB in memory, 189 and 190 MB with `--low-memory` (peak 266 MB while the genesis state is built
   at a start). With so few keys most of what is left are caches.
