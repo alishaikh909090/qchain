@@ -155,7 +155,9 @@ wire format do not change: a node with state on disk and one with it in memory m
 | 2 | Accounts written to disk by a running node next to the in-memory state (off by default), comparing the two roots at every block | Done, on `main`: `--state-db`. **The node still decides everything from memory** |
 | 3 | Contracts, code and contract storage the same way; also validators, delegations, reward and signing records, and the rest of what the state root covers | Done, on `main`, same option |
 | 4 | Start from the state on disk without a snapshot or replay; catch up after a crash; `db verify` for it; crash and simulated power-cut tests; compact parent proof | Done, on `main`, same option |
-| 5 | Remove the in-memory copy, measure a node's memory with many accounts, release | Not started |
+| 5a | Accounts on disk only, read when needed; measured with 1M accounts | Done, on `main`: `--low-memory`, off by default, experimental |
+| 5b | Contract storage and code the same way | Not started: they are still in memory |
+| 5c | Open the file without reading all of it; make it the default; release | Not started |
 
 ### Step 1: what is stored
 
@@ -240,10 +242,38 @@ to 5.5 s to save, with a block time of 1 s. `windows/disk-test.bat` showed three
 The block's own data (the block log, `tip.bin`, `state.redb`) is synced before the block counts as final, as
 before. On a disk that stalls, that still takes as long as the disk takes.
 
-Open before step 5:
+### Step 5a: `--low-memory`
+
+`qchain node --low-memory` (or `QCHAIN_LOW_MEMORY=1`), protocol 3 only, implies `--state-db`. The accounts are the
+largest part of the state: one that has spent takes over 2 KB, mostly its public key.
+
+- **In memory** are only the accounts changed since the newest final block, and up to two sets of tree changes the
+  writer has not finished. Every other account is read from `trees.redb` when it is needed (`src/accounts.rs`).
+- **Every read is checked** from the record up to the accounts tree's root, and that root is part of the state root
+  in the finalized block's header. "No such account" is also only believed when the tree shows it.
+- **The root of a proposal** is computed from the stored tree and the changes, without writing anything. After the
+  block is final the state continues on a new view that includes it. Older views stay readable, so contract
+  queries on another thread see one block's state.
+- **A start** loads everything but the accounts. A damaged account is therefore found when it is read, or by
+  `db verify`, not at the start. Then the node stops rather than guess, leaves the marker `trees.damaged`, and
+  the next start sets the file aside and writes the state again by executing the blocks from the newest
+  usable snapshot or genesis.
+- **No `snapshot.bin`** is written: it is the whole state in one piece. An existing one is kept and still used if the
+  stored state is lost.
+- **Still in memory:** contracts, their code and storage, validators, delegations, the block cache, two database
+  caches. The genesis state is built in memory at every start (bounded by the 16 MB limit of `genesis.bin`) and
+  given back afterwards.
+
+Tested: the same random blocks with the accounts in memory and on disk, compared at every block (roots, accounts,
+sums), with proposals dropped, old views read and restarts; a live network of two such validators and two
+normal ones (`MODE=--low-memory tests/state_db.sh`), and with all validators in this mode:
+`testnet-contracts`, every point of `storage_crash.sh`, 40 random kills, 30 simulated power cuts. Not tested:
+Windows; a live chain with millions of accounts; days of running.
+
+Open before 5b and 5c:
 
 - Loading reads the whole state: about 15 s for 1M accounts. On a short chain that is slower than re-executing
-  it. Step 5 is to not load it at all.
+  it. With `--low-memory` the accounts are not loaded.
 - Computing the roots for a block full of storage writes takes 0.2 to 0.3 s with 200,000 to 440,000 entries
   stored, on top of executing it, and the block does wait for that.
 - `trees.redb` is checked in full at every open, as `state.redb` is (F45). With gigabytes of state that takes

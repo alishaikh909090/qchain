@@ -28,14 +28,16 @@
 //!
 //! Files: `trees.redb` (statefile.rs) and `keys.dat` (accounts' public keys).
 
+use crate::accounts::Base;
 use crate::chain::{
-    Account, SignWindow, State, Unbond, ValInfo, Validators, rest_v3, root_v3, select_active,
-    state_root, tree_roots,
+    Account, Accounts, SignWindow, State, Unbond, ValInfo, Validators, rest_v3, root_v3,
+    select_active, state_root, tree_roots,
 };
 use crate::crypto::{Address, Hash, sha3};
 use crate::smt::{Leaf, TMap, tree_key};
 use crate::statedb::{
-    self, ACCOUNTS_TAG, AccountRec, Changes, Entry, KeyFile, Layer, Source, StateErr, View,
+    self, ACCOUNTS_TAG, AccountRec, Changes, Entry, KeyFile, KeyReader, Layer, Source, StateErr,
+    View,
 };
 use crate::statefile::StateFile;
 use serde::{Serialize, de::DeserializeOwned};
@@ -79,6 +81,8 @@ pub struct StateMeta {
     pub keys: u64,
     /// `chain::rest_v3`
     pub rest: Vec<u8>,
+    /// sum of all account balances (for the supply; it can be computed from the accounts)
+    pub balances: u64,
     /// about the state before that block; without it the node cannot start from this state
     pub parent: Option<Parent>,
 }
@@ -138,10 +142,13 @@ type Writing = (Arc<Batch>, JoinHandle<Result<Duration, StateErr>>);
 pub struct Mirror {
     file: Arc<StateFile>,
     keys: KeyFile,
+    reader: KeyReader,
     /// the newest block whose changes are here, on disk or not
     pub height: u64,
     /// the block the state on disk is of
     pub written: u64,
+    /// sum of all balances
+    balances: u64,
     /// changes the writer has not been given yet
     waiting: Option<Batch>,
     writing: Option<Writing>,
@@ -177,25 +184,27 @@ impl Drop for Mirror {
 type Updates = BTreeMap<Hash, Option<Entry>>;
 
 /// An account's tree update (`None` = gone). A new public key is appended to the key file.
+/// Also returns the balance it had.
 fn account_update(
     stored: &(impl Source + ?Sized),
     keys: &mut KeyFile,
     a: &Address,
     acct: Option<&Account>,
-) -> Result<(Hash, Option<Entry>), StateErr> {
+) -> Result<(Hash, Option<Entry>, u64), StateErr> {
     let k = AccountRec::tree_key(a);
+    let old = match statedb::get(stored, &k)? {
+        Some(e) => Some(AccountRec::from_entry(&k, &e)?),
+        None => None,
+    };
+    let was = old.as_ref().map_or(0, |r| r.balance);
     let Some(acct) = acct else {
-        return Ok((k, None));
+        return Ok((k, None, was));
     };
     let key = match &acct.pk {
         None => None,
         Some(pk) => {
             // written once: the number stays as long as the account has its key
-            let had = match statedb::get(stored, &k)? {
-                Some(e) => AccountRec::from_entry(&k, &e)?.key,
-                None => None,
-            };
-            Some(match had {
+            Some(match old.and_then(|r| r.key) {
                 Some(i) => i,
                 None => keys.append(pk)?,
             })
@@ -207,7 +216,7 @@ fn account_update(
         nonce: acct.nonce,
         key,
     };
-    Ok((k, Some(r.entry())))
+    Ok((k, Some(r.entry()), was))
 }
 
 /// An entry of any other tree: its data is the encoded key and value.
@@ -303,7 +312,7 @@ impl Mirror {
         height: u64,
     ) -> Result<(Mirror, String), StateErr> {
         let keys = KeyFile::open(&file.key_path(), from.keys)?;
-        let mut m = Mirror::with(file, keys, from.height);
+        let mut m = Mirror::with(file, keys, from.height, from.balances)?;
         if from.height == height {
             return Ok((m, "up to date".into()));
         }
@@ -340,11 +349,16 @@ impl Mirror {
                     Err(e) => e.to_string(),
                     Ok(keys) => {
                         let what = format!("{}, up to date", sizes());
-                        return Ok((Mirror::with(file, keys, height), what));
+                        return Ok((Mirror::with(file, keys, height, m.balances)?, what));
                     }
                 },
             },
         };
+        if s.accounts.base().is_some() {
+            return Err(StateErr::Damaged(format!(
+                "{why}, and it cannot be written from a state that is itself on disk"
+            )));
+        }
         // write all of it again. First the database forgets the old state (and the keys it refers
         // to), then the key file is emptied: a stop at any point leaves "none stored yet"
         file.reset()?;
@@ -365,7 +379,7 @@ impl Mirror {
             let view = file.views(&[ACCOUNTS_TAG])?.remove(0);
             let mut ups = Updates::new();
             for (_, a) in part {
-                let (k, e) = account_update(&view, &mut keys, a, s.accounts.get(a))?;
+                let (k, e, _) = account_update(&view, &mut keys, a, s.accounts.get(a).as_ref())?;
                 ups.insert(k, e);
             }
             keys.sync()?;
@@ -397,6 +411,7 @@ impl Mirror {
             height,
             keys: keys.count(),
             rest,
+            balances: s.accounts.balances(),
             parent: before.map(|b| Parent::of(b, s)),
         };
         file.write([], Some(&meta))?;
@@ -405,24 +420,32 @@ impl Mirror {
             sizes(),
             t.elapsed().as_secs_f64()
         );
-        Ok((Mirror::with(file, keys, height), what))
+        Ok((Mirror::with(file, keys, height, meta.balances)?, what))
     }
 
-    fn with(file: &Arc<StateFile>, keys: KeyFile, height: u64) -> Mirror {
+    fn with(
+        file: &Arc<StateFile>,
+        keys: KeyFile,
+        height: u64,
+        balances: u64,
+    ) -> Result<Mirror, StateErr> {
         let n = std::env::var("QCHAIN_STATE_FLUSH_BLOCKS").ok();
         let n = n.and_then(|n| n.parse().ok()).unwrap_or(FLUSH_BLOCKS);
-        Mirror {
+        let reader = keys.reader()?;
+        Ok(Mirror {
             file: file.clone(),
+            reader,
             keys,
             height,
             written: height,
+            balances,
             waiting: None,
             writing: None,
             flush_blocks: n.clamp(1, MAX_LAG),
             times: Times::default(),
             #[cfg(test)]
             hold: Default::default(),
-        }
+        })
     }
 
     /// Take in what block `height` changed, from the states before and after it. Compares every tree's root
@@ -460,6 +483,7 @@ impl Mirror {
         // what a batch being written changed is on top of these whether or not they show it already
         let views = self.file.views(&TAGS)?;
         let mut other = other_updates(from, after).into_iter();
+        let mut balances = self.balances as i128;
         let (mut trees, mut roots) = (vec![], [[0; 32]; 9]);
         for (i, view) in views.iter().enumerate() {
             let (lower, upper);
@@ -481,7 +505,8 @@ impl Mirror {
             let (ups, want) = if TAGS[i] == ACCOUNTS_TAG {
                 let mut ups = Updates::new();
                 for (a, x) in after.accounts.changed_since(&from.accounts) {
-                    let (k, e) = account_update(src, &mut self.keys, a, x)?;
+                    let (k, e, was) = account_update(src, &mut self.keys, &a, x.as_ref())?;
+                    balances += x.map_or(0, |x| x.balance as i128) - was as i128;
                     ups.insert(k, e);
                 }
                 (ups, after.accounts.root())
@@ -508,10 +533,12 @@ impl Mirror {
                 "state root on disk differs from the header of block {height}"
             )));
         }
+        self.balances = balances as u64;
         let meta = StateMeta {
             height,
             keys: self.keys.count(),
             rest,
+            balances: self.balances,
             parent: before.map(|b| Parent::of(b, after)),
         };
         let bytes = trees.iter().map(Changes::bytes).sum();
@@ -601,6 +628,26 @@ impl Mirror {
         Ok(())
     }
 
+    /// The accounts after block `self.height`, to use from here instead of from memory.
+    pub fn base(&self) -> Result<Accounts, StateErr> {
+        let view = self.file.views(&[ACCOUNTS_TAG])?.remove(0);
+        // on top of the view whether or not it shows them already
+        let over = (self.writing.iter().map(|(b, _)| &b.trees[0]))
+            .chain(self.waiting.iter().map(|b| &b.trees[0]))
+            .cloned()
+            .collect();
+        let keys = self.reader.upto(&self.keys);
+        let base = Base::new(
+            self.file.dir(),
+            self.height,
+            view,
+            over,
+            keys,
+            self.balances,
+        );
+        Ok(Accounts::on(Arc::new(base)))
+    }
+
     /// Write everything and wait until it is on disk.
     pub fn flush(&mut self) -> Result<(), StateErr> {
         self.finished(true)?;
@@ -636,11 +683,15 @@ pub fn verify(file: &StateFile) -> Result<Option<Verified>, StateErr> {
         return Ok(None);
     };
     let mut validators = Validators::default();
-    let entries = read_all(file, &meta, |e| {
-        if let Item::Validator(a, v) = e {
-            validators.insert(a, v);
-        }
+    let mut balances = 0u64;
+    let entries = read_all(file, &meta, false, |e| match e {
+        Item::Validator(a, v) => drop(validators.insert(a, v)),
+        Item::Account(_, x) => balances += x.balance,
+        _ => {}
     })?;
+    if balances != meta.balances {
+        return Err(StateErr::Damaged("sum of balances".into()));
+    }
     let parent = meta.parent.as_ref().map(|p| p.open(&validators));
     Ok(Some(Verified {
         height: meta.height,
@@ -660,10 +711,21 @@ pub struct Loaded {
     /// the validators that certified block `height`
     pub parent_active: Vec<(Address, u64)>,
     keys: u64,
+    balances: u64,
 }
 
 /// Load the stored state; `None` if there is none.
 pub fn load(file: &StateFile) -> Result<Option<Loaded>, StateErr> {
+    load_with(file, false)
+}
+
+/// Load the stored state but leave the accounts on disk. Their records are then not checked now but each
+/// time one is read, up to the root record, and that must fit the block's header like everything else.
+pub fn load_leaving_accounts(file: &StateFile) -> Result<Option<Loaded>, StateErr> {
+    load_with(file, true)
+}
+
+fn load_with(file: &StateFile, leave: bool) -> Result<Option<Loaded>, StateErr> {
     let Some(meta) = file.meta() else {
         return Ok(None);
     };
@@ -686,8 +748,8 @@ pub fn load(file: &StateFile) -> Result<Option<Loaded>, StateErr> {
     s.v2.reward_pool = rest.3;
     s.v3.receipts = rest.5;
     let mut storage = BTreeMap::<Address, crate::vm::Storage>::new();
-    read_all(file, &meta, |e| match e {
-        Item::Account(a, x) => drop(s.accounts.insert(a, x)),
+    read_all(file, &meta, leave, |e| match e {
+        Item::Account(a, x) => s.accounts.insert(a, x),
         Item::Validator(a, x) => drop(s.validators.insert(a, x)),
         Item::Delegation(k, x) => drop(s.delegations.insert(k, x)),
         Item::RewardIndex(a, x) => drop(s.v2.reward_index.insert(a, x)),
@@ -701,6 +763,14 @@ pub fn load(file: &StateFile) -> Result<Option<Loaded>, StateErr> {
         Item::Storage((c, k), x) => drop(storage.entry(c).or_default().insert(k, x)),
     })?;
     s.v3.storage = storage.into_iter().map(|(c, x)| (c, x.into())).collect();
+    if leave {
+        let view = file.views(&[ACCOUNTS_TAG])?.remove(0);
+        let keys = KeyFile::open_read(&file.key_path(), meta.keys)?.reader()?;
+        let base = Base::new(file.dir(), meta.height, view, vec![], keys, meta.balances);
+        s.accounts = Accounts::on(Arc::new(base));
+    } else if s.accounts.balances() != meta.balances {
+        return Err(StateErr::Damaged("sum of balances".into()));
+    }
     let (parent_root, parent_active) = parent.open(&s.validators)?;
     Ok(Some(Loaded {
         height: meta.height,
@@ -709,6 +779,7 @@ pub fn load(file: &StateFile) -> Result<Option<Loaded>, StateErr> {
         parent_root,
         parent_active,
         keys: meta.keys,
+        balances: meta.balances,
     }))
 }
 
@@ -726,10 +797,11 @@ enum Item {
 }
 
 /// Read every record of the stored state, check it, and hand each entry to `f`. Returns the number of
-/// entries in each tree.
+/// entries in each tree. `leave`: skip the accounts.
 fn read_all(
     file: &StateFile,
     meta: &StateMeta,
+    leave: bool,
     mut f: impl FnMut(Item),
 ) -> Result<[u64; 9], StateErr> {
     fn map<K: Serialize + DeserializeOwned, V: DeserializeOwned + Leaf>(
@@ -744,6 +816,9 @@ fn read_all(
     let mut entries = [0; 9];
     let views: Vec<View> = file.views(&TAGS)?;
     for (i, view) in views.iter().enumerate() {
+        if leave && TAGS[i] == ACCOUNTS_TAG {
+            continue;
+        }
         entries[i] = view.verify(|k, e| {
             let item = match TAGS[i] {
                 ACCOUNTS_TAG => {
@@ -1164,6 +1239,130 @@ mod tests {
         let e = m.flush().err().unwrap();
         assert!(e.to_string().contains("disk full"), "{e}");
         drop((m, s));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// The same blocks with the accounts in memory and with the accounts on disk: same roots, same accounts,
+    /// whatever the writer has written; proposals dropped, old states still readable, restarts.
+    #[test]
+    fn accounts_on_disk_are_the_ones_in_memory() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let d = std::env::temp_dir().join(format!("qchain-low-memory-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let mut s = store(&d);
+        let (mut mem, mut r) = (State::default(), Rng(77));
+        for h in 1..=20 {
+            mutate(&mut mem, &mut r, h);
+        }
+        let addrs: Vec<Address> = (0..330).map(addr).collect(); // some never exist
+        let same = |low: &State, mem: &State, r: &mut Rng| {
+            assert_eq!(state_root(low), state_root(mem));
+            assert_eq!(low.accounts.len(), mem.accounts.len());
+            assert_eq!(low.accounts.balances(), mem.accounts.balances());
+            for _ in 0..40 {
+                let a = &addrs[r.below(330) as usize];
+                assert_eq!(low.accounts.get(a), mem.accounts.get(a));
+            }
+        };
+        let genesis = mem.clone();
+        mutate(&mut mem, &mut r, 21);
+        let (mut m, _) = Mirror::open(&s, Some(&genesis), &mem, 21).unwrap();
+        let mut low = mem.clone();
+        low.accounts = m.base().unwrap();
+        let mut old: Vec<(State, State)> = vec![];
+        let last = if cfg!(debug_assertions) { 60 } else { 250 };
+        for h in 22..=last {
+            m.flush_blocks = 1 + r.below(5);
+            m.hold.store(r.below(2) == 0, SeqCst);
+            // a proposal that is executed and dropped
+            let seed = r.next();
+            let (mut a, mut b) = (low.clone(), mem.clone());
+            mutate(&mut a, &mut Rng(seed), h);
+            mutate(&mut b, &mut Rng(seed), h);
+            same(&a, &b, &mut r);
+            // the block
+            let (low_before, seed) = (low.clone(), r.next());
+            mutate(&mut low, &mut Rng(seed), h);
+            mutate(&mut mem, &mut Rng(seed), h);
+            same(&low, &mem, &mut r);
+            m.step(&low_before, &low, h, &state_root(&mem)).unwrap();
+            low.accounts = m.base().unwrap();
+            assert!(low.accounts.base().is_some());
+            same(&low, &mem, &mut r);
+            old.push((low.clone(), mem.clone()));
+            if old.len() > 12 {
+                let (l, x) = old.remove(0);
+                same(&l, &x, &mut r); // a state 12 blocks old, long since written over
+            }
+            if h % 9 == 0 {
+                assert_eq!(low.accounts.load_all().unwrap(), mem.accounts);
+                assert!(
+                    low.accounts
+                        .load_all()
+                        .unwrap()
+                        .iter()
+                        .eq(mem.accounts.iter())
+                );
+                // stop with some blocks not written, and start from what is there
+                m.hold.store(false, SeqCst);
+                m.flush().unwrap();
+                old.clear();
+                drop((m, low, low_before, a, s));
+                s = store(&d);
+                let l = load_leaving_accounts(&s).unwrap().unwrap();
+                assert_eq!((l.height, l.root), (h, state_root(&mem)));
+                same(&l.state, &mem, &mut r);
+                (m, _) = Mirror::resume(&s, &l, None, &l.state, h).unwrap();
+                low = l.state.clone();
+                low.accounts = m.base().unwrap();
+            }
+        }
+        m.hold.store(false, SeqCst);
+        m.flush().unwrap();
+        check(&s, &mem, last);
+        // several blocks executed on a loaded state before they are written, as after a crash
+        let l = load_leaving_accounts(&s).unwrap().unwrap();
+        let (mut far, mut before) = (l.state.clone(), l.state.clone());
+        for h in last + 1..=last + 4 {
+            before = far.clone();
+            let seed = r.next();
+            mutate(&mut far, &mut Rng(seed), h);
+            mutate(&mut mem, &mut Rng(seed), h);
+        }
+        same(&far, &mem, &mut r);
+        drop(m);
+        let (m, _) = Mirror::resume(&s, &l, Some(&before), &far, last + 4).unwrap();
+        far.accounts = m.base().unwrap();
+        same(&far, &mem, &mut r);
+        check(&s, &mem, last + 4);
+        // an account changed on disk: reading it stops the node, it is not believed
+        let who = *mem.accounts.keys().next().unwrap();
+        let v = s.views(&[ACCOUNTS_TAG]).unwrap().remove(0);
+        let x = AccountRec {
+            address: who,
+            balance: 1 << 40,
+            nonce: 0,
+            key: None,
+        };
+        let e = statedb::apply(
+            &v,
+            &Updates::from([(AccountRec::tree_key(&who), Some(x.entry()))]),
+        )
+        .unwrap();
+        s.write([(ACCOUNTS_TAG, &e)], None).unwrap();
+        let l = load_leaving_accounts(&s).unwrap().unwrap();
+        assert_ne!(
+            l.root,
+            state_root(&mem),
+            "the header's root would not match"
+        );
+        assert_eq!(
+            far.accounts.get(&who),
+            mem.accounts.get(&who),
+            "the old view is untouched"
+        );
+        drop((m, far, l, s));
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

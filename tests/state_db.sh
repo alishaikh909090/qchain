@@ -8,7 +8,9 @@
 # broken database file.
 # The state is written a few blocks at a time by another thread, so it may be up to 65 blocks behind the
 # newest block when a node stops (mirror.rs, MAX_LAG); a start executes those again.
+# MODE=--low-memory: the same with the accounts on disk only (Phase 2 step 5) on those validators.
 set -u
+MODE=${MODE:---state-db}
 export QCHAIN_IDLE_BLOCK_MS=${QCHAIN_IDLE_BLOCK_MS:-1000}
 unset QCHAIN_STATE_DB
 cd "$(dirname "$0")/.."
@@ -33,7 +35,7 @@ starts(){ grep -c "matches the stored blocks" $D/log$1.txt; } # starts from the 
 verify(){ $B db verify --dir $D --key val$1 --deep > $D/verify$1.txt 2>&1; }
 
 $B init --plaintext --dir $D --validators 4 --wallets alice,bob,carol >/dev/null
-start 0 --state-db; start 1 --state-db; start 2; start 3
+start 0 $MODE; start 1 $MODE; start 2; start 3
 sleep 5
 $B deploy --dir $D --node $(N 0) --from bob --wasm contracts/build/token.wasm --arg u64:1000000 --arg str:T --name t --admin bob > $D/deploy.txt 2>&1
 ok "token contract deployed" "grep -q 'contract SUCCEEDED' $D/deploy.txt"
@@ -46,20 +48,20 @@ echo "status: $(get 0 "d['height'],d['state_db']")"
 ok "the stored state follows the tip" "[ \"$(get 0 "d['state_db']['height']==d['height']")\" = True ]"
 ok "a node without the option has none" "[ \"$(get 2 "d['state_db']")\" = None ]"
 echo "restart (SIGTERM) and SIGKILL"
-stop 0; start 0 --state-db; up 0; echo "  $(last 0)"
+stop 0; start 0 $MODE; up 0; echo "  $(last 0)"
 echo "  $(from 0)"
 ok "after a normal stop the node starts from the state on disk" "from 0 2 | grep -q 'matches the stored blocks' && near 0"
-for k in 1 2 3 4 5; do was=$(starts 1); stop 1 KILL; start 1 --state-db; up 1; echo "  $(grep 'state on disk' $D/log1.txt | tail -1 | cut -c1-150)"
+for k in 1 2 3 4 5; do was=$(starts 1); stop 1 KILL; start 1 $MODE; up 1; echo "  $(grep 'state on disk' $D/log1.txt | tail -1 | cut -c1-150)"
   { [ $(starts 1) = $((was+1)) ] && near 1; } || { echo "  FAIL: kill $k: not started from the state on disk"; FAILED=1; }; done
 kill $LOAD; wait $LOAD 2>/dev/null; sleep 2
 $B upgrade --dir $D --node $(N 0) --from bob --contract t --wasm contracts/build/counter.wasm > $D/upgrade.txt 2>&1
 ok "contract upgraded to other code" "grep -q 'contract SUCCEEDED' $D/upgrade.txt"
 ( i=0; while :; do i=$((i+1)); $B send --dir $D --node $(N 3) --from carol --to alice --amount $i >/dev/null 2>&1; done ) & LOAD=$!
 echo "off for a while, then on again"
-stop 0; start 0; up 0; stop 0; start 0 --state-db; up 0; echo "  $(last 0)"
+stop 0; start 0; up 0; stop 0; start 0 $MODE; up 0; echo "  $(last 0)"
 ok "an older state is brought up from where it was, not written again" "last 0 | grep -q 'brought up from block'"
 echo "a node that never had it turns it on"
-stop 2; start 2 --state-db; up 2; echo "  $(last 2)"
+stop 2; start 2 $MODE; up 2; echo "  $(last 2)"
 ok "the whole state is written" "last 2 | grep -q 'none stored yet; wrote'"
 kill $LOAD; wait $LOAD 2>/dev/null; sleep 4
 tips=$(for i in 0 1 2 3; do get $i "d['height']"; done | sort -n | tr '\n' ' ')
@@ -84,8 +86,17 @@ f=open(sys.argv[1],'r+b'); f.seek(8+900); b=f.read(1); f.seek(8+900); f.write(by
 PY
 verify 0; rc=$?; grep PROBLEM $D/verify0.txt
 ok "verify reports it" "[ $rc = 1 ] && grep -q 'state-db' $D/verify0.txt"
-start 0 --state-db; for i in 1 2 3; do start $i; done; up 0; echo "  $(from 0 2 | head -1 | cut -c1-140)"; echo "  $(last 0)"
-ok "the node does not start from it, and writes the state again" "grep -q 'state on disk not used to start: stored state is damaged' $D/log0.txt && last 0 | grep -q 'wrote'"
+start 0 $MODE; for i in 1 2 3; do start $i; done; up 0; echo "  $(from 0 2 | head -1 | cut -c1-140)"; echo "  $(last 0)"
+if [ "$MODE" = --low-memory ]; then
+  # accounts are not read at a start, but each is checked when it is read: then the node must stop, not answer
+  ok "it starts (the accounts are not read yet)" "near 0 && kill -0 $(cat $D/pid0)"
+  for w in alice bob carol; do $B balance --dir $D --node $(N 0) --who $w > $D/bal-$w.txt 2>&1; done; sleep 2
+  ok "reading the damaged account stops the node" "! kill -0 $(cat $D/pid0) 2>/dev/null && grep -q 'FATAL: the state on disk cannot be read' $D/log0.txt"
+  start 0 $MODE; up 0; echo "  $(grep 'found damaged while' $D/log0.txt | tail -1 | cut -c1-170)"; echo "  $(last 0)"
+  ok "the next start writes the state again from the blocks" "grep -q 'found damaged while the node ran' $D/log0.txt && last 0 | grep -q 'wrote'"
+else
+  ok "the node does not start from it, and writes the state again" "grep -q 'state on disk not used to start: stored state is damaged' $D/log0.txt && last 0 | grep -q 'wrote'"
+fi
 for i in 0 1 2 3; do stop $i; done; verify 0; rc=$?
 ok "clean again" "[ $rc = 0 ] && grep -q 'state on disk equals' $D/verify0.txt"
 echo "the database file itself broken: cut to half, then random bytes"
@@ -98,7 +109,7 @@ for _ in range(200): f.seek(random.randrange(n)); f.write(os.urandom(1))
 PY
   fi
   verify 1; rc=$?; ok "$how: verify reports it" "[ $rc = 1 ] && grep -q 'PROBLEM.*state-db' $D/verify1.txt"
-  start 1 --state-db; for i in 0 2 3; do start $i; done; up 1; echo "  $(grep 'not used to start' $D/log1.txt | tail -1 | cut -c1-150)"; echo "  $(last 1)"
+  start 1 $MODE; for i in 0 2 3; do start $i; done; up 1; echo "  $(grep 'not used to start' $D/log1.txt | tail -1 | cut -c1-150)"; echo "  $(last 1)"
   ok "$how: the node starts, and writes the state again" "last 1 | grep -q 'none stored yet; wrote' && grep -q 'not used to start' $D/log1.txt"
   for i in 0 1 2 3; do stop $i; done; verify 1; rc=$?
   ok "$how: clean again" "[ $rc = 0 ] && grep -q 'state on disk equals' $D/verify1.txt"

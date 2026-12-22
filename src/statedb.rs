@@ -40,11 +40,13 @@
 //! position; a key read back must hash to the account's address.
 
 use crate::crypto::{Address, Hash, address_of, sha3};
+use imbl::OrdMap;
 use redb::{ReadOnlyTable, ReadTransaction, ReadableTable, TableDefinition, WriteTransaction};
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 const NODES: TableDefinition<&[u8; 35], &[u8]> = TableDefinition::new("state_nodes");
 const BUCKETS: TableDefinition<&[u8; 35], &[u8]> = TableDefinition::new("state_buckets");
@@ -115,6 +117,10 @@ impl Ref {
     }
     fn id(&self) -> NodeId {
         (self.key, self.bit)
+    }
+    /// entries below it
+    pub fn count(&self) -> u64 {
+        self.count
     }
     fn is_bucket(&self) -> bool {
         self.count <= BUCKET as u64
@@ -284,13 +290,33 @@ pub fn root_hash(s: &(impl Source + ?Sized)) -> Result<Hash, StateErr> {
     Ok(s.root()?.map_or([0; 32], |r| r.hash))
 }
 
+/// Hand every entry to `f`, checking every record on the way.
+pub fn walk(
+    s: &(impl Source + ?Sized),
+    f: &mut dyn FnMut(&Hash, &Entry) -> Result<(), StateErr>,
+) -> Result<(), StateErr> {
+    let mut todo: Vec<Ref> = s.root()?.into_iter().collect();
+    while let Some(r) = todo.pop() {
+        if r.is_bucket() {
+            for (k, (val, body)) in load_bucket(s, &r)? {
+                f(&k, &(val, payload(s, &k, body)?))?;
+            }
+        } else {
+            let (a, b) = load_node(s, &r)?;
+            todo.extend([b, a]);
+        }
+    }
+    Ok(())
+}
+
 /// What a set of updates changes in one tree. `None` = delete the record.
 #[derive(Clone, Debug, Default)]
 pub struct Changes {
     root: Option<Ref>,
-    nodes: BTreeMap<NodeId, Option<(Ref, Ref)>>,
-    buckets: BTreeMap<NodeId, Option<Bucket>>,
-    blobs: BTreeMap<Hash, Option<Vec<u8>>>,
+    // persistent maps: a reader keeps a copy (accounts.rs) while later blocks are merged in
+    nodes: OrdMap<NodeId, Option<(Ref, Ref)>>,
+    buckets: OrdMap<NodeId, Option<Bucket>>,
+    blobs: OrdMap<Hash, Option<Vec<u8>>>,
 }
 
 impl Changes {
@@ -839,24 +865,53 @@ impl KeyFile {
     pub fn handle(&self) -> Result<File, StateErr> {
         crate::dbfile::sync_handle(&self.f, &self.path).map_err(io)
     }
+    /// A reader of the keys there are now.
+    pub fn reader(&self) -> Result<KeyReader, StateErr> {
+        let f = File::open(&self.path).map_err(io)?;
+        Ok(KeyReader {
+            f: Arc::new(Mutex::new(f)),
+            count: self.count,
+        })
+    }
     /// Key number `i`, which must be the key of `owner`.
     pub fn get(&mut self, i: u64, owner: &Address) -> Result<Vec<u8>, StateErr> {
-        if i >= self.count {
-            return damaged(format!(
-                "public key {i} of {} is not in the file",
-                self.count
-            ));
-        }
-        let mut pk = vec![0; PK_LEN];
-        self.f
-            .seek(SeekFrom::Start(8 + i * PK_LEN as u64))
-            .and_then(|_| self.f.read_exact(&mut pk))
-            .map_err(io)?;
-        if address_of(&pk) != *owner {
-            return damaged(format!("public key {i} is not the key of its account"));
-        }
-        Ok(pk)
+        read_key(&mut self.f, self.count, i, owner)
     }
+}
+
+/// Reads keys while others are appended.
+#[derive(Clone)]
+pub struct KeyReader {
+    f: Arc<Mutex<File>>,
+    count: u64,
+}
+impl KeyReader {
+    /// The same file, with the keys `f` has now.
+    pub fn upto(&self, f: &KeyFile) -> KeyReader {
+        KeyReader {
+            f: self.f.clone(),
+            count: f.count,
+        }
+    }
+    pub fn get(&self, i: u64, owner: &Address) -> Result<Vec<u8>, StateErr> {
+        read_key(&mut self.f.lock().unwrap(), self.count, i, owner)
+    }
+}
+
+fn read_key(f: &mut File, count: u64, i: u64, owner: &Address) -> Result<Vec<u8>, StateErr> {
+    if i >= count {
+        return damaged(format!(
+            "public key {i} is not in the file, which has {count}"
+        ));
+    }
+    let mut pk = vec![0; PK_LEN];
+    f.seek(SeekFrom::Start(8 + i * PK_LEN as u64))
+        .and_then(|_| f.read_exact(&mut pk))
+        .map_err(io)?;
+    if address_of(&pk) != *owner {
+        return damaged(format!("public key {i} is not the key of its account"));
+    }
+    Ok(pk)
 }
 
 /// An account as stored: the public key is a number in the `KeyFile`.

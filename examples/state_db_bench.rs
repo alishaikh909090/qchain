@@ -4,9 +4,10 @@
 //!
 //! Usage: cargo run --release --example state_db_bench -- --accounts 1000000 --keys 200000 --storage 1000000
 //!        --value 32 [--blocks 100] [--changes 600] [--writes 2000] --dir /tmp/sdb
+use qchain::accounts::release_memory;
 use qchain::chain::{Account, State, state_root};
 use qchain::crypto::{address_of, sha3};
-use qchain::mirror::{Mirror, load};
+use qchain::mirror::{Mirror, load, load_leaving_accounts};
 use qchain::statefile::StateFile;
 use std::io::Write;
 use std::sync::Arc;
@@ -106,16 +107,27 @@ fn main() {
     let t = Instant::now();
     let (mut m, _) = Mirror::open(&file, None, &s, 1).unwrap();
     println!("write the whole state: {:.1} s", t.elapsed().as_secs_f64());
+    // --low-memory 1: from here on the accounts are read from disk only
+    let low = arg("--low-memory", 0) > 0;
+    if low {
+        s.accounts = m.base().unwrap();
+        release_memory();
+        println!(
+            "memory with the accounts on disk only: {:.0} MiB (all in memory: {in_memory:.0} MiB)",
+            rss()
+        );
+    }
     // --pace: a block every so many ms, as on a chain; 0: as fast as it goes
     let pace = Duration::from_millis(arg("--pace", 0));
     // what a block itself puts on disk before its state: here 8 KiB appended to a file and synced
     let mut log = std::fs::File::create(d.join("blocklog")).unwrap();
-    let (mut own, mut step, mut writes_ms) = (vec![], vec![], vec![]);
+    let (mut own, mut step, mut writes_ms, mut exec) = (vec![], vec![], vec![], vec![]);
     qchain::dbfile::stats();
     let start = Instant::now();
     for h in 2..2 + blocks {
         std::thread::sleep((pace * (h - 2) as u32).saturating_sub(start.elapsed()));
         let before = s.clone();
+        let t = Instant::now();
         for j in 0..changes {
             let x = s.accounts.get_mut(&addr(mix(h << 32 | j) % n)).unwrap();
             x.balance = h * 1000 + j;
@@ -130,6 +142,7 @@ fn main() {
             s.v3.storage.put_back(c, st, &ks);
         }
         let root = state_root(&s);
+        exec.push(ms(t.elapsed()));
         let t = Instant::now();
         log.write_all(&[h as u8; 8192]).unwrap();
         log.sync_data().unwrap();
@@ -137,6 +150,9 @@ fn main() {
         let t = Instant::now();
         let written = m.written;
         m.step(&before, &s, h, &root).unwrap();
+        if low {
+            s.accounts = m.base().unwrap();
+        }
         step.push(ms(t.elapsed()));
         if m.written > written {
             writes_ms.push(ms(m.times.write_last));
@@ -145,6 +161,7 @@ fn main() {
     let end = (m.height, m.written);
     m.flush().unwrap();
     writes_ms.push(ms(m.times.write_last));
+    show("changing the state and its root, each block", &mut exec);
     show("block log, 8 KiB and sync, each block", &mut own);
     show(
         "state, each block (roots compared; no wait for the disk)",
@@ -175,8 +192,16 @@ fn main() {
         // /proc/self/status: Linux only
         println!("memory with the state in it, before the disk was used: {in_memory:.0} MiB");
     }
+    if low {
+        println!("memory after these blocks: {:.0} MiB", rss());
+    }
     drop((m, file));
+    let t = Instant::now();
     let file = StateFile::open(d).unwrap();
+    println!(
+        "opening trees.redb (redb checks all of it): {:.2} s",
+        t.elapsed().as_secs_f64()
+    );
     let t = Instant::now();
     let l = load(&file).unwrap().unwrap();
     println!(
@@ -185,4 +210,18 @@ fn main() {
     );
     assert!(l.state == s && l.root == state_root(&s));
     println!("loaded state equals the one in memory: yes");
+    if low {
+        let want = state_root(&s);
+        drop((l, s));
+        release_memory();
+        let before = rss();
+        let t = Instant::now();
+        let l = load_leaving_accounts(&file).unwrap().unwrap();
+        assert!(l.root == want);
+        println!(
+            "start leaving the accounts on disk: {:.2} s, memory {before:.0} -> {:.0} MiB",
+            t.elapsed().as_secs_f64(),
+            rss()
+        );
+    }
 }

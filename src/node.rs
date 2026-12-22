@@ -427,6 +427,8 @@ struct Node {
     store: Arc<crate::store::Store>,
     /// state also kept on disk (`--state-db`, mirror.rs)
     mirror: Option<crate::mirror::Mirror>,
+    /// accounts on disk only (`--low-memory`)
+    low_memory: bool,
     snapshot_every: u64,
     block_time: Duration,
     idle_block: Duration,
@@ -920,6 +922,9 @@ impl Node {
         }
         if let Some(old) = old {
             self.mirror_step(&old);
+            if self.low_memory {
+                self.accounts_to_disk();
+            }
         }
         if let Some(parent) = parent {
             self.write_snapshot(parent);
@@ -993,11 +998,15 @@ impl Node {
 
     /// Take what the tip changed into the state on disk (`--state-db`), after the block itself is on disk.
     /// Nothing the node decides depends on it: if it cannot be right, say so, stop keeping it, and go on.
+    /// With `--low-memory` the accounts are nowhere else, so then the node stops.
     fn mirror_step(&mut self, old: &State) {
         let tip = &self.chain.tip().header;
         let Some(m) = &mut self.mirror else { return };
         let waited = m.times.waited;
         if let Err(e) = m.step(old, &self.chain.state, tip.height, &tip.state_root) {
+            if self.low_memory {
+                crate::accounts::stop(&self.data, &e);
+            }
             let (h, on) = (tip.height, m.written);
             self.log(format!(
                 "ERROR: STATE-DB OFF at block {h}: {e}. The node goes on with the state in memory; the \
@@ -1015,6 +1024,15 @@ impl Node {
                 waited.as_millis()
             );
             self.log(what);
+        }
+    }
+
+    /// `--low-memory`: go on with the accounts read from disk, dropping the ones the block changed from memory.
+    fn accounts_to_disk(&mut self) {
+        let m = self.mirror.as_ref().expect("the node stops when it is off");
+        match m.base() {
+            Ok(a) => self.chain.state.accounts = a,
+            Err(e) => crate::accounts::stop(&self.data, &e),
         }
     }
 
@@ -2542,7 +2560,12 @@ fn restore(
             );
             return None;
         }
-        let l = match crate::mirror::load(file) {
+        let l = if o.low_memory {
+            crate::mirror::load_leaving_accounts(file)
+        } else {
+            crate::mirror::load(file)
+        };
+        let l = match l {
             Err(e) => Err(e.to_string()),
             Ok(None) => Err("none".into()),
             Ok(Some(l)) => check_loaded(&l, block_at, usable, &chain.checkpoints).map(|()| l),
@@ -2751,6 +2774,13 @@ fn restore(
         before.as_ref(),
         &chain,
     );
+    if o.low_memory {
+        let a = match &mirror {
+            Some(m) => m.base(),
+            None => Err(crate::statedb::StateErr::Io("it is not available".into())),
+        };
+        chain.state.accounts = a.unwrap_or_else(|e| crate::accounts::stop(data, &e));
+    }
     (chain, store, mirror)
 }
 
@@ -2771,6 +2801,19 @@ fn open_state_file(
             o.key
         );
         return None;
+    }
+    let marked = data.join(crate::accounts::DAMAGED);
+    if let Ok(why) = fs::read_to_string(&marked) {
+        println!(
+            "[{}] state on disk not used to start: found damaged while the node ran ({why}). It is \
+             written again from the blocks",
+            o.key
+        );
+        set_aside_file(data, FILE);
+        set_aside_file(data, crate::mirror::KEY_FILE);
+        if let Err(e) = fs::remove_file(&marked) {
+            storage_fatal(crate::accounts::DAMAGED, e);
+        }
     }
     let mut r = StateFile::open(data);
     if let Err(e @ crate::statedb::StateErr::Damaged(_)) = &r {
@@ -2801,6 +2844,7 @@ fn open_mirror(
     let (s, h) = (&chain.state, chain.height());
     let r = match loaded.map(|l| Mirror::resume(file, l, before, s, h)) {
         Some(Ok(m)) => Ok(m),
+        Some(Err(e)) if s.accounts.base().is_some() => crate::accounts::stop(file.dir(), &e),
         Some(Err(e)) => {
             println!("[{}] state-db: {e}; writing all of it again", o.key);
             Mirror::open(file, before, s, h)
@@ -2951,11 +2995,17 @@ pub struct NodeOpts {
     pub role: Option<crate::store::Role>,
     /// also keep the state on disk and compare its root at every block (mirror.rs)
     pub state_db: bool,
+    /// keep the accounts on disk only (accounts.rs); needs `state_db`
+    pub low_memory: bool,
 }
 
-pub fn run(dir: &Path, o: NodeOpts) {
+pub fn run(dir: &Path, mut o: NodeOpts) {
     let genesis_bytes = fs::read(dir.join("genesis.bin")).expect("read genesis.bin");
     let (g, protocol) = load_genesis_protocol(dir);
+    if o.low_memory && protocol < 3 {
+        println!("[{}] --low-memory ignored: it needs protocol 3", o.key);
+        o.low_memory = false;
+    }
     if seed_is_plain(dir, &o.key) {
         eprintln!(
             "WARNING: keys/{}.seed is not encrypted at rest; run `qchain encrypt-key --name {}` (see DEPLOY.md)",
@@ -2995,6 +3045,9 @@ pub fn run(dir: &Path, o: NodeOpts) {
         );
     }
     let (chain_restored, store, mirror) = restore(&data, &g, protocol, chain, &o);
+    if o.low_memory {
+        crate::accounts::release_memory(); // the genesis state was built in memory
+    }
     let chain = chain_restored;
     let me = key.address();
     let is_val = chain.state.is_active(&me);
@@ -3129,7 +3182,9 @@ pub fn run(dir: &Path, o: NodeOpts) {
         data,
         store,
         mirror,
-        snapshot_every: o.snapshot_every,
+        // a snapshot is the whole state in one piece; the state on disk takes its place
+        snapshot_every: if o.low_memory { 0 } else { o.snapshot_every },
+        low_memory: o.low_memory,
         block_time: Duration::from_millis(o.block_time_ms),
         idle_block: Duration::from_millis(o.idle_block_ms.max(o.block_time_ms)),
         peers: HashMap::new(),

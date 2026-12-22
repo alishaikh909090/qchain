@@ -467,6 +467,25 @@ blocks in 2.2 s and answered after 14 s, so on a chain this short the option mak
 The table above was measured with the state written in the block's own transaction. "Save" is now on another
 thread (next section).
 
+## Accounts on disk only, `--low-memory` (2026-12-22)
+
+`state_db_bench --accounts 1000000 --keys 200000 --blocks 40 [--low-memory 1]`, 2-core cloud machine, 64 MiB database
+cache, 600 random accounts changed per block.
+
+| 1M accounts, 200,000 with a public key | In memory | `--low-memory` |
+|---|---|---|
+| Process memory once the state is there | 731 MiB | **78 MiB** |
+| After 40 blocks (its database cache filling) | | 169 MiB |
+| Change 600 accounts and compute the root, median / slowest | 21 / 47 ms | 69 / 123 ms |
+| Load the state at a start | 11.0 s | under 0.01 s |
+
+- So it is about three times slower for the accounts part of a block, and that part stays well under the 1 s block
+  time.
+- Opening `trees.redb` comes on top at a start (redb checks the whole file).
+- **Live**, 4 validators, 380,000 accounts in genesis (none with a key), after 5,056 transfers at 171 tx/s, all on
+  the same block: 264 MB in memory, 189 and 190 MB with `--low-memory` (peak 266 MB while the genesis state is built
+  at a start). With so few keys most of what is left are caches.
+
 ## Does a block wait for its state? (2026-12-22)
 
 `state_db_bench --pace 1000`: a block a second for 60 seconds, 200,000 entries stored at the start. "Block's own

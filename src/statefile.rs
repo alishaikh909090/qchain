@@ -60,6 +60,9 @@ impl StateFile {
         }
     }
 
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
     /// Accounts' public keys.
     pub fn key_path(&self) -> PathBuf {
         self.dir.join(KEY_FILE)

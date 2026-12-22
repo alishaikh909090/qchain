@@ -445,7 +445,7 @@ pub struct Unbond {
 
 /// State maps keep a Merkle root up to date as they change (`smt::TMap`); protocol 3 state roots
 /// are made from those roots, so a block costs hashing in proportion to what it changed.
-pub type Accounts = crate::smt::TMap<Address, Account, 1>;
+pub use crate::accounts::Accounts;
 pub type Validators = crate::smt::TMap<Address, ValInfo, 2>;
 pub type Delegations = crate::smt::TMap<(Address, Address), u64, 3>;
 
@@ -573,7 +573,7 @@ impl State {
         Ok(())
     }
     pub fn acct(&self, a: &Address) -> Account {
-        self.accounts.get(a).cloned().unwrap_or_default()
+        self.accounts.get(a).unwrap_or_default()
     }
     /// The active validators, in address order (the order leader selection walks).
     pub fn active_set(&self) -> Vec<(Address, u64)> {
@@ -587,7 +587,7 @@ impl State {
     }
     /// Every coin in existence: spendable + bonded + unbonding.
     pub fn supply(&self) -> u64 {
-        self.accounts.values().map(|a| a.balance).sum::<u64>()
+        self.accounts.balances()
             + self.validators.values().map(|v| v.stake).sum::<u64>()
             + self.unbonding.iter().map(|u| u.amount).sum::<u64>()
             + self.v2.reward_pool
@@ -919,7 +919,7 @@ fn apply_tx_impl(
     if let TxKind::Transfer { to, amount } = &tx.body.kind {
         let saved: Vec<(Address, Option<Account>)> = [from, *proposer, *to]
             .iter()
-            .map(|k| (*k, s.accounts.get(k).cloned()))
+            .map(|k| (*k, s.accounts.get(k)))
             .collect();
         let r = (|| -> Result<(), Reject> {
             let a = s.accounts.entry(from).or_default();

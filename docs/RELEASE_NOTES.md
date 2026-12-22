@@ -1,5 +1,14 @@
 # Release notes
 
+## Unreleased (on main after v0.21.3) — accounts on disk, no protocol change
+
+Not audited. Consensus, block encoding and wire format unchanged.
+
+- **`--low-memory` (Phase 2 step 5a, off by default, experimental, protocol 3):** the node keeps its accounts on disk
+  only and reads them when needed, each read checked up to the state root. With 1M accounts, 200,000 of them with
+  a public key, memory falls from 731 to 78 MiB (169 MiB after 40 blocks), for about three times the time per changed
+  account. Contract storage is still in memory. Details, tests and limits: STORAGE.md.
+
 ## v0.21.3 — consensus restart fix, experimental state on disk (no protocol change)
 
 Not audited. Consensus rules, block encoding and wire format are unchanged; v0.21.3 nodes run together with

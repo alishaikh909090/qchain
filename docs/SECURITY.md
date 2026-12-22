@@ -144,7 +144,8 @@ Storage and long runs
 - Since v0.21 every stored block is a CRC32C-checked record, checked on every read. The explorer
   indexes are on disk in `state.redb`.
 - The state (accounts, contracts) is still in memory, and grows with accounts and contracts, not with
-  blocks (O16, Phase 2 in docs/STORAGE.md).
+  blocks (O16, Phase 2 in docs/STORAGE.md). The experimental `--low-memory` keeps the accounts on disk; contract
+  storage stays in memory.
 - Damage to an old record is found when it is read, or by `qchain db verify`, not at start. A start that
   would cut stored blocks other than the tip refuses and waits for the operator (`--repair-store`).
   Whatever is cut goes to `quarantine/`.
