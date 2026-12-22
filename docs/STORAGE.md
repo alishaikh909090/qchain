@@ -289,7 +289,7 @@ point of `storage_crash.sh`, 40 random kills, 30 simulated power cuts. Later als
 millions of accounts or entries.
 
 **Opening `trees.redb` (step 5c)** no longer reads the whole file: 0.96 s for 1.1 GB before (from the page cache; from
-disk far more), now under 0.01 s whatever the size. redb only checks what it needs to work, so damage is found when a
+disk far more), now under 0.01 s there and 0.03 to 0.07 s on the Windows laptop (0.14 and 0.29 GB). redb only checks what it needs to work, so damage is found when a
 record is used. redb 5.0.1 can also panic on a broken file; every use of it is guarded and a panic counts as damage: at
 a start the files are set aside in `quarantine/` and the state is written again, while running the node stops
 with the marker. `db verify` still has redb check the whole file. Tested by damaging copies of the files in 400
