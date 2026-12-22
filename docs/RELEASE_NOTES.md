@@ -1,10 +1,15 @@
 # Release notes
 
-## Unreleased (on main after v0.21.2) — test harness and diagnostics, no protocol change
+## Unreleased (on main after v0.21.2) — consensus restart fix, state on disk, test harness; no protocol change
 
 Not audited. Consensus, block encoding, wire format and storage unchanged. v0.21.2 is the release at
 `76bec85`; this section is not part of it.
 
+- **Consensus restart fix (F52, High, liveness):** a validator stopped right after signing a precommit, before
+  sending it, could halt the chain for good when its vote was needed (three equal validators, or four
+  with one down). After a restart it now sends that same vote again. All earlier versions have this fault.
+  No rule, encoding or message changes; old and new nodes run together. Found when the crash test halted
+  by chance; the new crash point `before_precommit_sent` shows it every time.
 - **Phase 2, steps 2 to 4 (`--state-db`, off by default, experimental):** a protocol 3 node can also keep its
   whole state on disk: accounts, validators, delegations, contracts, their code and storage. At every block
   it compares each tree's root with the state in memory, and the state root with the block's header. A

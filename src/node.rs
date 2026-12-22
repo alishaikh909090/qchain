@@ -749,6 +749,16 @@ impl Node {
             ));
             let (e, mut acts) = Engine::restore(me, vals, prev, snap);
             self.eng = e;
+            // The engine counts the votes we signed before the stop. The node must hold them too, or it
+            // would neither send them again nor have them for the certificate. Each is signed again with the
+            // same content (kind, height, round, hash): that is the same vote, not a second one.
+            if me.is_some() {
+                for (kind, round, hash) in self.eng.my_votes_since(0) {
+                    let sv = SignedVote::sign(&self.key, self.chain.chain_id, kind, h, round, hash);
+                    let l = self.vstore.entry((kind, round, self.me)).or_default();
+                    l.push(sv);
+                }
+            }
             for b in blocks {
                 let hash = b.header.hash();
                 let r = self.chain.validate_proposal(&b);
@@ -802,6 +812,9 @@ impl Node {
                             hash.map(|x| short(&x)).unwrap_or("nil".into())
                         )
                     });
+                    if kind == VoteKind::Precommit && hash.is_some() {
+                        crate::failpoint::hit("before_precommit_sent", || {});
+                    }
                     let sv = SignedVote::sign(&self.key, self.chain.chain_id, kind, h, round, hash);
                     self.vstore
                         .entry((kind, round, self.me))

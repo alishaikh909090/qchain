@@ -32,7 +32,9 @@ LOAD=$!
 sleep 5
 # with QCHAIN_STATE_DB=1 every node also keeps its accounts on disk: one more place to stop, after new
 # public keys are written and before the database commit that names them
-for point in mid_record after_append after_tip ${QCHAIN_STATE_DB:+after_state_keys} before_db_commit after_db_commit; do
+# before_precommit_sent: the vote is recorded as signed on c's disk and nobody has it. All three validators
+# are needed here, so the chain goes on only if c sends that same vote again after the restart
+for point in before_precommit_sent mid_record after_append after_tip ${QCHAIN_STATE_DB:+after_state_keys} before_db_commit after_db_commit; do
   kill -9 $(cat $R/c.pid) 2>/dev/null; sleep 1
   start c $F QCHAIN_FAILPOINT=$point
   for i in $(seq 1 60); do kill -0 $(cat $R/c.pid) 2>/dev/null || break; sleep 0.25; done
@@ -40,9 +42,11 @@ for point in mid_record after_append after_tip ${QCHAIN_STATE_DB:+after_state_ke
   # the directory exactly as the crash left it: a consistent state, or one the tool says is damaged?
   $B db verify --dir $R/c --key val --deep > $R/verify-crashed-$point.txt 2>&1; crc=$?
   ok "$point: the directory as the crash left it passes db verify --deep ($(grep -m1 -E 'PROBLEM|note' $R/verify-crashed-$point.txt | cut -c1-110))" "[ $crc = 0 ]"
+  at=$(h a)
   start c $B
   sleep 8
   ha=$(h a); hc=$(h c)
+  ok "$point: the chain goes on after c is back (block $at -> $ha)" "[ ${ha:-0} -gt $(( ${at:-0} + 2 )) ]"
   kill $(cat $R/c.pid); sleep 2
   $B db verify --dir $R/c --key val > $R/verify-$point.txt 2>&1; vrc=$?
   echo "$point: aborted=$aborted, after restart a=$ha c=$hc, db verify exit $vrc ($(tail -1 $R/verify-$point.txt))"
