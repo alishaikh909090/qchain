@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Accounts on disk next to the state in memory (`--state-db`, Phase 2 step 2, docs/STORAGE.md), on a live
+# State on disk next to the state in memory (`--state-db`, Phase 2 steps 2 and 3, docs/STORAGE.md), on a live
 # 4-validator protocol 3 network: two validators with it, two without, so a difference between them would
 # show as different state roots and stop the chain.
 # Checks: both kinds agree on every block; roots compared at every block with no error; restarts reuse
@@ -29,34 +29,44 @@ verify(){ $B db verify --dir $D --key val$1 --deep > $D/verify$1.txt 2>&1; }
 $B init --plaintext --dir $D --validators 4 --wallets alice,bob,carol >/dev/null
 start 0 --state-db; start 1 --state-db; start 2; start 3
 sleep 5
+$B deploy --dir $D --node $(N 0) --from bob --wasm contracts/build/token.wasm --arg u64:1000000 --arg str:T --name t --admin bob > $D/deploy.txt 2>&1
+ok "token contract deployed" "grep -q 'contract SUCCEEDED' $D/deploy.txt"
 ( i=0; while :; do i=$((i+1)); $B send --dir $D --node $(N $((i%4))) --from carol --to alice --amount $i >/dev/null 2>&1
-    $B send --dir $D --node $(N $((i%4))) --from bob --to carol --amount 1 >/dev/null 2>&1; done ) & LOAD=$!
-$B deploy --dir $D --node $(N 0) --from carol --wasm contracts/build/token.wasm --arg u64:1000 --arg str:T --name t >/dev/null 2>&1
+    $B call --dir $D --node $(N $((i%4))) --from bob --contract t --method transfer --arg addr:carol --arg u64:1 >> $D/calls.txt 2>&1; done ) & LOAD=$!
 $B loadtest --dir $D --node $(N 2) --from alice --txs ${TXS:-20000} > $D/load.txt 2>&1; tail -4 $D/load.txt
 ok "the load finished" "grep -qi 'finalized' $D/load.txt"
 sleep 3
 echo "status: $(get 0 "d['height'],d['state_db']")"
-ok "stored accounts follow the tip" "[ \"$(get 0 "d['state_db']['height']==d['height']")\" = True ]"
+ok "the stored state follows the tip" "[ \"$(get 0 "d['state_db']['height']==d['height']")\" = True ]"
 ok "a node without the option has none" "[ \"$(get 2 "d['state_db']")\" = None ]"
 echo "restart (SIGTERM) and SIGKILL"
 stop 0; start 0 --state-db; up 0; echo "  $(last 0)"
-ok "after a normal stop the stored accounts are used" "last 0 | grep -qE 'up to date|are of block'"
+ok "after a normal stop the stored state is used" "last 0 | grep -qE 'up to date|is of block'"
 for k in 1 2 3 4 5; do stop 1 KILL; start 1 --state-db; up 1; echo "  $(last 1)"; done
+kill $LOAD; wait $LOAD 2>/dev/null; sleep 2
+$B upgrade --dir $D --node $(N 0) --from bob --contract t --wasm contracts/build/counter.wasm > $D/upgrade.txt 2>&1
+ok "contract upgraded to other code" "grep -q 'contract SUCCEEDED' $D/upgrade.txt"
+( i=0; while :; do i=$((i+1)); $B send --dir $D --node $(N 3) --from carol --to alice --amount $i >/dev/null 2>&1; done ) & LOAD=$!
 echo "off for a while, then on again"
 stop 0; start 0; up 0; stop 0; start 0 --state-db; up 0; echo "  $(last 0)"
-ok "accounts of an older block are not used" "last 0 | grep -q 'are of block'"
+ok "the state of an older block is not used" "last 0 | grep -q 'is of block'"
 echo "a node that never had it turns it on"
 stop 2; start 2 --state-db; up 2; echo "  $(last 2)"
-ok "all accounts written" "last 2 | grep -q 'none stored yet; wrote'"
+ok "the whole state is written" "last 2 | grep -q 'none stored yet; wrote'"
 kill $LOAD; wait $LOAD 2>/dev/null; sleep 4
 tips=$(for i in 0 1 2 3; do get $i "d['height']"; done | sort -n | tr '\n' ' ')
+echo "contract calls that succeeded: $(grep -c 'contract SUCCEEDED' $D/calls.txt)"
+ok "contract calls ran" "[ $(grep -c 'contract SUCCEEDED' $D/calls.txt) -ge 10 ]"
 echo "heights: $tips  slowest step: $(get 0 "d['state_db']['slowest_ms']") ms"
 ok "all four at the same height (within one block)" "[ $(echo $tips | awk '{print $4-$1}') -le 1 ]"
-ok "no node switched the accounts on disk off" "[ $(errs) = 0 ]"
+ok "no node switched the state on disk off" "[ $(errs) = 0 ]"
 for i in 0 1 2 3; do stop $i; done
 for i in 0 1 2; do verify $i; rc=$?
-  a=$(grep -oE '[0-9]+ accounts of' $D/verify$i.txt | cut -d' ' -f1)
-  ok "val$i: verify --deep clean, accounts equal the re-executed ones ($(grep -o '[0-9]* accounts of block [0-9]*' $D/verify$i.txt))" "[ $rc = 0 ] && grep -q 'accounts on disk equal' $D/verify$i.txt && [ ${a:-0} -ge 100 ]"; done
+  what=$(grep -o 'state of block.*;' $D/verify$i.txt)
+  n(){ echo "$what" | grep -oE "[0-9]+ $1" | cut -d' ' -f1; }
+  ok "val$i: verify --deep clean, state equals the re-executed one ($what)" \
+     "[ $rc = 0 ] && grep -q 'state on disk equals' $D/verify$i.txt && [ $(n accounts) -ge 100 ] && [ $(n 'contract codes') = 2 ] && [ $(n 'contract storage') -ge 3 ]"
+done
 verify 3; rc=$?; ok "val3 (never had it): verify clean" "[ $rc = 0 ] && ! grep -q state-db $D/verify3.txt"
 echo "damage: one byte in the middle of a stored public key"
 python3 - $D/node-val0/keys.dat <<'PY'

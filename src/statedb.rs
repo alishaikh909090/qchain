@@ -1,7 +1,7 @@
 //! Phase 2, step 1 (docs/STORAGE.md): the protocol 3 Merkle trees and their entries on disk.
 //!
 //! The node keeps its state in memory (`smt::TMap`) and reads nothing from here; with `--state-db` it writes
-//! its accounts here as well (`mirror`). This module is the storage layer it will move to, tested against the in-memory trees: for the same entries the root
+//! its state here as well (`mirror`). This module is the storage layer it will move to, tested against the in-memory trees: for the same entries the root
 //! here must be byte for byte the root `smt` computes, because roots are consensus.
 //!
 //! One tree is the crit-bit tree of `smt`, kept in two redb tables (shared by all trees, told apart by a
@@ -9,6 +9,9 @@
 //! entry that is its key and bit 256.
 //! - `state_buckets`: every largest subtree of at most `BUCKET` entries, whole, as one record: its entries
 //!   in key order, each `tree key (32) ‖ value hash (32) ‖ payload length (u32 BE) ‖ payload`, then a CRC32C.
+//!   A payload over `INLINE` bytes is not in the bucket: the top bit of its length is set, and it is in
+//!   `state_blobs` under `tag ‖ tree key`, with its own CRC32C. So changing a small entry never rewrites
+//!   large neighbours (contract code is up to 64 KiB, a stored value up to 16 KiB).
 //!   The hashes inside it are not stored; they are recomputed when it is read. The payload is whatever the
 //!   caller stores for that entry (for an account: `AccountRec`).
 //! - `state_nodes`: the inner nodes above the buckets -> both children, each as `prefix (32) ‖ split bit
@@ -44,12 +47,16 @@ use std::path::Path;
 
 const NODES: TableDefinition<&[u8; 35], &[u8]> = TableDefinition::new("state_nodes");
 const BUCKETS: TableDefinition<&[u8; 35], &[u8]> = TableDefinition::new("state_buckets");
+const BLOBS: TableDefinition<&[u8; 33], &[u8]> = TableDefinition::new("state_blobs");
 const ROOTS: TableDefinition<u8, &[u8]> = TableDefinition::new("state_roots");
 
 /// Split bit of a subtree of one entry (others split at 0..=255).
 const LEAF: u16 = 256;
 /// A subtree of at most this many entries is stored as one record.
 pub const BUCKET: usize = 16;
+/// A payload longer than this is stored apart from its bucket.
+pub const INLINE: usize = 256;
+const APART: u32 = 1 << 31;
 const REF_LEN: usize = 32 + 2 + 8 + 32;
 
 #[derive(Debug)]
@@ -116,8 +123,15 @@ impl Ref {
 type NodeId = (Hash, u16);
 /// value hash, payload
 pub type Entry = (Hash, Vec<u8>);
+/// An entry as its bucket holds it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Body {
+    Here(Vec<u8>),
+    /// this many bytes, stored apart
+    Apart(u32),
+}
 /// The entries of a small subtree, in key order.
-pub type Bucket = Vec<(Hash, Entry)>;
+pub type Bucket = Vec<(Hash, (Hash, Body))>;
 
 fn bit(k: &Hash, i: u16) -> bool {
     k[(i / 8) as usize] >> (7 - i % 8) & 1 == 1
@@ -159,6 +173,8 @@ pub trait Source {
     fn root(&self) -> Result<Option<Ref>, StateErr>;
     fn node(&self, id: &NodeId) -> Result<Option<(Ref, Ref)>, StateErr>;
     fn bucket(&self, id: &NodeId) -> Result<Option<Bucket>, StateErr>;
+    /// The payload of entry `key`, if it is stored apart.
+    fn blob(&self, key: &Hash) -> Result<Option<Vec<u8>>, StateErr>;
 }
 
 fn at(r: &Ref) -> String {
@@ -199,7 +215,7 @@ fn load_bucket(s: &(impl Source + ?Sized), r: &Ref) -> Result<Bucket, StateErr> 
 }
 
 /// The subtree made of these entries (sorted by key).
-fn subtree(e: &[(Hash, Entry)]) -> Option<Ref> {
+fn subtree(e: &[(Hash, (Hash, Body))]) -> Option<Ref> {
     match e {
         [] => None,
         [(key, (val, _))] => Some(Ref {
@@ -241,9 +257,25 @@ pub fn get(s: &(impl Source + ?Sized), key: &Hash) -> Result<Option<Entry>, Stat
         r = if bit(key, r.bit) { b } else { a };
     }
     let mut b = load_bucket(s, &r)?;
-    Ok(b.binary_search_by(|x| x.0.cmp(key))
-        .ok()
-        .map(|i| b.swap_remove(i).1))
+    match b.binary_search_by(|x| x.0.cmp(key)) {
+        Ok(i) => {
+            let (val, body) = b.swap_remove(i).1;
+            Ok(Some((val, payload(s, key, body)?)))
+        }
+        Err(_) => Ok(None),
+    }
+}
+
+fn payload(s: &(impl Source + ?Sized), key: &Hash, b: Body) -> Result<Vec<u8>, StateErr> {
+    match b {
+        Body::Here(v) => Ok(v),
+        // its CRC and length are checked here; that it is the value the tree commits to is checked by
+        // whoever decodes it, as for every payload (`from_entry` functions)
+        Body::Apart(n) => match s.blob(key)? {
+            Some(v) if v.len() == n as usize => Ok(v),
+            _ => damaged(format!("data of entry {}", hex::encode(&key[..8]))),
+        },
+    }
 }
 
 /// The root hash of a source (32 zero bytes for an empty tree), as `smt::Smt::root`.
@@ -257,6 +289,7 @@ pub struct Changes {
     root: Option<Ref>,
     nodes: BTreeMap<NodeId, Option<(Ref, Ref)>>,
     buckets: BTreeMap<NodeId, Option<Bucket>>,
+    blobs: BTreeMap<Hash, Option<Vec<u8>>>,
 }
 
 impl Changes {
@@ -274,11 +307,16 @@ impl Changes {
     pub fn size(&self) -> (usize, usize) {
         (self.nodes.len(), self.buckets.len())
     }
+    /// Nothing to write.
+    pub fn is_noop(&self) -> bool {
+        self.nodes.is_empty() && self.buckets.is_empty() && self.blobs.is_empty()
+    }
     /// Take in the changes made on top of these (by `apply` on a `Layer` over them).
     pub fn merge(&mut self, newer: Changes) {
         self.root = newer.root;
         self.nodes.extend(newer.nodes);
         self.buckets.extend(newer.buckets);
+        self.blobs.extend(newer.blobs);
     }
 }
 
@@ -304,9 +342,15 @@ impl<S: Source + ?Sized> Source for Layer<'_, S> {
             None => self.under.bucket(id),
         }
     }
+    fn blob(&self, key: &Hash) -> Result<Option<Vec<u8>>, StateErr> {
+        match self.changes.blobs.get(key) {
+            Some(b) => Ok(b.clone()),
+            None => self.under.blob(key),
+        }
+    }
 }
 
-type Update<'a> = (&'a Hash, &'a Option<Entry>);
+type Update<'a> = (&'a Hash, Option<(Hash, Body)>);
 
 /// Put (`Some`) or delete (`None`) entries by tree key. The result depends only on the resulting set of
 /// entries, not on how the updates are grouped into calls. Deleting a key that is not there does nothing.
@@ -316,7 +360,19 @@ pub fn apply(
 ) -> Result<Changes, StateErr> {
     let root = s.root()?;
     let mut c = Changes::default();
-    let ups: Vec<Update> = updates.iter().collect();
+    let mut ups: Vec<Update> = Vec::with_capacity(updates.len());
+    for (k, u) in updates {
+        let u = u.as_ref().map(|(val, p)| {
+            let body = if p.len() > INLINE {
+                c.blobs.insert(*k, Some(p.clone()));
+                Body::Apart(p.len() as u32)
+            } else {
+                Body::Here(p.clone())
+            };
+            (*val, body)
+        });
+        ups.push((k, u));
+    }
     c.root = go(s, &mut c, root, ups)?;
     Ok(c)
 }
@@ -334,17 +390,21 @@ fn go(
     let Some(r) = cur else {
         let new = ups
             .into_iter()
-            .filter_map(|(k, v)| Some((*k, v.clone()?)))
+            .filter_map(|(k, v)| Some((*k, v?)))
             .collect();
         return Ok(put(c, new));
     };
     if r.is_bucket() {
         let old = load_bucket(s, &r)?;
-        let mut now: BTreeMap<Hash, Entry> = old.iter().cloned().collect();
+        let mut now: BTreeMap<Hash, (Hash, Body)> = old.iter().cloned().collect();
         for (k, v) in ups {
-            match v {
-                Some(e) => drop(now.insert(*k, e.clone())),
-                None => drop(now.remove(k)),
+            let apart = matches!(v, Some((_, Body::Apart(_))));
+            let was = match v {
+                Some(e) => now.insert(*k, e),
+                None => now.remove(k),
+            };
+            if !apart && matches!(was, Some((_, Body::Apart(_)))) {
+                c.blobs.insert(*k, None);
             }
         }
         let now: Bucket = now.into_iter().collect();
@@ -437,6 +497,12 @@ fn rec_key(tag: u8, id: &NodeId) -> [u8; 35] {
     k[33..].copy_from_slice(&id.1.to_be_bytes());
     k
 }
+fn blob_key(tag: u8, key: &Hash) -> [u8; 33] {
+    let mut k = [0; 33];
+    k[0] = tag;
+    k[1..].copy_from_slice(key);
+    k
+}
 /// `body ‖ CRC32C(key ‖ body)`: a value moved to another key is caught too.
 fn seal(key: &[u8], mut body: Vec<u8>) -> Vec<u8> {
     let crc = crc32c::crc32c_append(crc32c::crc32c(key), &body);
@@ -462,6 +528,7 @@ pub fn create(w: &WriteTransaction, tags: &[u8]) -> Result<(), StateErr> {
 pub fn reset(w: &WriteTransaction, tags: &[u8]) -> Result<(), StateErr> {
     w.delete_table(NODES).map_err(io)?;
     w.delete_table(BUCKETS).map_err(io)?;
+    w.delete_table(BLOBS).map_err(io)?;
     w.delete_table(ROOTS).map_err(io)?;
     create(w, tags)
 }
@@ -491,13 +558,31 @@ pub fn write(w: &WriteTransaction, tag: u8, c: &Changes) -> Result<(), StateErr>
                 for (key, (val, payload)) in b {
                     body.extend(key);
                     body.extend(val);
-                    body.extend((payload.len() as u32).to_be_bytes());
-                    body.extend(payload);
+                    match payload {
+                        Body::Here(p) => {
+                            body.extend((p.len() as u32).to_be_bytes());
+                            body.extend(p);
+                        }
+                        Body::Apart(n) => body.extend((APART | n).to_be_bytes()),
+                    }
                 }
                 buckets.insert(&k, seal(&k, body).as_slice()).map_err(io)?;
             }
             None => {
                 buckets.remove(&k).map_err(io)?;
+            }
+        }
+    }
+    let mut blobs = w.open_table(BLOBS).map_err(io)?;
+    for (key, b) in &c.blobs {
+        let k = blob_key(tag, key);
+        match b {
+            Some(b) => {
+                let v = seal(&k, b.clone());
+                blobs.insert(&k, v.as_slice()).map_err(io)?;
+            }
+            None => {
+                blobs.remove(&k).map_err(io)?;
             }
         }
     }
@@ -516,8 +601,18 @@ fn split_bucket(mut b: &[u8]) -> Option<Bucket> {
         let (key, rest) = b.split_first_chunk::<32>()?;
         let (val, rest) = rest.split_first_chunk::<32>()?;
         let (len, rest) = rest.split_first_chunk::<4>()?;
-        let (payload, rest) = rest.split_at_checked(u32::from_be_bytes(*len) as usize)?;
-        v.push((*key, (*val, payload.to_vec())));
+        let len = u32::from_be_bytes(*len);
+        if len & APART != 0 {
+            let n = len & !APART;
+            if n as usize <= INLINE {
+                return None;
+            }
+            v.push((*key, (*val, Body::Apart(n))));
+            b = rest;
+            continue;
+        }
+        let (payload, rest) = rest.split_at_checked(len as usize)?;
+        v.push((*key, (*val, Body::Here(payload.to_vec()))));
         b = rest;
     }
     Some(v)
@@ -528,6 +623,7 @@ pub struct View {
     tag: u8,
     nodes: ReadOnlyTable<&'static [u8; 35], &'static [u8]>,
     buckets: ReadOnlyTable<&'static [u8; 35], &'static [u8]>,
+    blobs: ReadOnlyTable<&'static [u8; 33], &'static [u8]>,
     root: Option<Ref>,
 }
 
@@ -549,6 +645,7 @@ impl View {
             tag,
             nodes: r.open_table(NODES).map_err(io)?,
             buckets: r.open_table(BUCKETS).map_err(io)?,
+            blobs: r.open_table(BLOBS).map_err(io)?,
             root,
         })
     }
@@ -559,13 +656,14 @@ impl View {
         &self,
         mut f: impl FnMut(&Hash, &Entry) -> Result<(), StateErr>,
     ) -> Result<u64, StateErr> {
-        let (mut nodes, mut buckets) = (0u64, 0u64);
+        let (mut nodes, mut buckets, mut blobs) = (0u64, 0u64, 0u64);
         let mut todo: Vec<Ref> = self.root.into_iter().collect();
         while let Some(r) = todo.pop() {
             if r.is_bucket() {
                 buckets += 1;
-                for (k, e) in load_bucket(self, &r)? {
-                    f(&k, &e)?;
+                for (k, (val, body)) in load_bucket(self, &r)? {
+                    blobs += matches!(body, Body::Apart(_)) as u64;
+                    f(&k, &(val, payload(self, &k, body)?))?;
                 }
             } else {
                 nodes += 1;
@@ -583,10 +681,15 @@ impl View {
                 .try_fold(0u64, |n, x| x.map(|_| n + 1))
                 .map_err(io)
         };
+        let (lo, hi) = (blob_key(self.tag, &[0; 32]), blob_key(self.tag, &[255; 32]));
         let (n, b) = (stored(&self.nodes)?, stored(&self.buckets)?);
-        if (nodes, buckets) != (n, b) {
+        let x = (self.blobs.range(&lo..=&hi).map_err(io)?)
+            .try_fold(0u64, |n, x| x.map(|_| n + 1))
+            .map_err(io)?;
+        if (nodes, buckets, blobs) != (n, b, x) {
             return damaged(format!(
-                "tree {}: {nodes} nodes and {buckets} buckets belong to it, {n} and {b} are stored",
+                "tree {}: {nodes} nodes, {buckets} buckets and {blobs} blobs belong to it, {n}, {b} \
+                 and {x} are stored",
                 self.tag
             ));
         }
@@ -616,6 +719,16 @@ impl Source for View {
         match unseal(&k, v.value()).and_then(split_bucket) {
             Some(b) => Ok(Some(b)),
             None => damaged(format!("checksum of entries {}", hex::encode(&id.0[..8]))),
+        }
+    }
+    fn blob(&self, key: &Hash) -> Result<Option<Vec<u8>>, StateErr> {
+        let k = blob_key(self.tag, key);
+        let Some(v) = self.blobs.get(&k).map_err(io)? else {
+            return Ok(None);
+        };
+        match unseal(&k, v.value()) {
+            Some(b) => Ok(Some(b.to_vec())),
+            None => damaged(format!("checksum of data {}", hex::encode(&key[..8]))),
         }
     }
 }
@@ -792,6 +905,11 @@ mod tests {
     fn e(i: u64) -> Entry {
         (h(i), i.to_le_bytes().to_vec())
     }
+    /// Some payloads are just at, some over the length that is stored apart.
+    fn any(i: u64) -> Entry {
+        let n = [8, INLINE, INLINE + 1, 5000][(i % 4) as usize];
+        (h(i), vec![i as u8; n])
+    }
     struct Rng(u64);
     impl Rng {
         fn next(&mut self) -> u64 {
@@ -832,7 +950,7 @@ mod tests {
                     for _ in 0..rng.next() % 60 {
                         let k = key(crowded, rng.next() % 200);
                         let put = rng.next() % 100 >= dels;
-                        ups.insert(k, put.then(|| e(rng.next())));
+                        ups.insert(k, put.then(|| any(rng.next())));
                     }
                     for (k, u) in &ups {
                         match u {
@@ -1064,6 +1182,39 @@ mod tests {
             w.commit().unwrap();
         }
         assert_eq!(view(&db, 1).verify(|_, _| Ok(())).unwrap(), n);
+        // data stored apart: missing, changed, of another length, of another entry
+        let ups = (0..3)
+            .map(|i| (h(i), Some((h(i), vec![i as u8; 1000]))))
+            .collect();
+        commit(&db, 2, &apply(&view(&db, 2), &ups).unwrap());
+        let ks: Vec<[u8; 33]> = (0..3).map(|i| blob_key(2, &h(i))).collect();
+        let put = |v: Option<Vec<u8>>| {
+            let w = db.begin_write().unwrap();
+            {
+                let mut t = w.open_table(BLOBS).unwrap();
+                match v {
+                    Some(v) => drop(t.insert(&ks[0], v.as_slice()).unwrap()),
+                    None => drop(t.remove(&ks[0]).unwrap()),
+                }
+            }
+            w.commit().unwrap();
+        };
+        let mut raw = seal(&ks[0], vec![0; 1000]);
+        raw[500] ^= 1;
+        for bad in [
+            None,
+            Some(raw),
+            Some(seal(&ks[0], vec![0; 999])),
+            Some(seal(&ks[1], vec![0; 1000])),
+        ] {
+            put(bad);
+            let v = view(&db, 2);
+            assert!(matches!(get(&v, &h(0)), Err(StateErr::Damaged(_))));
+            assert_eq!(get(&v, &h(1)).unwrap().unwrap().1, vec![1; 1000]);
+            assert!(v.verify(|_, _| Ok(())).is_err());
+        }
+        put(Some(seal(&ks[0], vec![0; 1000])));
+        assert_eq!(view(&db, 2).verify(|_, _| Ok(())).unwrap(), 3);
         // a stray record (nothing points to it) is found by verify
         let mut k = buckets[0].0;
         k[32] ^= 1;

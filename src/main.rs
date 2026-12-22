@@ -130,7 +130,7 @@ enum Cmd {
         /// for a new directory), "validator" keeps only what consensus needs; default: as recorded
         #[arg(long, value_parser = ["validator", "rpc"])]
         role: Option<String>,
-        /// also keep the accounts on disk and compare their root with the state in memory at every
+        /// also keep the state on disk and compare its root with the state in memory at every
         /// block (docs/STORAGE.md, Phase 2; experimental, protocol 3 chains only, uses more disk)
         #[arg(long, env = "QCHAIN_STATE_DB", value_parser = clap::builder::BoolishValueParser::new())]
         state_db: bool,

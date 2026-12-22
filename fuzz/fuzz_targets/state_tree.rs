@@ -5,7 +5,7 @@
 #![no_main]
 use libfuzzer_sys::fuzz_target;
 use qchain::smt::Smt;
-use qchain::statedb::{Bucket, Changes, Layer, Ref, Source, StateErr, apply, get};
+use qchain::statedb::{Bucket, Changes, INLINE, Layer, Ref, Source, StateErr, apply, get};
 use std::collections::BTreeMap;
 
 struct Empty;
@@ -17,6 +17,9 @@ impl Source for Empty {
         Ok(None)
     }
     fn bucket(&self, _: &([u8; 32], u16)) -> Result<Option<Bucket>, StateErr> {
+        Ok(None)
+    }
+    fn blob(&self, _: &[u8; 32]) -> Result<Option<Vec<u8>>, StateErr> {
         Ok(None)
     }
 }
@@ -31,7 +34,7 @@ fuzz_target!(|data: &[u8]| {
             let mut k = [0u8; 32];
             k[(u[0] % 32) as usize] = u[1];
             k[31] ^= u[2];
-            ups.insert(k, (u[3] % 3 != 0).then(|| ([u[3]; 32], vec![u[3]])));
+            ups.insert(k, (u[3] % 3 != 0).then(|| ([u[3]; 32], vec![u[3]; if u[3] & 64 == 0 { 1 } else { INLINE + 1 }])));
         }
         for (k, u) in &ups {
             match u {

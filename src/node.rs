@@ -425,7 +425,7 @@ struct Node {
     data: PathBuf,
     /// block log + database (store.rs)
     store: Arc<crate::store::Store>,
-    /// accounts also kept on disk (`--state-db`, mirror.rs)
+    /// state also kept on disk (`--state-db`, mirror.rs)
     mirror: Option<crate::mirror::Mirror>,
     snapshot_every: u64,
     block_time: Duration,
@@ -855,7 +855,7 @@ impl Node {
             && b.header.height.is_multiple_of(self.snapshot_every))
         .then(|| self.chain.state.clone());
         let before = self.chain.state.validators.clone();
-        let accounts = (self.mirror.is_some()).then(|| self.chain.state.accounts.clone());
+        let old = (self.mirror.is_some()).then(|| self.chain.state.clone());
         let tip = self.chain.tip().header.hash();
         let res = match self.valid_states.remove(&hash) {
             // executed against this very tip already: only re-check bindings + certificate
@@ -892,7 +892,7 @@ impl Node {
             storage_fatal("tip.bin", e);
         }
         crate::failpoint::hit("after_tip", || {});
-        let on_disk = accounts.and_then(|old| self.mirror_step(&old));
+        let on_disk = old.and_then(|old| self.mirror_step(&old));
         let item = crate::store::Item {
             stored,
             block: &b,
@@ -976,20 +976,19 @@ impl Node {
         true
     }
 
-    /// The accounts the tip changed, to be written with it (`--state-db`). Nothing the node decides
-    /// depends on them: if they cannot be right, say so, stop keeping them, and go on.
-    fn mirror_step(&mut self, old: &crate::chain::Accounts) -> Option<crate::mirror::Pending> {
-        let h = self.chain.height();
-        let r = self
-            .mirror
-            .as_mut()?
-            .step(&self.store, old, &self.chain.state.accounts, h);
+    /// What the tip changed in the state, to be written with it (`--state-db`). Nothing the node decides
+    /// depends on it: if it cannot be right, say so, stop keeping it, and go on.
+    fn mirror_step(&mut self, old: &State) -> Option<crate::mirror::Pending> {
+        let tip = &self.chain.tip().header;
+        let h = tip.height;
+        let r =
+            (self.mirror.as_mut()?).step(&self.store, old, &self.chain.state, h, &tip.state_root);
         match r {
             Ok(p) => Some(p),
             Err(e) => {
                 self.log(format!(
                     "ERROR: STATE-DB OFF at block {h}: {e}. The node goes on with the state in \
-                     memory; the accounts on disk stay at the block before and are checked and \
+                     memory; the state on disk stays at the block before and is checked and \
                      written again at the next start. Please report this"
                 ));
                 self.mirror = None;
@@ -2726,7 +2725,7 @@ pub struct NodeOpts {
     pub idle_block_ms: u64,
     /// storage role (None = the one recorded in STORAGE, `rpc` for a new directory)
     pub role: Option<crate::store::Role>,
-    /// also keep the accounts on disk and compare their root at every block (mirror.rs)
+    /// also keep the state on disk and compare its root at every block (mirror.rs)
     pub state_db: bool,
 }
 
@@ -2804,12 +2803,12 @@ pub fn run(dir: &Path, o: NodeOpts) {
         None
     } else if protocol < 3 {
         println!(
-            "[{}] --state-db ignored: this chain is protocol {protocol}, accounts on disk need protocol 3",
+            "[{}] --state-db ignored: this chain is protocol {protocol}, state on disk needs protocol 3",
             o.key
         );
         None
     } else {
-        match crate::mirror::Mirror::open(&store, &chain.state.accounts, chain.height()) {
+        match crate::mirror::Mirror::open(&store, &chain.state, chain.height()) {
             Ok((m, what)) => {
                 println!("[{}] state-db at block {}: {what}", o.key, m.height);
                 Some(m)

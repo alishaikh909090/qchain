@@ -66,7 +66,7 @@ Closes the long-range attack: old validators who unstaked could secretly sign a 
     OLD=<v0.20 binary> bash tests/storage_migrate.sh   # rolling v0.20 -> v0.21 migration of a live network, rollback, second migration
     bash tests/storage_corrupt.sh     # 8 kinds of file damage: refused or recovered, deep verify, API answers unchanged
     KILLS=40 bash tests/storage_kill_loop.sh   # random SIGKILLs of a live validator, deep verify after each
-    bash tests/state_db.sh            # accounts also on disk (--state-db, experimental): live network, restarts, kills, deep verify
+    bash tests/state_db.sh            # state also on disk (--state-db, experimental): live network, contracts, restarts, kills, deep verify
     bash tests/storage_roles.sh       # validators without indexes finalize; db rebuild reproduces the indexes
     OLD=<v0.19.2 binary> bash tests/legacy_bigchain.sh   # ~550 MB protocol-2 chain: migrate, verify, export back, on copies
     sudo CUTS=90 bash tests/storage_powercut.sh   # simulated power cuts on a custom FUSE fs (Linux only; not real hardware): docs/POWER_LOSS.md

@@ -5,12 +5,14 @@
 Not audited. Consensus, block encoding, wire format and storage unchanged. v0.21.2 is the release at
 `76bec85`; this section is not part of it.
 
-- **Phase 2, step 2 (`--state-db`, off by default, experimental):** a protocol 3 node can also keep its
-  accounts on disk and compares their root with the state in memory at every block. The node decides nothing
-  from them; a difference is logged and switches them off. `qchain db verify` checks them. Live test:
-  `tests/state_db.sh` (two validators with it, two without, 20,032 transfers, restarts, SIGKILLs). Also passed
-  with it on: `storage_crash.sh` (with a new stop point after public keys are written), 40 random kills, 30
-  simulated power cuts, `testnet-recovery.sh`, `testnet-contracts.sh`. STORAGE.md, "Step 2".
+- **Phase 2, steps 2 and 3 (`--state-db`, off by default, experimental):** a protocol 3 node can also keep its
+  whole state on disk: accounts, validators, delegations, contracts, their code and storage. At every block
+  it compares each tree's root with the state in memory, and the state root with the block's header. The
+  node decides nothing from the disk; a difference is logged and switches it off. `qchain db verify` checks
+  it. Live test: `tests/state_db.sh` (20,032 transfers, contract calls and an upgrade, restarts, SIGKILLs).
+  Also passed with it on: `testnet-contracts`, `testnet-delegate`, `testnet-byzantine`, `testnet-recovery`,
+  `storage_crash.sh` (with a new stop point after public keys are written), 40 random kills and 30 simulated
+  power cuts. A directory with this data still works with v0.21.2.
 - **Phase 2 started, step 1 (`src/statedb.rs`):** protocol 3's Merkle trees, account records and public keys
   on disk, with every read checked against the root. Tests compare its roots with the in-memory trees
   over random batches; new fuzz target `state_tree`; benchmark `examples/statedb_bench.rs`. With 10M

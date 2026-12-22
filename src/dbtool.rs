@@ -401,28 +401,53 @@ pub fn verify(dir: &Path, key: &str, deep: bool) -> Result<usize, String> {
         None => {}
     }
     println!("transactions: {txs}, no duplicate ids or (sender, nonce) pairs unless listed above");
-    // accounts kept on disk (--state-db)
+    // state kept on disk (--state-db)
     let mut on_disk = match crate::mirror::verify(&store) {
         Ok(None) => None,
-        Ok(Some((h, n, root))) => {
+        Ok(Some(v)) => {
             println!(
-                "state-db: {n} accounts of block {h}, every record and public key checked, root {}",
-                hex::encode(root)
+                "state-db: state of block {}, every record checked: {}; state root {}",
+                v.height,
+                v.counts(),
+                hex::encode(v.root)
             );
-            if h != store.committed_height() {
+            if v.height != store.committed_height() {
                 println!(
                     "  note: the database is at block {}; the next start with --state-db writes the \
-                     accounts again",
+                     state again",
                     store.committed_height()
                 );
             }
-            Some((h, root))
+            Some((v.height, v.root))
         }
         Err(e) => {
             bad(format!("state-db: {e}"));
             None
         }
     };
+    if let Some((h, root)) = on_disk {
+        // the root the block itself carries (genesis, the log, or tip.bin)
+        let tip = || {
+            let t = de::<Block>(&fs::read(data.join("tip.bin")).ok()?)?;
+            (t.header.height == h).then_some(t)
+        };
+        let header = match h {
+            0 => Some(chain.tip().header.clone()),
+            _ if h <= on => store.read_block(h).ok().map(|b| b.header),
+            // in the log, not yet in the database (stopped between two writes)
+            _ if inflight.as_ref().is_some_and(|b| b.header.height == h) => {
+                inflight.as_ref().map(|b| b.header.clone())
+            }
+            _ => tip().map(|t| t.header),
+        };
+        match header {
+            Some(x) if x.state_root == root => {}
+            Some(_) => bad(format!(
+                "state-db: not the state root in block {h}'s header"
+            )),
+            None => bad(format!("state-db: state of block {h}, which is not here")),
+        }
+    }
     if deep {
         // re-execute everything from genesis, as `node --verify-all` does, without changing files
         let mut h = 1;
@@ -467,17 +492,17 @@ pub fn verify(dir: &Path, key: &str, deep: bool) -> Result<usize, String> {
                 chain.blocks.note_written(bh as usize);
             }
             if let Some((_, root)) = on_disk.take_if(|(h, _)| *h == bh) {
-                if root == chain.state.accounts.root() {
-                    println!("deep: accounts on disk equal the re-executed ones at block {bh}");
+                if root == state_root(&chain.state) {
+                    println!("deep: state on disk equals the re-executed one at block {bh}");
                 } else {
-                    bad(format!("state-db: accounts differ from block {bh}'s"));
+                    bad(format!(
+                        "state-db: state differs from the re-executed one at block {bh}"
+                    ));
                 }
             }
         }
         if let Some((h, _)) = on_disk.filter(|(h, _)| *h > 0) {
-            bad(format!(
-                "state-db: accounts of block {h}, which is not here"
-            ));
+            bad(format!("state-db: block {h} was not re-executed"));
         }
         println!(
             "deep: re-executed {} blocks from genesis; state root {}",

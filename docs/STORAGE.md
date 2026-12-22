@@ -126,7 +126,7 @@ How this was measured (v0.21.1 review): `docs/BENCHMARKS.md`, "Where the memory 
 
 ## Not yet
 
-- **Phase 2 (started 2026-12-22, steps 1 and 2 of 5 done):** disk-backed state for protocol 3 chains, and a
+- **Phase 2 (started 2026-12-22, steps 1 to 3 of 5 done):** disk-backed state for protocol 3 chains, and a
   compact parent proof in snapshots in place of the full parent state. The steps are below. redb was benchmarked at 1M and 10M accounts (BENCHMARKS.md):
   - it stays, with quick-repair;
   - at 10M accounts a 600-update block commits in about 0.25 s;
@@ -153,7 +153,7 @@ wire format do not change: a node with state on disk and one with it in memory m
 |---|---|---|
 | 1 | The Merkle trees, account records and public keys on disk (`src/statedb.rs`), tested against the in-memory trees | Done, on `main` |
 | 2 | Accounts written to disk by a running node next to the in-memory state (off by default), comparing the two roots at every block | Done, on `main`: `--state-db`. **The node still decides everything from memory** |
-| 3 | Contracts, code and contract storage the same way | Not started |
+| 3 | Contracts, code and contract storage the same way; also validators, delegations, reward and signing records, and the rest of what the state root covers | Done, on `main`, same option |
 | 4 | Start from the database without a snapshot or replay; `db migrate`, `verify` and `rebuild` for it; crash and simulated power-cut tests; compact parent proof | Not started |
 | 5 | Remove the in-memory copy, measure a node's memory with many accounts, release | Not started |
 
@@ -164,6 +164,8 @@ wire format do not change: a node with state on disk and one with it in memory m
   account's data is its address, balance, nonce and the number of its public key.
 - **`state_nodes`:** the inner tree nodes above the buckets, each with both children's position, entry count
   and hash.
+- **`state_blobs`:** data over 256 bytes (contract code, large stored values, validator records), one record
+  per entry, outside its bucket, so changing a small entry never rewrites large neighbours.
 - **`state_roots`:** each tree's root.
 - **Key file:** public keys, 1,952 bytes each, appended once, synced before a record that names them is
   committed. Keys after the last committed one are cut at open; fewer than committed is damage.
@@ -176,27 +178,32 @@ Rules it follows:
   parent, up to the root. A mismatch or a missing record is an error, never "no such account".
 - A public key read back must hash to its account's address.
 
-### Step 2: `--state-db`
+### Steps 2 and 3: `--state-db`
 
 `qchain node --state-db` (or `QCHAIN_STATE_DB=1`), protocol 3 chains only, off by default. It is there to
 test the storage on live nodes; it saves no memory yet and uses more disk.
 
-- **At every block** the accounts the block changed are taken from the two in-memory states, applied to the
-  stored tree, and the two accounts roots compared. New public keys are synced to `keys.dat`; the accounts are
-  then committed in the same database transaction as the block.
-- **If the roots differ or a stored record is bad**, the node logs `ERROR: STATE-DB OFF`, stops writing
-  accounts and goes on from memory. Nothing it signs or decides depends on the stored accounts.
-- **At start** the stored accounts are used if they are of the chain's height and have its accounts root.
-  Otherwise (never written, written by a run that ended elsewhere, damaged) all accounts are written again
-  from memory. Step 4 is to replace that with catching up. The root check does not read every record;
-  `db verify` does.
-- `qchain db verify` checks every stored account and public key, and with `--deep` compares them with the
-  re-executed chain. `db rebuild` sets `keys.dat` aside with the database.
+- **Stored:** the nine trees of the state root (accounts, validators, delegations, two reward indexes, signing
+  records, contracts, contract code, contract storage), and `state_rest` in `meta`: the other fields the
+  root covers, in the bytes it hashes. The state root can be computed from these alone.
+- **At every block** what changed is taken from the two in-memory states and applied to the stored trees.
+  Each tree's root is compared with the one in memory, and the whole with the state root in the block's
+  header. New public keys are synced to `keys.dat`; everything else is committed in the same database
+  transaction as the block.
+- **If a root differs or a stored record is bad**, the node logs `ERROR: STATE-DB OFF`, stops writing the
+  state and goes on from memory. Nothing it signs or decides depends on the stored state.
+- **At start** the stored state is used if it is of the chain's height and has its state root. Otherwise
+  (never written, written by a run that ended elsewhere, damaged) all of it is written again from memory.
+  Step 4 is to replace that with catching up. The root check does not read every record; `db verify` does.
+- `qchain db verify` checks every stored record, public key and contract code, compares the root with the
+  block's header, and with `--deep` with the re-executed chain. `db rebuild` sets `keys.dat` aside with the
+  database.
 - `/api/status` shows `state_db`: the height, and how long the last and slowest block took here.
+- **Older versions:** v0.21.2 was started on a directory with these tables. It ran and ignored them, and the
+  next start of the new version wrote the state again.
 
-Not covered yet: contracts, code and contract storage (step 3); validators, delegations and the other small
-trees; a live chain with many accounts (the live test has 320); a node of an older version starting on a
-directory that has these tables.
+Not covered yet: a live chain with many accounts or much contract storage (the live test has 320 accounts
+and one contract); the time and disk of large contract storage; Windows.
 
 Open before step 5:
 

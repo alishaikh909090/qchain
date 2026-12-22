@@ -464,6 +464,9 @@ impl<'de, K: Deserialize<'de> + Ord + Clone, V: Deserialize<'de> + Clone, const 
     }
 }
 
+/// A changed storage entry: contract, key, value now.
+pub type StorageChange<'a> = (&'a crate::crypto::Address, &'a Vec<u8>, Option<&'a Vec<u8>>);
+
 /// Contracts' storage, with one Merkle tree over every (contract, key): tree key
 /// `tree_key(9, (contract, key))`, leaf value the stored bytes. Storage is changed inside the VM, so
 /// the changed keys are reported by the caller (`put_back`) instead of being tracked here.
@@ -494,6 +497,33 @@ impl StorageMap {
         imbl::shared_ptr::DefaultSharedPtr,
     > {
         self.map.iter()
+    }
+    /// (contract, key) pairs whose value differs from `old`, with the value here (`None`: only `old` has
+    /// it). As `TMap::changed_since`, parts the two share are skipped.
+    pub fn changed_since<'a>(&'a self, old: &'a Self) -> Vec<StorageChange<'a>> {
+        use imbl::ordmap::DiffItem;
+        let mut out = vec![];
+        for d in old.map.diff(&self.map) {
+            let (c, was, now) = match d {
+                DiffItem::Add(c, now) => (c, None, Some(now)),
+                DiffItem::Update {
+                    old: (_, was),
+                    new: (c, now),
+                } => (c, Some(was), Some(now)),
+                DiffItem::Remove(c, was) => (c, Some(was), None),
+            };
+            match (was, now) {
+                (Some(was), Some(now)) => out.extend(was.diff(now).map(|d| match d {
+                    DiffItem::Add(k, v) => (c, k, Some(v)),
+                    DiffItem::Update { new: (k, v), .. } => (c, k, Some(v)),
+                    DiffItem::Remove(k, _) => (c, k, None),
+                })),
+                (None, Some(now)) => out.extend(now.iter().map(|(k, v)| (c, k, Some(v)))),
+                (Some(was), None) => out.extend(was.keys().map(|k| (c, k, None))),
+                (None, None) => {}
+            }
+        }
+        out
     }
     /// Take a contract's storage out to run it (no change recorded).
     pub fn take(&mut self, c: &crate::crypto::Address) -> Arc<crate::vm::Storage> {

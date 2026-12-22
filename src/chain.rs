@@ -669,32 +669,43 @@ pub fn state_root(s: &State) -> Hash {
 /// the state. What is hashed in full is bounded by recent blocks: the unbonding queue (entries live
 /// UNBOND_BLOCKS), the counters, and the current block's receipts.
 fn state_root_v3(s: &State) -> Hash {
+    root_v3(
+        &[
+            s.accounts.root(),
+            s.validators.root(),
+            s.delegations.root(),
+            s.v2.reward_index.root(),
+            s.v2.deleg_index.root(),
+            s.v2.signing.root(),
+            s.v3.contracts.root(),
+            s.v3.code.root(),
+            s.v3.storage.root(),
+        ],
+        &rest_v3(s),
+    )
+}
+
+/// The protocol 3 state root from the roots of its trees (tags 1 to 9, in order) and `rest_v3`.
+pub(crate) fn root_v3(trees: &[Hash; 9], rest: &[u8]) -> Hash {
     let mut m = b"qchain-state-root-v3".to_vec();
-    for r in [
-        s.accounts.root(),
-        s.validators.root(),
-        s.delegations.root(),
-        s.v2.reward_index.root(),
-        s.v2.deleg_index.root(),
-        s.v2.signing.root(),
-        s.v3.contracts.root(),
-        s.v3.code.root(),
-        s.v3.storage.root(),
-    ] {
-        m.extend_from_slice(&r);
+    for r in trees {
+        m.extend_from_slice(r);
     }
-    m.extend(
-        crate::codec::to_vec(&(
-            &s.unbonding,
-            s.minted,
-            s.burned,
-            s.v2.reward_pool,
-            s.protocol,
-            &s.v3.receipts,
-        ))
-        .unwrap(),
-    );
+    m.extend_from_slice(rest);
     sha3(&m)
+}
+
+/// The part of a protocol 3 state that is not in its trees, encoded as the state root hashes it.
+pub(crate) fn rest_v3(s: &State) -> Vec<u8> {
+    crate::codec::to_vec(&(
+        &s.unbonding,
+        s.minted,
+        s.burned,
+        s.v2.reward_pool,
+        s.protocol,
+        &s.v3.receipts,
+    ))
+    .unwrap()
 }
 
 pub fn tx_root(txs: &[Tx]) -> Hash {
