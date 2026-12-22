@@ -503,6 +503,41 @@ For the accounts:
   the same block: 264 MB in memory, 189 and 190 MB with `--low-memory` (peak 266 MB while the genesis state is built
   at a start). With so few keys most of what is left are caches.
 
+## Two hours of load with faults (2026-12-22)
+
+`HOURS=2.05 EVERY=60 RATE=1200 SEED=21 tests/soak.py`, build `ae5fad6`, one 2-core machine that ran builds, other tests and a
+fuzzer at the same time. Four validators: two with `--low-memory`, one with `--state-db`, one in memory.
+
+| | |
+|---|---|
+| Blocks / transactions | 4,778 / 227,030 (182,400 counted transfers, 17,997 token transfers, the rest funding and interrupted rounds) |
+| Faults | 83: 23 kills, 12 kills of all four at once, 12 freezes, 12 times down for a minute, 12 damaged state files, 12 normal restarts |
+| Failures | **0**. 4,765 blocks compared between all four while it ran, none different |
+| All nodes level again after a fault | median 5.4 s, slowest 91 s, without the time to write a damaged state again |
+| Damaged state files | 6 found only when the record was read, minutes later: exit 3, started again |
+| Writing the state again (a node without a snapshot executes its whole chain) | 58 s at block 1,466; 137 s at block 3,733 |
+| Blocks that waited for the state writer | none |
+| Largest process memory | 337, 324 (`--low-memory`), 288 (`--state-db`), 375 MiB (in memory). The state is small here, so this shows caches, not the saving |
+| `db verify --deep` afterwards | all four clean, same state root; the state on disk equals the re-executed one |
+
+- Rate about 30 transactions a second, limited by the test. It is not a speed test.
+- An earlier run of one hour (137,824 transactions, 26 faults) was stopped because the test itself was wrong: it counted a
+  node that found its damaged file after more than a minute as a failure. Its four chains verified clean.
+- Not covered: Windows, several machines, days instead of hours, a large state.
+
+**Signatures of a block on several cores.** A block's transaction signatures are now checked in parallel before it is
+executed; nothing about what is accepted changes. Same chains, build before and after, on 2 idle cores:
+
+| `db verify --deep` | One after the other | In parallel |
+|---|---|---|
+| 4,778 blocks, about 48 transactions each | 108.3 and 103.5 s | 97.2 and 79.3 s |
+| 147 blocks, about 150 transactions each | 10.7, 7.3 and 8.7 s | 6.2, 6.1 and 6.7 s |
+
+The gain should be larger with more cores (at most 8 are used); that was not measured.
+
+**Fuzzing at the same time**, one process each: `state_tree` 208,275 inputs in 50 min, `contract_exec` 9,675 in 60 min,
+`state_machine` 30,264 in 60 min. No crash. These ran on builds before the parallel signature check.
+
 ## Does a block wait for its state? (2026-12-22)
 
 `state_db_bench --pace 1000`: a block a second for 60 seconds, 200,000 entries stored at the start. "Block's own

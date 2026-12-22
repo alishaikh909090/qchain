@@ -37,7 +37,7 @@ if ((Cargo 'build --release --examples --bins' 'state-db-build.log') -ne 0) { Sa
 Say "source: $(Get-Content (Join-Path $Src 'COMMIT.txt'))"
 
 # unit tests of the storage code
-$rc = Cargo 'test --release --lib -- state accounts storage code mirror smt store tree' 'state-db-unit.log'
+$rc = Cargo 'test --release --lib -- state accounts storage code mirror smt store tree space' 'state-db-unit.log'
 $sum = (Select-String -Path (Join-Path $LogDir 'state-db-unit.log') -Pattern '^test result' | Select-Object -Last 1).Line
 Check ($rc -eq 0) "storage unit tests ($sum)"
 

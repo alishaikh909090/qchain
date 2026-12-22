@@ -1680,6 +1680,106 @@ mod tests {
         assert!(c1.commit_validated(b, post).is_err());
     }
 
+    /// A block's signatures are checked on several processors first (`good_signatures`). Whatever is wrong with
+    /// a block, the answer must be the one of checking its transactions one after the other.
+    #[test]
+    fn checking_signatures_in_parallel_changes_no_answer() {
+        let vals: Vec<Keypair> = (0..4).map(|_| Keypair::generate()).collect();
+        let who: Vec<Keypair> = (0..12).map(|_| Keypair::generate()).collect();
+        let g = Genesis {
+            chain_id: CID,
+            validators: vals.iter().map(|v| (v.pk.clone(), 100_000)).collect(),
+            alloc: who.iter().map(|k| (k.address(), 1_000)).collect(),
+        };
+        let mut c = Chain::from_genesis(&g);
+        let to = Keypair::generate().address();
+        // the chain knows the keys of the first six
+        let txs: Vec<Tx> = who[..6]
+            .iter()
+            .map(|k| Tx::new(k, to, 1, 1, 0, CID))
+            .collect();
+        let (b, _) = next(&c, &vals, &txs, &[0, 1, 2, 3]);
+        c.commit(b).unwrap();
+        // known senders send no key; the others only with their first transaction of the block
+        let mut txs = vec![];
+        for n in 0..3 {
+            for (i, k) in who.iter().enumerate() {
+                let t = Tx::new(k, to, 1, 1, n + (i < 6) as u64, CID);
+                txs.push(if i >= 6 && n == 0 { t } else { t.without_pk() });
+            }
+        }
+        let (block, dropped) = next(&c, &vals, &txs, &[0, 1, 2, 3]);
+        assert!(dropped.is_empty() && block.txs.len() == 36);
+        let one_by_one = |b: &Block| {
+            let (mut s, h) = (c.state.clone(), &b.header);
+            begin_block(
+                &mut s,
+                h.height,
+                &b.last_commit,
+                &c.prev_active,
+                &h.proposer,
+            )?;
+            for t in &b.txs {
+                apply_tx(&mut s, t, CID, &h.proposer, h.height)?;
+            }
+            match state_root(&s) == h.state_root {
+                true => Ok(()),
+                false => Err(Reject::BadStateRoot),
+            }
+        };
+        let mut seen = std::collections::BTreeSet::new();
+        let mut same = |b: &mut Block| {
+            b.header.tx_root = tx_root(&b.txs);
+            let good = good_signatures(&c.state, &b.txs);
+            for (t, good) in b.txs.iter().zip(&good) {
+                assert!(!good || t.sig_ok_with(c.state.acct(&t.body.from).pk.as_deref()));
+            }
+            let r = c.validate_proposal(b).map(|_| ());
+            let want = one_by_one(b);
+            assert_eq!(format!("{r:?}"), format!("{want:?}"));
+            seen.insert(format!("{r:?}").split(' ').next().unwrap().to_string());
+            good.iter().filter(|g| **g).count()
+        };
+        let good = same(&mut block.clone());
+        if std::thread::available_parallelism().is_ok_and(|n| n.get() > 1) {
+            // all but the later ones of senders whose key the block itself brings
+            assert_eq!(good, 24);
+        }
+        for i in 0..36 {
+            for how in 0..7 {
+                let mut b = block.clone();
+                let t = &mut b.txs[i];
+                match how {
+                    0 => t.sig[i * 7] ^= 1,
+                    1 => t.body.fee += 1,
+                    2 => t.pk = Some(who[(i + 1) % 12].pk.clone()),
+                    3 => t.pk = None,
+                    4 => t.sig.truncate(100),
+                    5 => b.txs.swap(i, 35 - i),
+                    _ => {
+                        // two faults: the first one in the block decides
+                        t.sig[5] ^= 1;
+                        b.txs[(i * 5 + 3) % 36].body.nonce += 1;
+                    }
+                }
+                same(&mut b);
+            }
+        }
+        let mut b = block.clone();
+        b.header.state_root[0] ^= 1;
+        same(&mut b);
+        // every way to be refused that these faults can lead to was compared
+        let seen: Vec<_> = seen.iter().map(String::as_str).collect();
+        let want = [
+            "Err(BadNonce",
+            "Err(BadSignature)",
+            "Err(BadStateRoot)",
+            "Err(UnknownPubkey)",
+            "Ok(())",
+        ];
+        assert_eq!(seen, want);
+    }
+
     /// The whole offline scenario suite (tx/block attacks, staking, slashing, delegation,
     /// commission notice, vote dedupe, anchoring, supply accounting). It panics on any failure.
     #[test]

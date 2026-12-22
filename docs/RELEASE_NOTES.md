@@ -15,6 +15,12 @@ Not audited. Consensus, block encoding and wire format unchanged.
 - **Full disk (F53, Low):** a start on a full disk could leave unfinished copies in `quarantine/` that took the space
   freed for it. Fixed. The node now warns below 2 GiB of free space, and `/api/status` shows `disk_free_mb`. New
   test `tests/disk_full.sh` fills a validator's disk under load: 26 of 26 times it stopped cleanly and went on later.
+- **Transaction signatures of a block are checked on several cores** (`good_signatures` in `chain.rs`), for new blocks, sync,
+  replay and `db verify`. No rule changes: only a good result is used, and a transaction not shown to be good is checked the
+  old way, so every refusal has the same reason. A test compares 254 good and faulty blocks with one-by-one execution;
+  a chain of 227,030 transactions gives the same state root. On average 17 and 29% less time on two chains with 2 cores (BENCHMARKS.md).
+- **Long run:** `tests/soak.py`, two hours of load with 83 faults (kills, freezes, damaged state files): no failure, all
+  four chains re-executed and equal.
 - **Contract unit tests** now execute every block a second time on a chain with its state on disk.
 - `/api/contract/<address>` has a new field `storage_listed`; when it is false, the entry fields are null or empty.
 

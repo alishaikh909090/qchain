@@ -161,7 +161,7 @@ wire format do not change: a node with state on disk and one with it in memory m
 | 5a | Accounts on disk only, read when needed; measured with 1M accounts | Done, on `main`: `--low-memory`, off by default, experimental |
 | 5b | Contract storage and code the same way | Done, on `main`, same option |
 | 5c | Open the file without reading all of it, whatever its size; a panic of redb on a broken file is damage, not a crash loop | Done, on `main` |
-| 5d | Long runs, Windows, a release. Making it the default waits for a gas price for reads (O26) | Not started |
+| 5d | Long runs, Windows, a release. Making it the default waits for a gas price for reads (O26) | Two-hour run with faults done (BENCHMARKS.md); Windows and a release open |
 
 ### Step 1: what is stored
 

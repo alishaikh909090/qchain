@@ -869,6 +869,47 @@ pub fn apply_tx_envelope(
     apply_tx_impl(s, tx, chain_id, proposer, height, false, false)
 }
 
+/// Which of a block's transactions carry a good signature, checked on several processors at once.
+///
+/// This decides nothing about a block: only `true` is used, to not check that signature again when the
+/// transaction is executed. `false` means "not shown to be good here", and the transaction then goes the
+/// ordinary way (`apply_tx`), so what is accepted, and the reason and order of every refusal, are those of
+/// checking one after the other. `true` cannot become wrong while the block is executed: the check does not
+/// depend on the state except for a public key the chain already has, and an address has only one.
+pub(crate) fn good_signatures(s: &State, txs: &[Tx]) -> Vec<bool> {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+    static CPUS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    let cpus = *CPUS.get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get()));
+    let threads = cpus.min(8).min(txs.len() / 4);
+    if threads < 2 {
+        return vec![false; txs.len()];
+    }
+    // the state is only read here, by this thread
+    let known: Vec<Option<Vec<u8>>> = (txs.iter())
+        .map(|t| match t.pk {
+            Some(_) => None,
+            None => s.acct(&t.body.from).pk,
+        })
+        .collect();
+    let good: Vec<AtomicBool> = txs.iter().map(|_| AtomicBool::new(false)).collect();
+    let next = AtomicUsize::new(0);
+    let work = || {
+        while let Some(i) = Some(next.fetch_add(1, Relaxed)).filter(|i| *i < txs.len()) {
+            if txs[i].sig_ok_with(known[i].as_deref()) {
+                good[i].store(true, Relaxed);
+            }
+        }
+    };
+    std::thread::scope(|sc| {
+        for _ in 1..threads {
+            // if no thread can be started this one does all the work
+            let _ = std::thread::Builder::new().spawn_scoped(sc, work);
+        }
+        work();
+    });
+    good.into_iter().map(AtomicBool::into_inner).collect()
+}
+
 fn apply_tx_impl(
     s: &mut State,
     tx: &Tx,
@@ -1986,8 +2027,17 @@ impl Chain {
             &self.prev_active,
             &h.proposer,
         )?;
-        for tx in &b.txs {
-            apply_tx(&mut s, tx, self.chain_id, &h.proposer, h.height)?;
+        let good = good_signatures(&s, &b.txs);
+        for (tx, good) in b.txs.iter().zip(good) {
+            apply_tx_impl(
+                &mut s,
+                tx,
+                self.chain_id,
+                &h.proposer,
+                h.height,
+                !good,
+                true,
+            )?;
         }
         if state_root(&s) != h.state_root {
             return Err(Reject::BadStateRoot);
