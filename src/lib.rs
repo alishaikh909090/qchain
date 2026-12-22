@@ -21,6 +21,7 @@ pub mod node;
 pub mod p2p;
 pub mod smt;
 pub mod spv;
+pub mod statedb;
 pub mod store;
 #[cfg(test)]
 mod vectors;

@@ -126,8 +126,8 @@ How this was measured (v0.21.1 review): `docs/BENCHMARKS.md`, "Where the memory 
 
 ## Not yet
 
-- **Phase 2:** disk-backed state for protocol 3 chains, and a compact parent proof in snapshots in place
-  of the full parent state. redb was benchmarked at 1M and 10M accounts (BENCHMARKS.md):
+- **Phase 2 (started 2026-12-22, step 1 of 5 in progress):** disk-backed state for protocol 3 chains, and a
+  compact parent proof in snapshots in place of the full parent state. The steps are below. redb was benchmarked at 1M and 10M accounts (BENCHMARKS.md):
   - it stays, with quick-repair;
   - at 10M accounts a 600-update block commits in about 0.25 s;
   - public keys go in a write-once file rather than B-tree pages, which random inserts of 1,952-byte
@@ -142,3 +142,46 @@ Known limits until then:
 - Disk space is not watched in advance.
 - Migrating a large `blocks.bin` takes about as long as replaying it (laptop contracts chain, 6,707
   blocks, 92 MB: 10.9 s).
+
+## Phase 2 steps
+
+Protocols 1 and 2 hash every account for each state root, so their state stays in memory. Phase 2 is for
+protocol 3 chains, whose roots come from incremental Merkle trees. State roots, block encoding and the
+wire format do not change: a node with state on disk and one with it in memory must agree on every root.
+
+| Step | What | Status |
+|---|---|---|
+| 1 | The Merkle trees, account records and public keys on disk (`src/statedb.rs`), tested against the in-memory trees | Correct and tested, on `main`; **too slow at 10M accounts, so the node layout must change first**. The node does not use it |
+| 2 | Accounts written to disk by a running node next to the in-memory state (off by default), comparing the two roots at every block | Not started |
+| 3 | Contracts, code and contract storage the same way | Not started |
+| 4 | Start from the database without a snapshot or replay; `db migrate`, `verify` and `rebuild` for it; crash and simulated power-cut tests; compact parent proof | Not started |
+| 5 | Remove the in-memory copy, measure a node's memory with many accounts, release | Not started |
+
+### Step 1: what is stored
+
+- **`state_nodes`:** inner tree nodes, `tag ‖ prefix ‖ split bit` to both children's position and hash.
+- **`state_entries`:** `tag ‖ tree key` to the value hash and a record. An account's record is its address,
+  balance, nonce and the number of its public key.
+- **`state_roots`:** each tree's root and entry count.
+- **Key file:** public keys, 1,952 bytes each, appended once, synced before a record that names them is
+  committed. Keys after the last committed one are cut at open; fewer than committed is damage.
+
+Rules it follows:
+
+- Computing a root writes nothing. `apply` returns the changes, so a proposal can be executed and dropped.
+  `write` puts a final block's changes into the caller's transaction, together with the block's height.
+- Every record has a CRC32C over its key and value. Each node and entry read is also hashed and compared
+  with its parent, up to the root. A mismatch or a missing record is an error, never "no such account".
+- A public key read back must hash to its account's address.
+
+Open before step 2:
+
+- **Commit time.** With 10M accounts a block of 600 updates takes 1.37 s to commit (p50), over the 1 s
+  block time; with 1M it takes 0.12 s (BENCHMARKS.md). Each changed account rewrites its path of separately
+  stored nodes. The next change is to store the lowest levels of the tree together with their entries, one
+  record per small group of accounts, and recompute those hashes when read. Roots stay the same.
+
+Open before step 5:
+
+- `state.redb` is checked in full at every open (v0.21.1, F45). That is fast now, but reads the whole file,
+  which will be gigabytes with state in it. It needs another way to catch a damaged file without a panic.

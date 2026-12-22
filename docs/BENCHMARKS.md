@@ -416,7 +416,8 @@ and reopening after the writer is killed. The data is synthetic; the cache is 25
 
 What this decides:
 
-- **redb is kept for Phase 2, with quick-repair.** At 10M accounts a block of 600 updates commits in a
+- **redb is kept for Phase 2, with quick-repair.** (Synthetic tables; the first real layout is slower, see
+  the next section.) At 10M accounts a block of 600 updates commits in a
   quarter of a second, with 1 block per second as the budget. Reads stay above 100,000 per second.
   Memory stays at the cache size.
 - **Quick-repair (`set_quick_repair`) is required.** Without it, a node that crashes with a 10 GB
@@ -435,6 +436,33 @@ What this decides:
   slower than this VM's (fsync about 0.1 ms here) or the Windows laptop; durability across power loss;
   speed with RPC readers running at the same time; more than 10M accounts, or 10M that all hold keys;
   anything about RocksDB (not run); the real state layout (the bulk load is synthetic).
+
+## Phase 2 state storage, first layout (2026-12-22)
+
+`cargo run --release --example statedb_bench`: the real tree, account records and key file of
+`src/statedb.rs`, 200 blocks of 600 account updates each, 256 MiB database cache, on the 2-core cloud
+machine. Synthetic accounts, uniformly random. The node does not use this code yet.
+
+| | 200,000 accounts | 1M | 10M |
+|---|---|---|---|
+| Accounts with a public key | 100% | 100% | 20% |
+| Database | 0.29 GB | 1.14 GB (1,141 B per account) | 6.45 GB (645 B per account) |
+| Key file | 0.39 GB | 1.95 GB | 3.91 GB |
+| Read the accounts and compute the root, p50 / p95 / max | 29 / 33 / 37 ms | 44 / 49 / 70 ms | 143 / 162 / 178 ms |
+| Durable commit, p50 / p95 / max | 60 / 65 / 71 ms | 119 / 199 / 537 ms | **1,373 / 1,783 / 2,146 ms** |
+| Tree nodes written per block | 5,286 | 6,684 | 8,681 |
+| Reads with every hash on the path checked | 44,346 per s | 16,075 per s | 5,058 per s |
+| Root equals the in-memory tree's | yes | yes | not checked (memory) |
+| Bulk load | 6 s | 44 s | 5,789 s (4,000 MiB cache) |
+
+- **At 10M accounts this layout is too slow:** the commit alone is over the 1 s block time. The synthetic
+  tables in the section above gave 0.25 s for the same size, so they were not a good stand-in for the real
+  tree. The likely cause is that the nodes on a changed path lie on many different pages, more than the
+  cache holds; this was not profiled.
+- The key file does what it was meant to: 1,952 bytes per key, no half-empty pages.
+- Not measured: a node's memory with this storage (the figure of the 10M run includes the load's larger
+  cache); reopening after a kill; other disks; Windows. A first 10M run with a 256 MiB load cache was
+  stopped by its 90-minute limit before any block was timed.
 
 ## Earlier measurements (other machines)
 
