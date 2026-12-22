@@ -8,9 +8,10 @@ Not audited. Consensus, block encoding, wire format and storage unchanged. v0.21
 - **Phase 2 started, step 1 (`src/statedb.rs`):** protocol 3's Merkle trees, account records and public keys
   on disk, with every read checked against the root. The node does not use it yet: state is still in memory,
   and nothing a node stores, sends or computes has changed. Tests compare its roots with the in-memory trees
-  over random batches; new fuzz target `state_tree`; benchmark `examples/statedb_bench.rs`. **At 10M
-  accounts a block takes 1.37 s to commit, over the 1 s block time (0.12 s at 1M), so the layout will change
-  before the node uses it.** Steps: STORAGE.md. `fuzz/run-all.sh` now also runs `store_record`, which it had missed.
+  over random batches; new fuzz target `state_tree`; benchmark `examples/statedb_bench.rs`. With 10M
+  accounts, saving a block of 600 updates takes 0.13 s and computing its root 0.17 s (median). A first
+  layout, one record per tree node, took over the 1 s block time and was replaced; both are in
+  BENCHMARKS.md. Debug builds now optimise the SHA3 crate, for test speed only. Steps: STORAGE.md. `fuzz/run-all.sh` now also runs `store_record`, which it had missed.
 - **Opt-in consensus trace:** `QCHAIN_TRACE_CONSENSUS=1` makes a node print proposals, votes, timers and
   timeouts with millisecond timestamps (`TRACE t=…`). Off by default; it only adds log lines.
 - **`tests/net_faults.py` check B:** B-time (per-height bounds from the timeout schedule) now decides the

@@ -44,5 +44,11 @@ opt-level = 3
 [profile.dev.package.blake2]
 opt-level = 3
 
+# SHA3 is most of what the state-tree tests do (src/statedb.rs); overflow checks stay on.
+[profile.dev.package.sha3]
+opt-level = 3
+[profile.dev.package.keccak]
+opt-level = 3
+
 [dev-dependencies]
 wat = "1.264.0"

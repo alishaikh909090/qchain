@@ -5,18 +5,18 @@
 #![no_main]
 use libfuzzer_sys::fuzz_target;
 use qchain::smt::Smt;
-use qchain::statedb::{Changes, Entry, Layer, Ref, Source, StateErr, apply, get};
+use qchain::statedb::{Bucket, Changes, Layer, Ref, Source, StateErr, apply, get};
 use std::collections::BTreeMap;
 
 struct Empty;
 impl Source for Empty {
-    fn root(&self) -> Result<(Option<Ref>, u64), StateErr> {
-        Ok((None, 0))
+    fn root(&self) -> Result<Option<Ref>, StateErr> {
+        Ok(None)
     }
     fn node(&self, _: &([u8; 32], u16)) -> Result<Option<(Ref, Ref)>, StateErr> {
         Ok(None)
     }
-    fn entry(&self, _: &[u8; 32]) -> Result<Option<Entry>, StateErr> {
+    fn bucket(&self, _: &([u8; 32], u16)) -> Result<Option<Bucket>, StateErr> {
         Ok(None)
     }
 }

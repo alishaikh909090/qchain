@@ -8,8 +8,10 @@
 //! accounts with every hash on the path checked, and reopens after a clean close.
 //!
 //! Usage: cargo run --release --example statedb_bench -- --accounts 1000000 --dir /tmp/sb [--pk-share 1.0]
-//!        [--blocks 200] [--changes 600] [--cache-mb 256] [--load-cache-mb 256] [--check]
+//!        [--seed 0] [--blocks 200] [--changes 600] [--cache-mb 256] [--load-cache-mb 256] [--check]
 //!
+//! `--phase load` only builds, `--phase run` only measures what an earlier load left in `--dir` (same
+//! arguments): a fresh process, so the load's memory does not take the page cache from the measured part.
 //! `--load-cache-mb` applies to the bulk load only; the database is reopened with `--cache-mb` before the
 //! blocks are timed.
 use qchain::crypto::{Address, address_of};
@@ -46,6 +48,13 @@ fn show(name: &str, v: &mut [f64]) {
         p(1.0)
     );
 }
+/// Bytes this process has sent to storage.
+fn written() -> f64 {
+    let s = std::fs::read_to_string("/proc/self/io").unwrap_or_default();
+    s.lines()
+        .find_map(|l| l.strip_prefix("write_bytes: ")?.parse().ok())
+        .unwrap_or(0.0)
+}
 fn arg(name: &str, default: f64) -> f64 {
     let a: Vec<String> = std::env::args().collect();
     a.iter()
@@ -67,8 +76,15 @@ fn main() {
     let dir = std::path::Path::new(dir);
     std::fs::create_dir_all(dir).unwrap();
     let (dbf, keyf) = (dir.join("state-bench.redb"), dir.join("keys-bench.dat"));
-    let _ = std::fs::remove_file(&dbf);
-    let _ = std::fs::remove_file(&keyf);
+    let phase = a
+        .iter()
+        .position(|x| x == "--phase")
+        .map_or("both", |i| a[i + 1].as_str());
+    assert!(phase == "both" || !check, "--check needs both phases");
+    if phase != "run" {
+        let _ = std::fs::remove_file(&dbf);
+        let _ = std::fs::remove_file(&keyf);
+    }
     let open = |cache: usize| {
         Database::builder()
             .set_cache_size(cache)
@@ -88,16 +104,22 @@ fn main() {
         cache >> 20
     );
     let db = open((arg("--load-cache-mb", 256.0) as usize) << 20);
-    let w = begin(&db);
-    statedb::create(&w, &[ACCOUNTS_TAG]).unwrap();
-    w.commit().unwrap();
-    let mut keys = KeyFile::open(&keyf, 0).unwrap();
+    if phase != "run" {
+        let w = begin(&db);
+        statedb::create(&w, &[ACCOUNTS_TAG]).unwrap();
+        w.commit().unwrap();
+    }
+    let mut keys = (phase != "run").then(|| KeyFile::open(&keyf, 0).unwrap());
     let mut mem = check.then(qchain::chain::Accounts::default);
     // 32 bytes per account: the bench's own memory, reported apart
     let mut addrs: Vec<Address> = Vec::with_capacity(n as usize);
 
+    if phase == "run" {
+        addrs.extend((0..n).map(|i| address_of(&pk(i))));
+    }
     let t = Instant::now();
     while (addrs.len() as u64) < n {
+        let keys = keys.as_mut().unwrap();
         let mut ups = BTreeMap::new();
         for i in addrs.len() as u64..n.min(addrs.len() as u64 + 50_000) {
             let k = pk(i);
@@ -125,20 +147,28 @@ fn main() {
         w.commit().unwrap();
     }
     let size = |p| std::fs::metadata(p).unwrap().len() as f64;
-    println!(
-        "load {:.0} s; database {:.2} GB ({:.0} B per account), key file {:.2} GB ({} keys)",
-        t.elapsed().as_secs_f64(),
-        size(&dbf) / 1e9,
-        size(&dbf) / n as f64,
-        size(&keyf) / 1e9,
-        keys.count()
-    );
+    if let Some(keys) = &keys {
+        println!(
+            "load {:.0} s; database {:.2} GB ({:.0} B per account), key file {:.2} GB ({} keys)",
+            t.elapsed().as_secs_f64(),
+            size(&dbf) / 1e9,
+            size(&dbf) / n as f64,
+            size(&keyf) / 1e9,
+            keys.count()
+        );
+    }
+    if phase == "load" {
+        return;
+    }
     drop(db);
     let loaded = rss("VmHWM");
     let mut db = open(cache);
-    let (mut roots, mut commits, mut nodes) = (vec![], vec![], 0);
+    let (mut roots, mut fills, mut commits, mut size_sum) = (vec![], vec![], vec![], (0, 0));
+    let io0 = written();
     let blocks = arg("--blocks", 200.0) as u64;
-    for b in 0..blocks {
+    // another --seed gives other updates: repeating the same ones would change nothing
+    let seed = arg("--seed", 0.0) as u64 * blocks;
+    for b in seed..seed + blocks {
         let t = Instant::now();
         let v = view(&db);
         let mut ups = BTreeMap::new();
@@ -157,16 +187,23 @@ fn main() {
         }
         let c = statedb::apply(&v, &ups).unwrap();
         roots.push(t.elapsed().as_secs_f64() * 1e3);
-        nodes += c.size().0;
+        size_sum = (size_sum.0 + c.size().0, size_sum.1 + c.size().1);
         let t = Instant::now();
         let w = begin(&db);
         statedb::write(&w, ACCOUNTS_TAG, &c).unwrap();
+        fills.push(t.elapsed().as_secs_f64() * 1e3);
         w.commit().unwrap();
         commits.push(t.elapsed().as_secs_f64() * 1e3);
     }
     show("block: read accounts and compute the root", &mut roots);
-    show("block: durable commit", &mut commits);
-    println!("tree nodes written per block: {}", nodes as u64 / blocks);
+    show("block: save it (all of it)", &mut commits);
+    show("  of which putting records in the tables", &mut fills);
+    println!(
+        "written per block: {} tree nodes, {} entry records, {:.1} MB to disk",
+        size_sum.0 as u64 / blocks,
+        size_sum.1 as u64 / blocks,
+        (written() - io0) / blocks as f64 / 1e6
+    );
     if let Some(m) = &mem {
         assert_eq!(statedb::root_hash(&view(&db)).unwrap(), m.root());
         println!("root equals the in-memory tree's: yes");

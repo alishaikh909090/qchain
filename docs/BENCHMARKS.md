@@ -416,8 +416,8 @@ and reopening after the writer is killed. The data is synthetic; the cache is 25
 
 What this decides:
 
-- **redb is kept for Phase 2, with quick-repair.** (Synthetic tables; the first real layout is slower, see
-  the next section.) At 10M accounts a block of 600 updates commits in a
+- **redb is kept for Phase 2, with quick-repair.** (Synthetic tables; for the real
+  layout see the next sections.) At 10M accounts a block of 600 updates commits in a
   quarter of a second, with 1 block per second as the budget. Reads stay above 100,000 per second.
   Memory stays at the cache size.
 - **Quick-repair (`set_quick_repair`) is required.** Without it, a node that crashes with a 10 GB
@@ -437,7 +437,40 @@ What this decides:
   speed with RPC readers running at the same time; more than 10M accounts, or 10M that all hold keys;
   anything about RocksDB (not run); the real state layout (the bulk load is synthetic).
 
-## Phase 2 state storage, first layout (2026-12-22)
+## Phase 2 state storage, 16 accounts per record (2026-12-22, current)
+
+The layout below this section stored every tree node and account as its own record. Profiling it at 1M
+accounts showed where the time went: a block of 600 updates rewrote 6,684 nodes and sent 20–24 MB to disk,
+with a 64 MiB or a 1,000 MiB cache alike. Now every subtree of at most 16 entries is one record and the
+hashes inside it are recomputed when read. State roots are the same.
+
+`statedb_bench --phase load`, then `--phase run` in a new process; 200 blocks of 600 updates, keys for 20%
+of accounts, 256 MiB database cache, 2-core cloud machine.
+
+| | 200,000 accounts | 1M | 10M | 10M, process limited to 1 GB of memory, cold cache |
+|---|---|---|---|---|
+| Database after the run | 0.08 GB | 0.57 GB | 2.85 GB | 2.85 GB |
+| Read the accounts and compute the root, p50 / p95 / max | 62 / 86 / 99 ms | 58 / 102 / 113 ms | 166 / 265 / 403 ms | 184 / 262 / 473 ms |
+| Save the block durably, p50 / p95 / max | 36 / 46 / 73 ms | 61 / 79 / 90 ms | **127 / 158 / 746 ms** | **132 / 156 / 309 ms** |
+| Tree nodes / account records written per block | 3,025 / 589 | 4,404 / 597 | 6,424 / 599 | 6,423 / 599 |
+| Sent to disk per block | 6.9 MB | 12.4 MB | 22.4 MB | 22.2 MB |
+| Reads with every hash on the path checked | 20,253 per s | 20,168 per s | 7,640 per s | 5,448 per s |
+
+- **10M accounts now fit the 1 s block time:** about 0.3 s in all at p50, also with less memory than the
+  database is large. A third 10M run gave 140 ms and 119 ms.
+- **The earlier 1,373 ms at 10M is not a fair "before".** That run loaded and measured in one process, which
+  still held the load's 4,000 MiB cache, so the system had little memory left for the file. The old layout
+  was not measured again at 10M the new way. At 1M, measured the same way apart from the cache size, saving
+  a block went from 109–114 ms to 61–65 ms and the database from 1.14 GB to 0.57 GB.
+- Cost: computing the root takes longer on small states (62 ms at 200,000 accounts, was 29 ms), since up to
+  16 entries are hashed again for each one that changes.
+- Records of 8 and 32 entries were tried at 1M: saving took 85 and 56 ms, computing the root 75 and 87 ms.
+- With `--check` at 1M accounts the root equals the in-memory tree's after 200 blocks.
+- Inner nodes are still most of what is written. Grouping them too would cut it further; not needed now.
+- Not measured: accounts used unevenly, as real chains do; contract storage; slower disks; Windows; reopening
+  after a kill.
+
+## Phase 2 state storage, first layout (2026-12-22, replaced)
 
 `cargo run --release --example statedb_bench`: the real tree, account records and key file of
 `src/statedb.rs`, 200 blocks of 600 account updates each, 256 MiB database cache, on the 2-core cloud
