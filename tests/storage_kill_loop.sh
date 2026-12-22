@@ -61,6 +61,7 @@ EOF
   [ $vrc != 0 ] && { problems=$((problems+1)); echo "kill $k: db verify exit $vrc: $(grep PROBLEM $R/v.txt | head -2)"; }
   [ $gap -gt 1 ] && { lost=$((lost+1)); echo "kill $k: reported height $reported, stored only $stored"; }
   [ "$mism" != 0 ] && { forks=$((forks+1)); echo "kill $k: $mism block hashes differ from validator a"; }
+  [ -n "${VERBOSE:-}" ] && echo "kill $k: ran $t s, reported block $reported, on disk $stored, verify exit $vrc, $mism different blocks"
 done
 kill $LOAD 2>/dev/null
 start c; sleep 8
