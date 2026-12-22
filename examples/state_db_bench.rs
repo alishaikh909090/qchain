@@ -221,10 +221,7 @@ fn main() {
     drop((m, file));
     let t = Instant::now();
     let file = StateFile::open(d).unwrap();
-    println!(
-        "opening trees.redb (redb checks all of it): {:.2} s",
-        t.elapsed().as_secs_f64()
-    );
+    println!("opening trees.redb: {:.2} s", t.elapsed().as_secs_f64());
     let t = Instant::now();
     let l = load(&file).unwrap().unwrap();
     println!(

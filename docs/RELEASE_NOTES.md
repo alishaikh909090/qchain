@@ -9,6 +9,9 @@ Not audited. Consensus, block encoding and wire format unchanged.
   accounts, 200,000 of them with a public key, memory falls from 731 to 78 MiB; with 1M contract storage entries from
   424 to 78 MiB. It is slower, and **not for validators where strangers can deploy contracts**: a block full of storage
   reads can take seconds, because read gas was priced for state in memory (O26). Details, tests and limits: STORAGE.md.
+- **Opening the state file (step 5c)** no longer reads all of it, so a start takes the same time whatever its size. A
+  panic of redb on a broken file is treated as damage: the file is set aside and the state written again, instead of
+  the node crashing at every start. 400 kinds of damage tested, never a wrong value.
 - **Contract unit tests** now execute every block a second time on a chain with its state on disk.
 - `/api/contract/<address>` has a new field `storage_listed`; when it is false, the entry fields are null or empty.
 

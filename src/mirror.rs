@@ -38,7 +38,7 @@ use crate::crypto::{Address, Hash, sha3};
 use crate::smt::{Leaf, TMap, tree_key};
 use crate::statedb::{
     self, ACCOUNTS_TAG, AccountRec, Changes, Entry, KeyFile, KeyReader, Layer, Source, StateErr,
-    View,
+    View, guard,
 };
 use crate::statefile::StateFile;
 use crate::storage::StorageMap;
@@ -330,7 +330,7 @@ impl Mirror {
         if from.height == height {
             return Ok((m, "up to date".into()));
         }
-        m.advance(&from.state, before, s, height, &state_root(s))?;
+        guard(|| m.advance(&from.state, before, s, height, &state_root(s)))?;
         m.flush()?;
         let what = format!("brought up from block {}", from.height);
         Ok((m, what))
@@ -353,7 +353,7 @@ impl Mirror {
                 s.v3.contracts.len()
             )
         };
-        let why = match file.meta() {
+        let why = match file.meta()? {
             None => "none stored yet".to_string(),
             Some(m) if m.height != height => format!("the stored state is of block {}", m.height),
             Some(m) => match stored_root(file, &m.rest) {
@@ -478,7 +478,7 @@ impl Mirror {
                 self.height
             )));
         }
-        self.advance(before, Some(before), after, height, header_root)?;
+        guard(|| self.advance(before, Some(before), after, height, header_root))?;
         self.hand_over()
     }
 
@@ -592,7 +592,7 @@ impl Mirror {
         };
         let took = t
             .join()
-            .map_err(|_| StateErr::Io("the thread writing the state panicked".into()))??;
+            .map_err(|_| StateErr::Damaged("the thread writing the state panicked".into()))??;
         self.written = b.meta.height;
         self.times.write_last = took;
         self.times.write_slowest = self.times.write_slowest.max(took);
@@ -696,26 +696,28 @@ impl Verified {
 /// Check the stored state without changing anything (`qchain db verify`): every tree record, every entry
 /// and every public key. `None` if the directory has none.
 pub fn verify(file: &StateFile) -> Result<Option<Verified>, StateErr> {
-    let Some(meta) = file.meta() else {
-        return Ok(None);
-    };
-    let mut validators = Validators::default();
-    let mut balances = 0u64;
-    let entries = read_all(file, &meta, false, |e| match e {
-        Item::Validator(a, v) => drop(validators.insert(a, v)),
-        Item::Account(_, x) => balances += x.balance,
-        _ => {}
-    })?;
-    if balances != meta.balances {
-        return Err(StateErr::Damaged("sum of balances".into()));
-    }
-    let parent = meta.parent.as_ref().map(|p| p.open(&validators));
-    Ok(Some(Verified {
-        height: meta.height,
-        root: stored_root(file, &meta.rest)?,
-        parent_root: parent.transpose()?.map(|p| p.0),
-        entries,
-    }))
+    guard(|| {
+        let Some(meta) = file.meta()? else {
+            return Ok(None);
+        };
+        let mut validators = Validators::default();
+        let mut balances = 0u64;
+        let entries = read_all(file, &meta, false, |e| match e {
+            Item::Validator(a, v) => drop(validators.insert(a, v)),
+            Item::Account(_, x) => balances += x.balance,
+            _ => {}
+        })?;
+        if balances != meta.balances {
+            return Err(StateErr::Damaged("sum of balances".into()));
+        }
+        let parent = meta.parent.as_ref().map(|p| p.open(&validators));
+        Ok(Some(Verified {
+            height: meta.height,
+            root: stored_root(file, &meta.rest)?,
+            parent_root: parent.transpose()?.map(|p| p.0),
+            entries,
+        }))
+    })
 }
 
 /// A state read back from disk. Its roots are computed from it, not taken from the disk; whether they
@@ -733,7 +735,7 @@ pub struct Loaded {
 
 /// Load the stored state; `None` if there is none.
 pub fn load(file: &StateFile) -> Result<Option<Loaded>, StateErr> {
-    load_with(file, false)
+    guard(|| load_with(file, false))
 }
 
 /// The trees that can stay on disk: accounts, code, contract storage.
@@ -758,11 +760,11 @@ fn attach(
 /// checked now but each time one is read, up to the root record, and that must fit the block's header
 /// like everything else.
 pub fn load_small(file: &StateFile) -> Result<Option<Loaded>, StateErr> {
-    load_with(file, true)
+    guard(|| load_with(file, true))
 }
 
 fn load_with(file: &StateFile, leave: bool) -> Result<Option<Loaded>, StateErr> {
-    let Some(meta) = file.meta() else {
+    let Some(meta) = file.meta()? else {
         return Ok(None);
     };
     let Some(parent) = &meta.parent else {
@@ -1118,7 +1120,7 @@ mod tests {
         check(&s, &now, 91);
         check_load(&s, &before, &now, 91);
         // a record of the state before that was changed is not believed, or gives another root
-        let good = s.meta().unwrap();
+        let good = s.meta().unwrap().unwrap();
         for i in 0..4 {
             let mut m = good.clone();
             let p = m.parent.as_mut().unwrap();
@@ -1412,6 +1414,121 @@ mod tests {
             "the old view is untouched"
         );
         drop((m, far, l, s));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// Damage of any kind anywhere in the files: whatever is still read is right, everything else is an error
+    /// or stops the node (a panic in tests). Never a wrong account, entry or root.
+    #[test]
+    fn a_broken_file_never_gives_a_wrong_state() {
+        let d = std::env::temp_dir().join(format!("qchain-broken-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let (mut mem, mut r) = (State::default(), Rng(3));
+        for h in 1..=40 {
+            mutate(&mut mem, &mut r, h);
+        }
+        let before = mem.clone();
+        mutate(&mut mem, &mut r, 41);
+        let s = store(&d);
+        drop(Mirror::open(&s, Some(&before), &mem, 41).unwrap());
+        drop(s);
+        let read = |f: &str| std::fs::read(d.join(f)).unwrap();
+        let (trees, keys) = (read(crate::statefile::FILE), read(KEY_FILE));
+        let mut next = mem.clone();
+        mutate(&mut next, &mut Rng(99), 42);
+        // open, load, read everything, and write one more block
+        let use_it = |dir: &std::path::Path| -> Result<(), StateErr> {
+            let s = Arc::new(StateFile::open(dir)?);
+            let Some(l) = load_small(&s)? else {
+                return Err(StateErr::Damaged("nothing stored".into()));
+            };
+            if (l.height, l.root) != (41, state_root(&mem)) || l.parent_root != state_root(&before)
+            {
+                return Err(StateErr::Damaged("not the block's root".into())); // as `check_loaded`
+            }
+            for i in 0..330 {
+                assert_eq!(
+                    l.state.accounts.get(&addr(i)),
+                    mem.accounts.get(&addr(i)),
+                    "WRONG"
+                );
+            }
+            for (c, st) in mem.v3.storage.iter() {
+                let on = l.state.v3.storage.get(c).unwrap();
+                for k in 0..90u64 {
+                    let k = k.to_le_bytes()[..2].to_vec();
+                    assert_eq!(on.get(&k), st.get(&k), "WRONG");
+                }
+            }
+            for (h, c) in mem.v3.code.iter() {
+                assert_eq!(l.state.v3.code.get(h).as_ref(), Some(c), "WRONG");
+            }
+            let (mut m, _) = Mirror::resume(&s, &l, None, &l.state, 41)?;
+            let mut low = l.state.clone();
+            mutate(&mut low, &mut Rng(99), 42);
+            assert_eq!(state_root(&low), state_root(&next), "WRONG");
+            m.step(&l.state, &low, 42, &state_root(&next))?;
+            m.flush()?;
+            m.put_on_disk(&mut low)?;
+            assert_eq!(state_root(&low), state_root(&next), "WRONG");
+            Ok(())
+        };
+        let (mut fine, mut errors, mut stopped) = (0, 0, 0);
+        let cases = if cfg!(debug_assertions) { 40 } else { 400 };
+        for case in 0..=cases {
+            let x = d.join(format!("case{case}"));
+            std::fs::create_dir_all(&x).unwrap();
+            let (mut t, mut k) = (trees.clone(), keys.clone());
+            let n = t.len() as u64;
+            match (case, case % 8) {
+                (0, _) => {} // not damaged at all
+                (_, 0) => t.truncate(r.below(n) as usize),
+                (_, 1) => {
+                    let (a, len) = (r.below(n) as usize, 1 + r.below(20_000) as usize);
+                    let end = (a + len).min(t.len());
+                    t[a..end].fill(0);
+                }
+                (_, 2) => {
+                    // a page put where another belongs, as a lost or misdirected write
+                    let (a, b) = (r.below(n / 4096) as usize, r.below(n / 4096) as usize);
+                    let page = t[a * 4096..(a + 1) * 4096].to_vec();
+                    t[b * 4096..(b + 1) * 4096].copy_from_slice(&page);
+                }
+                (_, 3) => {
+                    let i = r.below(k.len() as u64) as usize;
+                    k[i] ^= 1 << r.below(8);
+                }
+                (_, w) => {
+                    for _ in 0..[1, 5, 50, 500][w as usize - 4] {
+                        let i = r.below(n) as usize;
+                        t[i] ^= 1 << r.below(8);
+                    }
+                }
+            }
+            std::fs::write(x.join(crate::statefile::FILE), &t).unwrap();
+            std::fs::write(x.join(KEY_FILE), &k).unwrap();
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| use_it(&x))) {
+                Ok(Ok(())) => fine += 1,
+                Ok(Err(_)) => errors += 1,
+                Err(e) => {
+                    let what = (e.downcast_ref::<String>().cloned()).unwrap_or_default();
+                    assert!(
+                        what.contains("damaged") && !what.contains("WRONG"),
+                        "case {case}: {what}"
+                    );
+                    assert!(
+                        x.join(crate::treebase::DAMAGED).exists(),
+                        "case {case}: no marker"
+                    );
+                    stopped += 1;
+                }
+            }
+            assert!(case > 0 || fine == 1, "undamaged files must work");
+            let _ = std::fs::remove_dir_all(&x);
+        }
+        println!("fine {fine}, errors {errors}, stopped {stopped}");
+        assert!(fine > 1 && errors > 0 && stopped > 0);
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

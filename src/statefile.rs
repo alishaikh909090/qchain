@@ -11,7 +11,7 @@
 //! writer only when its block is committed.
 use crate::code::Recent;
 use crate::mirror::{KEY_FILE, StateMeta, TAGS};
-use crate::statedb::{self, Changes, NodeCache, StateErr, View};
+use crate::statedb::{self, Changes, NodeCache, StateErr, View, guard};
 use crate::treebase::TreeBase;
 use redb::{Database, Durability, ReadableDatabase, ReadableTable, TableDefinition};
 use std::path::{Path, PathBuf};
@@ -33,42 +33,41 @@ fn io(e: impl std::fmt::Display) -> StateErr {
 }
 
 impl StateFile {
-    /// Open it, or start it empty. `Damaged` if redb finds the file broken.
+    /// Open it, or start it empty. `Damaged` if redb finds the file broken. Only what redb needs to work is
+    /// read, not the whole file: every record is checked when it is used, up to a block's state root, and
+    /// a panic of redb on a broken file counts as damage (`statedb::guard`).
     pub fn open(dir: &Path) -> Result<StateFile, StateErr> {
-        // As for state.redb: redb checks every page at open, and may panic on a broken file. The whole
-        // file is read again by `mirror::load`; step 5 needs something cheaper.
-        let path = dir.join(FILE);
-        let f = crate::dbfile::DbFile::open(&path).map_err(io)?;
-        let opened = std::panic::catch_unwind(move || {
-            Database::builder()
-                .set_cache_size(crate::store::Store::db_cache_bytes())
-                .set_check_integrity_on_open(true)
-                .create_with_backend(f)
-        });
-        let db = match opened {
-            Ok(Ok(db)) => db,
-            Ok(Err(redb::DatabaseError::DatabaseAlreadyOpen)) => {
-                return Err(StateErr::Io(format!("{FILE} is open elsewhere")));
-            }
-            Ok(Err(e)) => return Err(StateErr::Damaged(format!("{FILE}: {e}"))),
-            Err(_) => return Err(StateErr::Damaged(format!("{FILE}: redb panicked on it"))),
-        };
+        StateFile::open_with(dir, false)
+    }
+
+    /// Open it if it is there, and have redb check all of it first (`db verify`).
+    pub fn open_existing(dir: &Path) -> Result<Option<StateFile>, StateErr> {
+        match dir.join(FILE).exists() {
+            true => StateFile::open_with(dir, true).map(Some),
+            false => Ok(None),
+        }
+    }
+
+    fn open_with(dir: &Path, check: bool) -> Result<StateFile, StateErr> {
+        let f = crate::dbfile::DbFile::open(&dir.join(FILE)).map_err(io)?;
+        let db = guard(|| {
+            let mut b = Database::builder();
+            b.set_cache_size(crate::store::Store::db_cache_bytes());
+            b.set_check_integrity_on_open(check);
+            b.create_with_backend(f).map_err(|e| match e {
+                redb::DatabaseError::DatabaseAlreadyOpen => {
+                    StateErr::Io(format!("{FILE} is open elsewhere"))
+                }
+                e => StateErr::Damaged(format!("{FILE}: {e}")),
+            })
+        })?;
         crate::store::sync_dir(dir).map_err(io)?;
-        let dir = dir.to_path_buf();
         Ok(StateFile {
-            dir,
+            dir: dir.to_path_buf(),
             db,
             nodes: Default::default(),
             code: Default::default(),
         })
-    }
-
-    /// Open it if it is there (`db verify`).
-    pub fn open_existing(dir: &Path) -> Result<Option<StateFile>, StateErr> {
-        match dir.join(FILE).exists() {
-            true => StateFile::open(dir).map(Some),
-            false => Ok(None),
-        }
     }
 
     pub fn dir(&self) -> &Path {
@@ -87,16 +86,29 @@ impl StateFile {
     }
 
     /// What the stored state is of; `None` if there is none, or not all of it.
-    pub fn meta(&self) -> Option<StateMeta> {
-        let r = self.db.begin_read().ok()?;
-        let t = r.open_table(META).ok()?;
-        crate::codec::from_slice(t.get("state").ok()??.value()).ok()
+    pub fn meta(&self) -> Result<Option<StateMeta>, StateErr> {
+        guard(|| {
+            let r = self.db.begin_read().map_err(io)?;
+            let t = match r.open_table(META) {
+                Ok(t) => t,
+                Err(redb::TableError::TableDoesNotExist(_)) => return Ok(None),
+                Err(e) => return Err(StateErr::Damaged(e.to_string())),
+            };
+            match t.get("state").map_err(io)? {
+                None => Ok(None),
+                Some(v) => crate::codec::from_slice(v.value())
+                    .map(Some)
+                    .map_err(|_| StateErr::Damaged("what it is of cannot be decoded".into())),
+            }
+        })
     }
 
     /// The trees with these tags, all as of the same commit.
     pub fn views(&self, tags: &[u8]) -> Result<Vec<View>, StateErr> {
-        let r = self.db.begin_read().map_err(io)?;
-        tags.iter().map(|t| View::open(&r, *t)).collect()
+        guard(|| {
+            let r = self.db.begin_read().map_err(io)?;
+            tags.iter().map(|t| View::open(&r, *t)).collect()
+        })
     }
 
     /// One of these trees, to read a state from.
@@ -109,10 +121,12 @@ impl StateFile {
 
     /// Forget the stored state and start every tree empty.
     pub fn reset(&self) -> Result<(), StateErr> {
-        let w = self.begin()?;
-        w.delete_table(META).map_err(io)?;
-        statedb::reset(&w, &TAGS)?;
-        w.commit().map_err(io)
+        guard(|| {
+            let w = self.begin()?;
+            w.delete_table(META).map_err(io)?;
+            statedb::reset(&w, &TAGS)?;
+            w.commit().map_err(io)
+        })
     }
 
     /// Write tree changes, and what the state is now of, in one durable transaction.
@@ -121,20 +135,22 @@ impl StateFile {
         trees: impl IntoIterator<Item = (u8, &'a Changes)>,
         meta: Option<&StateMeta>,
     ) -> Result<(), StateErr> {
-        let w = self.begin()?;
-        for (tag, c) in trees {
-            if !c.is_noop() {
-                statedb::write(&w, tag, c)?;
+        guard(|| {
+            let w = self.begin()?;
+            for (tag, c) in trees {
+                if !c.is_noop() {
+                    statedb::write(&w, tag, c)?;
+                }
             }
-        }
-        if let Some(m) = meta {
-            let v = crate::codec::to_vec(m).map_err(io)?;
-            let mut t = w.open_table(META).map_err(io)?;
-            t.insert("state", v.as_slice()).map_err(io)?;
-        }
-        crate::failpoint::hit("before_state_commit", || {});
-        w.commit().map_err(io)?;
-        crate::failpoint::hit("after_state_commit", || {});
-        Ok(())
+            if let Some(m) = meta {
+                let v = crate::codec::to_vec(m).map_err(io)?;
+                let mut t = w.open_table(META).map_err(io)?;
+                t.insert("state", v.as_slice()).map_err(io)?;
+            }
+            crate::failpoint::hit("before_state_commit", || {});
+            w.commit().map_err(io)?;
+            crate::failpoint::hit("after_state_commit", || {});
+            Ok(())
+        })
     }
 }

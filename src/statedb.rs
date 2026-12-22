@@ -81,6 +81,20 @@ impl std::fmt::Display for StateErr {
 }
 impl std::error::Error for StateErr {}
 
+/// Run something that reads or writes the database. redb can panic on a broken file instead of returning
+/// an error (an index out of bounds in its allocator was seen); here that means damage like any other.
+pub fn guard<T>(f: impl FnOnce() -> Result<T, StateErr>) -> Result<T, StateErr> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(r) => r,
+        Err(e) => {
+            let what = (e.downcast_ref::<String>().map(String::as_str))
+                .or(e.downcast_ref::<&str>().copied())
+                .unwrap_or("no message");
+            damaged(format!("panic while using it: {what}"))
+        }
+    }
+}
+
 fn io(e: impl std::fmt::Display) -> StateErr {
     StateErr::Io(e.to_string())
 }

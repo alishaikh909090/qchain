@@ -157,7 +157,8 @@ wire format do not change: a node with state on disk and one with it in memory m
 | 4 | Start from the state on disk without a snapshot or replay; catch up after a crash; `db verify` for it; crash and simulated power-cut tests; compact parent proof | Done, on `main`, same option |
 | 5a | Accounts on disk only, read when needed; measured with 1M accounts | Done, on `main`: `--low-memory`, off by default, experimental |
 | 5b | Contract storage and code the same way | Done, on `main`, same option |
-| 5c | Open the file without reading all of it; make it the default; release | Not started |
+| 5c | Open the file without reading all of it, whatever its size; a panic of redb on a broken file is damage, not a crash loop | Done, on `main` |
+| 5d | Long runs, Windows, a release. Making it the default waits for a gas price for reads (O26) | Not started |
 
 ### Step 1: what is stored
 
@@ -282,12 +283,21 @@ normal ones (`MODE=--low-memory tests/state_db.sh`); and with all validators in 
 point of `storage_crash.sh`, 40 random kills, 30 simulated power cuts. Not tested: Windows; a live chain with
 millions of accounts or entries.
 
-Open before 5c:
+**Opening `trees.redb` (step 5c)** no longer reads the whole file: 0.96 s for 1.1 GB before (from the page cache; from
+disk far more), now under 0.01 s whatever the size. redb only checks what it needs to work, so damage is found when a
+record is used. redb 5.0.1 can also panic on a broken file; every use of it is guarded and a panic counts as damage: at
+a start the files are set aside in `quarantine/` and the state is written again, while running the node stops
+with the marker. `db verify` still has redb check the whole file. Tested by damaging copies of the files in 400
+ways (truncated, zeroed, pages copied over others, 1 to 500 bits flipped, bits flipped in the key file), then
+opening, reading every account, entry and code, and writing a block: never a wrong value or root, only an error,
+a stop, or everything right.
+
+Open:
 
 - Loading reads the whole state: about 15 s for 1M accounts. On a short chain that is slower than re-executing
   it. With `--low-memory` the accounts are not loaded.
 - A block full of storage writes takes 0.3 s to compute the roots with the state in memory, and 0.5 s (at most 0.9 s
   seen) with `--low-memory` and 1M entries stored, on top of executing it. The block does wait for that.
-- `trees.redb` is checked in full at every open, as `state.redb` is (F45). With gigabytes of state that takes
-  too long. It needs another way to catch a damaged file without a panic.
+- `state.redb` is still checked in full at every open (F45). It holds block locations and indexes and grows with the
+  chain on an rpc node.
 - With `--state-db` there are two databases, each with its own page cache (`--db-cache-mb`).

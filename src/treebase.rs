@@ -74,21 +74,23 @@ impl TreeBase {
         &self,
         f: impl FnOnce(&dyn Source) -> Result<T, StateErr>,
     ) -> Result<T, StateErr> {
-        let cache = &*self.cache;
-        let top = |under: &dyn Source| f(&Cached { under, cache });
-        match &self.over[..] {
-            [] => top(&self.view),
-            [changes, rest @ ..] => {
-                let under = &Layer {
-                    under: &self.view,
-                    changes,
-                };
-                match rest {
-                    [] => top(under),
-                    [changes, ..] => top(&Layer { under, changes }),
+        statedb::guard(|| {
+            let cache = &*self.cache;
+            let top = |under: &dyn Source| f(&Cached { under, cache });
+            match &self.over[..] {
+                [] => top(&self.view),
+                [changes, rest @ ..] => {
+                    let under = &Layer {
+                        under: &self.view,
+                        changes,
+                    };
+                    match rest {
+                        [] => top(under),
+                        [changes, ..] => top(&Layer { under, changes }),
+                    }
                 }
             }
-        }
+        })
     }
 
     pub fn get(&self, key: &Hash) -> Option<Entry> {

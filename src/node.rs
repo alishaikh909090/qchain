@@ -2450,7 +2450,7 @@ fn restore(
             std::process::exit(3);
         }
     };
-    let mut state_file = open_state_file(data, protocol, o);
+    let state_file = std::cell::RefCell::new(open_state_file(data, protocol, o));
     let on = store.on_disk();
     let refuse = |what: String| -> ! {
         eprintln!(
@@ -2549,8 +2549,29 @@ fn restore(
     let usable = stored.saturating_sub(u64::from(tipb.is_none()));
     // the state on disk (--state-db), if it is of block `least` or later
     let from_disk = |least: u64| -> Option<crate::mirror::Loaded> {
-        let file = state_file.as_ref().filter(|_| !o.verify_all)?;
-        let height = file.meta()?.height;
+        if o.verify_all {
+            return None;
+        }
+        let file = state_file.borrow().clone()?;
+        let start_again = |why: String| {
+            println!(
+                "[{}] state on disk not used to start: {why}. It is set aside and written again from the \
+                 blocks",
+                o.key
+            );
+            state_file.replace(None);
+            set_aside_file(data, crate::statefile::FILE);
+            set_aside_file(data, crate::mirror::KEY_FILE);
+            state_file.replace(open_state_file(data, protocol, o));
+        };
+        let height = match file.meta() {
+            Ok(m) => m?.height,
+            Err(e) => {
+                drop(file);
+                start_again(e.to_string());
+                return None;
+            }
+        };
         if height < least {
             return None;
         }
@@ -2563,12 +2584,16 @@ fn restore(
             return None;
         }
         let l = if o.low_memory {
-            crate::mirror::load_small(file)
+            crate::mirror::load_small(&file)
         } else {
-            crate::mirror::load(file)
+            crate::mirror::load(&file)
         };
         let l = match l {
-            Err(e) => Err(e.to_string()),
+            Err(e) => {
+                drop(file);
+                start_again(e.to_string());
+                return None;
+            }
             Ok(None) => Err("none".into()),
             Ok(Some(l)) => check_loaded(&l, block_at, usable, &chain.checkpoints).map(|()| l),
         };
@@ -2706,7 +2731,7 @@ fn restore(
             }
         );
         if loaded.take().is_some() {
-            if let Some(Err(e)) = state_file.as_ref().map(|f| f.reset()) {
+            if let Some(Err(e)) = state_file.borrow().as_ref().map(|f| f.reset()) {
                 storage_fatal(crate::statefile::FILE, e);
             }
         } else {
@@ -2762,7 +2787,7 @@ fn restore(
             drop(chain);
             drop(reader);
             drop(store);
-            drop(state_file.take());
+            drop(state_file);
             let mut c = Chain::from_genesis_protocol(g, protocol);
             c.checkpoints = checkpoints;
             return restore(data, g, protocol, c, o);
@@ -2771,7 +2796,7 @@ fn restore(
     }
     let mirror = open_mirror(
         o,
-        state_file.as_ref(),
+        state_file.borrow().as_ref(),
         loaded.as_ref(),
         before.as_ref(),
         &chain,
