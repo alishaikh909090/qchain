@@ -126,8 +126,9 @@ How this was measured (v0.21.1 review): `docs/BENCHMARKS.md`, "Where the memory 
 
 ## Not yet
 
-- **Phase 2 (started 2026-12-22, steps 1 to 4 of 5 done):** disk-backed state for protocol 3 chains, and a
-  compact parent proof in snapshots in place of the full parent state. The steps are below. redb was benchmarked at 1M and 10M accounts (BENCHMARKS.md):
+- **Phase 2 (v0.21.3 and v0.22.0):** disk-backed state for protocol 3 chains is done, as an option that is off by
+  default. `trees.redb` holds a compact parent proof. Still open: `snapshot.bin`, which a node uses without
+  `--low-memory`, holds the full parent state as before, so two states. Making the option the default is not planned now. The steps are below. redb was benchmarked at 1M and 10M accounts (BENCHMARKS.md):
   - it stays, with quick-repair;
   - at 10M accounts a 600-update block commits in about 0.25 s;
   - public keys go in a write-once file rather than B-tree pages, which random inserts of 1,952-byte
