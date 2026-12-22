@@ -161,7 +161,7 @@ wire format do not change: a node with state on disk and one with it in memory m
 | 5a | Accounts on disk only, read when needed; measured with 1M accounts | Done, on `main`: `--low-memory`, off by default, experimental |
 | 5b | Contract storage and code the same way | Done, on `main`, same option |
 | 5c | Open the file without reading all of it, whatever its size; a panic of redb on a broken file is damage, not a crash loop | Done, on `main` |
-| 5d | Long runs, Windows, a release. Making it the default waits for a gas price for reads (O26) | Two-hour run with faults done (BENCHMARKS.md); Windows and a release open |
+| 5d | Long runs, Windows, a release. Making it the default waits for a gas price for reads (O26) | Two-hour run with faults and the Windows laptop done (BENCHMARKS.md); a release open |
 
 ### Step 1: what is stored
 
@@ -285,7 +285,7 @@ Tested: the same random blocks with this state in memory and on disk, compared a
 sums), with proposals dropped, old views read and restarts; every block of every contract unit test executed on a
 second chain with its state on disk, with receipts and views compared; a live network of two such validators and two
 normal ones (`MODE=--low-memory tests/state_db.sh`); and with all validators in this mode `testnet-contracts`, every
-point of `storage_crash.sh`, 40 random kills, 30 simulated power cuts. Not tested: Windows; a live chain with
+point of `storage_crash.sh`, 40 random kills, 30 simulated power cuts. Later also on the Windows laptop (BENCHMARKS.md). Not tested: a live chain with
 millions of accounts or entries.
 
 **Opening `trees.redb` (step 5c)** no longer reads the whole file: 0.96 s for 1.1 GB before (from the page cache; from

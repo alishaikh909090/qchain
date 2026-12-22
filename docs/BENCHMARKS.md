@@ -523,7 +523,25 @@ fuzzer at the same time. Four validators: two with `--low-memory`, one with `--s
 - Rate about 30 transactions a second, limited by the test. It is not a speed test.
 - An earlier run of one hour (137,824 transactions, 26 faults) was stopped because the test itself was wrong: it counted a
   node that found its damaged file after more than a minute as a failure. Its four chains verified clean.
-- Not covered: Windows, several machines, days instead of hours, a large state.
+- Not covered: Windows (see below), several machines, days instead of hours, a large state.
+
+**On the Windows laptop** (2026-12-23, build `22b9842`, `windows/state-db-test.bat`): 24 of 24 checks passed. New chain of
+three validators, one with `--state-db`, one with `--low-memory`, one in memory: transfers, a contract, 5 kills of the
+`--low-memory` one, then 300 random bytes of its `trees.redb` changed while it was down. It found the damage at the
+start, wrote the state again and was level with the others; `db verify --deep` clean for all three. The 32 storage
+unit tests passed too, among them the files damaged in 400 ways.
+
+| `state_db_bench` on the laptop | 200,000 accounts, 600 changed per block | 200,000 entries, 4,000 written per block |
+|---|---|---|
+| New state and root per block, `--low-memory` (median, slowest) | 45 ms, 97 ms | 248 ms, 469 ms |
+| Passing it to the writer (median, slowest) | 58 ms, 112 ms | 45 ms, 72 ms |
+| Blocks that waited for the writer | none | none |
+| Slowest write by the other thread | 0.9 s | 4.3 s, of which one sync took 3.4 s |
+| Opening `trees.redb` | 0.04 s (0.14 GB) | 0.07 s (0.29 GB) |
+| 47,000 random reads | not run | 0.74 to 0.87 s, 16 to 19 µs each |
+
+- The reads are of a small state whose records mostly fit the cache. They do not settle the price of reads (O26).
+- The chain was small (41 blocks), and memory was not measured: the benchmark can only read it on Linux.
 
 **Signatures of a block on several cores.** A block's transaction signatures are now checked in parallel before it is
 executed; nothing about what is accepted changes. Same chains, build before and after, on 2 idle cores:

@@ -19,6 +19,8 @@ Not audited. Consensus, block encoding and wire format unchanged.
   replay and `db verify`. No rule changes: only a good result is used, and a transaction not shown to be good is checked the
   old way, so every refusal has the same reason. A test compares 254 good and faulty blocks with one-by-one execution;
   a chain of 227,030 transactions gives the same state root. On average 17 and 29% less time on two chains with 2 cores (BENCHMARKS.md).
+- **Windows laptop:** `state-db-test.bat` with a `--low-memory` validator, 5 kills and a damaged state file: 24 of 24
+  checks passed (small chain, 41 blocks).
 - **Long run:** `tests/soak.py`, two hours of load with 83 faults (kills, freezes, damaged state files): no failure, all
   four chains re-executed and equal.
 - **Contract unit tests** now execute every block a second time on a chain with its state on disk.
