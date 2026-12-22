@@ -17,6 +17,7 @@ pub mod failpoint;
 #[cfg(test)]
 mod kat;
 pub mod keystore;
+pub mod mirror;
 pub mod node;
 pub mod p2p;
 pub mod smt;

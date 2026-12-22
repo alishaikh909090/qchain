@@ -158,7 +158,7 @@ pub fn migrate(dir: &Path, key: &str, role: Role) -> Result<(), String> {
                 receipts: r,
             })
             .collect();
-        store.commit(&items).map_err(|e| e.to_string())?;
+        store.commit(&items, None).map_err(|e| e.to_string())?;
         for (s, _, _) in done.iter() {
             if let Some((h, _)) = s {
                 chain.blocks.note_written(*h as usize);
@@ -401,6 +401,28 @@ pub fn verify(dir: &Path, key: &str, deep: bool) -> Result<usize, String> {
         None => {}
     }
     println!("transactions: {txs}, no duplicate ids or (sender, nonce) pairs unless listed above");
+    // accounts kept on disk (--state-db)
+    let mut on_disk = match crate::mirror::verify(&store) {
+        Ok(None) => None,
+        Ok(Some((h, n, root))) => {
+            println!(
+                "state-db: {n} accounts of block {h}, every record and public key checked, root {}",
+                hex::encode(root)
+            );
+            if h != store.committed_height() {
+                println!(
+                    "  note: the database is at block {}; the next start with --state-db writes the \
+                     accounts again",
+                    store.committed_height()
+                );
+            }
+            Some((h, root))
+        }
+        Err(e) => {
+            bad(format!("state-db: {e}"));
+            None
+        }
+    };
     if deep {
         // re-execute everything from genesis, as `node --verify-all` does, without changing files
         let mut h = 1;
@@ -444,6 +466,18 @@ pub fn verify(dir: &Path, key: &str, deep: bool) -> Result<usize, String> {
             if bh <= on {
                 chain.blocks.note_written(bh as usize);
             }
+            if let Some((_, root)) = on_disk.take_if(|(h, _)| *h == bh) {
+                if root == chain.state.accounts.root() {
+                    println!("deep: accounts on disk equal the re-executed ones at block {bh}");
+                } else {
+                    bad(format!("state-db: accounts differ from block {bh}'s"));
+                }
+            }
+        }
+        if let Some((h, _)) = on_disk.filter(|(h, _)| *h > 0) {
+            bad(format!(
+                "state-db: accounts of block {h}, which is not here"
+            ));
         }
         println!(
             "deep: re-executed {} blocks from genesis; state root {}",
@@ -495,7 +529,10 @@ pub fn export_legacy(dir: &Path, key: &str) -> Result<(), String> {
     fs::rename(&tmp, data.join("blocks.bin")).map_err(|e| e.to_string())?;
     drop(store);
     let aside = data.join(format!("layout-v0.21-{}", crate::node::now_ms_pub()));
-    for n in ["STORAGE", "state.redb", "blocks"] {
+    for n in ["STORAGE", "state.redb", "blocks", crate::mirror::KEY_FILE] {
+        if n == crate::mirror::KEY_FILE && !data.join(n).exists() {
+            continue; // only with --state-db
+        }
         move_into(&data, n, &aside)?;
     }
     println!(
@@ -538,6 +575,7 @@ pub fn rebuild(dir: &Path, key: &str) -> Result<(), String> {
         let _l = crate::store::lock(&data)?;
     }
     set_aside_file(&data, "state.redb");
+    set_aside_file(&data, crate::mirror::KEY_FILE); // it belongs to that database
     set_aside_file(&data, "snapshot.bin");
     let store = Store::recreate_db(&data, Some(restore))?;
     let mut locs = vec![];

@@ -18,6 +18,8 @@
 
 use crate::chain::{Block, Tx, TxKind};
 use crate::crypto::{Address, Hash, de};
+use crate::mirror::Pending;
+use crate::statedb::{ACCOUNTS_TAG, StateErr, View};
 use redb::{
     Database, Durability, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition,
 };
@@ -896,16 +898,83 @@ impl Store {
         })
     }
 
+    // ---------- accounts on disk (mirror.rs) ----------
+
+    /// (block height, public keys) of the stored accounts; `None` if there are none, or not all.
+    pub fn state_meta(&self) -> Option<(u64, u64)> {
+        let r = self.db.begin_read().ok()?;
+        let t = r.open_table(META).ok()?;
+        let get = |k: &str| -> Option<u64> {
+            Some(u64::from_be_bytes(t.get(k).ok()??.value().try_into().ok()?))
+        };
+        Some((get("state_height")?, get("state_keys")?))
+    }
+
+    /// One stored tree, as of now.
+    pub fn state_view(&self, tag: u8) -> Result<View, StateErr> {
+        let r = self.db.begin_read();
+        View::open(&r.map_err(|e| StateErr::Io(e.to_string()))?, tag)
+    }
+
+    /// Forget the stored accounts.
+    pub fn state_reset(&self) -> Result<(), StateErr> {
+        let io = |e: redb::Error| StateErr::Io(e.to_string());
+        let w = self.write().map_err(io)?;
+        {
+            let mut m = w.open_table(META).map_err(|e| io(e.into()))?;
+            m.remove("state_height").map_err(|e| io(e.into()))?;
+            m.remove("state_keys").map_err(|e| io(e.into()))?;
+        }
+        crate::statedb::reset(&w, &[ACCOUNTS_TAG])?;
+        w.commit().map_err(|e| io(e.into()))
+    }
+
+    /// Write accounts outside a block commit (all of them, in parts). They count as stored only after
+    /// the part marked `complete`.
+    pub fn state_write(&self, p: &Pending, complete: bool) -> Result<(), StateErr> {
+        let io = |e: redb::Error| StateErr::Io(e.to_string());
+        let w = self.write().map_err(io)?;
+        crate::statedb::write(&w, ACCOUNTS_TAG, &p.accounts)?;
+        if complete {
+            Store::state_mark(&w, p).map_err(io)?;
+        }
+        w.commit().map_err(|e| io(e.into()))
+    }
+
+    fn state_mark(w: &redb::WriteTransaction, p: &Pending) -> Result<(), redb::Error> {
+        let mut m = w.open_table(META)?;
+        m.insert("state_height", &p.height.to_be_bytes()[..])?;
+        m.insert("state_keys", &p.keys.to_be_bytes()[..])?;
+        Ok(())
+    }
+
     /// Record blocks that became final, in order, in one durable transaction: their locations,
     /// hashes, the tip (`committed_height`) and, on an indexing role, their transactions and
-    /// receipts. Heights at or below `index_height` are not indexed again.
-    pub fn commit(&self, items: &[Item]) -> Result<(), redb::Error> {
+    /// receipts. Heights at or below `index_height` are not indexed again. `accounts`: the accounts after
+    /// the last of these blocks, when the node keeps them on disk; stored with the block or not at all.
+    pub fn commit(&self, items: &[Item], accounts: Option<&Pending>) -> Result<(), StateErr> {
+        let io = |e: redb::Error| StateErr::Io(e.to_string());
         if items.is_empty() {
             return Ok(());
         }
+        let w = self.write().map_err(io)?;
+        self.put_blocks(&w, items).map_err(io)?;
+        if let Some(p) = accounts {
+            assert_eq!(
+                Some(p.height),
+                items.last().map(|i| i.block.header.height),
+                "accounts of another block"
+            );
+            crate::statedb::write(&w, ACCOUNTS_TAG, &p.accounts)?;
+            Store::state_mark(&w, p).map_err(io)?;
+        }
+        crate::failpoint::hit("before_db_commit", || {});
+        w.commit().map_err(|e| io(e.into()))
+    }
+
+    fn put_blocks(&self, w: &redb::WriteTransaction, items: &[Item]) -> Result<(), redb::Error> {
         let idx_from = self.index_height();
         let mut tx_count = self.tx_count();
-        let w = self.write()?;
         let mut indexed = idx_from;
         {
             let mut m = w.open_table(META)?;
@@ -943,8 +1012,6 @@ impl Store {
             m.insert("index_height", &indexed.to_be_bytes()[..])?;
             m.insert("tx_count", &tx_count.to_be_bytes()[..])?;
         }
-        crate::failpoint::hit("before_db_commit", || {});
-        w.commit()?;
         Ok(())
     }
 
@@ -1173,11 +1240,14 @@ mod tests {
             } else {
                 None
             };
-            s.commit(&[Item {
-                stored,
-                block: &bs[h],
-                receipts: &[],
-            }])
+            s.commit(
+                &[Item {
+                    stored,
+                    block: &bs[h],
+                    receipts: &[],
+                }],
+                None,
+            )
             .unwrap();
         }
         assert!(s.segments().len() > 3, "{:?}", s.segments());

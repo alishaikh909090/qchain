@@ -130,6 +130,10 @@ enum Cmd {
         /// for a new directory), "validator" keeps only what consensus needs; default: as recorded
         #[arg(long, value_parser = ["validator", "rpc"])]
         role: Option<String>,
+        /// also keep the accounts on disk and compare their root with the state in memory at every
+        /// block (docs/STORAGE.md, Phase 2; experimental, protocol 3 chains only, uses more disk)
+        #[arg(long, env = "QCHAIN_STATE_DB", value_parser = clap::builder::BoolishValueParser::new())]
+        state_db: bool,
     },
     /// Offline tools for a stopped node's directory (docs/STORAGE.md)
     Db {
@@ -512,6 +516,7 @@ fn main() {
             block_time_ms,
             idle_block_ms,
             role,
+            state_db,
         } => {
             qchain::store::Store::set_db_cache_mb(db_cache_mb as usize);
             node::run(
@@ -530,6 +535,7 @@ fn main() {
                     block_time_ms,
                     idle_block_ms: idle_block_ms.max(block_time_ms),
                     role: role.as_deref().and_then(qchain::store::Role::parse),
+                    state_db,
                 },
             )
         }

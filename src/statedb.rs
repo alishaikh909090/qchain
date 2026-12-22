@@ -1,7 +1,7 @@
 //! Phase 2, step 1 (docs/STORAGE.md): the protocol 3 Merkle trees and their entries on disk.
 //!
-//! **Not used by the node yet.** The node still keeps its state in memory (`smt::TMap`). This module is
-//! the storage layer it will move to, tested against the in-memory trees: for the same entries the root
+//! The node keeps its state in memory (`smt::TMap`) and reads nothing from here; with `--state-db` it writes
+//! its accounts here as well (`mirror`). This module is the storage layer it will move to, tested against the in-memory trees: for the same entries the root
 //! here must be byte for byte the root `smt` computes, because roots are consensus.
 //!
 //! One tree is the crit-bit tree of `smt`, kept in two redb tables (shared by all trees, told apart by a
@@ -458,6 +458,14 @@ pub fn create(w: &WriteTransaction, tags: &[u8]) -> Result<(), StateErr> {
     Ok(())
 }
 
+/// Drop every tree and start the given ones empty.
+pub fn reset(w: &WriteTransaction, tags: &[u8]) -> Result<(), StateErr> {
+    w.delete_table(NODES).map_err(io)?;
+    w.delete_table(BUCKETS).map_err(io)?;
+    w.delete_table(ROOTS).map_err(io)?;
+    create(w, tags)
+}
+
 /// Write one tree's changes into the caller's transaction. They must have been made by `apply` on the
 /// state this transaction starts from.
 pub fn write(w: &WriteTransaction, tag: u8, c: &Changes) -> Result<(), StateErr> {
@@ -654,6 +662,24 @@ impl KeyFile {
             f.set_len(want).map_err(io)?;
         }
         f.sync_all().map_err(io)?;
+        Ok(KeyFile {
+            f,
+            count: committed,
+        })
+    }
+    /// For checking only: changes nothing, and ignores keys after the committed ones.
+    pub fn open_read(path: &Path, committed: u64) -> Result<KeyFile, StateErr> {
+        let mut f = File::open(path).map_err(io)?;
+        let len = f.metadata().map_err(io)?.len();
+        let want = 8 + committed * PK_LEN as u64;
+        let mut head = [0; 8];
+        if len < want {
+            return damaged(format!("key file has {len} bytes, {want} are committed"));
+        }
+        f.read_exact(&mut head).map_err(io)?;
+        if &head != KEYS_MAGIC {
+            return damaged("key file header");
+        }
         Ok(KeyFile {
             f,
             count: committed,

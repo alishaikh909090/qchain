@@ -298,6 +298,22 @@ impl<K: Ord + Clone + Serialize, V: Leaf + Clone, const TAG: u8> TMap<K, V, TAG>
             }
         }
     }
+    /// Keys whose value differs from `old`, with the value here (`None`: only `old` has it). Costs what
+    /// differs when one map is a changed copy of the other: shared parts are skipped.
+    pub fn changed_since<'a>(
+        &'a self,
+        old: &'a Self,
+    ) -> impl Iterator<Item = (&'a K, Option<&'a V>)>
+    where
+        V: PartialEq,
+    {
+        use imbl::ordmap::DiffItem;
+        old.map.diff(&self.map).map(|d| match d {
+            DiffItem::Add(k, v) => (k, Some(v)),
+            DiffItem::Update { new: (k, v), .. } => (k, Some(v)),
+            DiffItem::Remove(k, _) => (k, None),
+        })
+    }
     /// Keep the entries for which `keep` is true (it sees values read-only).
     pub fn retain(&mut self, mut keep: impl FnMut(&K, &V) -> bool) {
         let gone: Vec<K> = self

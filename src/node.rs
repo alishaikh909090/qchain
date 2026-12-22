@@ -425,6 +425,8 @@ struct Node {
     data: PathBuf,
     /// block log + database (store.rs)
     store: Arc<crate::store::Store>,
+    /// accounts also kept on disk (`--state-db`, mirror.rs)
+    mirror: Option<crate::mirror::Mirror>,
     snapshot_every: u64,
     block_time: Duration,
     idle_block: Duration,
@@ -853,6 +855,7 @@ impl Node {
             && b.header.height.is_multiple_of(self.snapshot_every))
         .then(|| self.chain.state.clone());
         let before = self.chain.state.validators.clone();
+        let accounts = (self.mirror.is_some()).then(|| self.chain.state.accounts.clone());
         let tip = self.chain.tip().header.hash();
         let res = match self.valid_states.remove(&hash) {
             // executed against this very tip already: only re-check bindings + certificate
@@ -889,12 +892,13 @@ impl Node {
             storage_fatal("tip.bin", e);
         }
         crate::failpoint::hit("after_tip", || {});
+        let on_disk = accounts.and_then(|old| self.mirror_step(&old));
         let item = crate::store::Item {
             stored,
             block: &b,
             receipts: &rs,
         };
-        if let Err(e) = self.store.commit(&[item]) {
+        if let Err(e) = self.store.commit(&[item], on_disk.as_ref()) {
             storage_fatal("state.redb", e);
         }
         crate::failpoint::hit("after_db_commit", || {});
@@ -970,6 +974,28 @@ impl Node {
         }
         self.new_height(false);
         true
+    }
+
+    /// The accounts the tip changed, to be written with it (`--state-db`). Nothing the node decides
+    /// depends on them: if they cannot be right, say so, stop keeping them, and go on.
+    fn mirror_step(&mut self, old: &crate::chain::Accounts) -> Option<crate::mirror::Pending> {
+        let h = self.chain.height();
+        let r = self
+            .mirror
+            .as_mut()?
+            .step(&self.store, old, &self.chain.state.accounts, h);
+        match r {
+            Ok(p) => Some(p),
+            Err(e) => {
+                self.log(format!(
+                    "ERROR: STATE-DB OFF at block {h}: {e}. The node goes on with the state in \
+                     memory; the accounts on disk stay at the block before and are checked and \
+                     written again at the next start. Please report this"
+                ));
+                self.mirror = None;
+                None
+            }
+        }
     }
 
     /// Save the state after the tip, and the state before it (`parent`), as `snapshot.bin`, on
@@ -1827,6 +1853,11 @@ impl Node {
                     "burned": s.burned,
                     "total_txs": self.store.role.indexes().then(|| self.store.tx_count()),
                     "storage_role": self.store.role.name(),
+                    "state_db": self.mirror.as_ref().map(|m| serde_json::json!({
+                        "height": m.height,
+                        "last_ms": m.last.as_secs_f64() * 1e3,
+                        "slowest_ms": m.slowest.as_secs_f64() * 1e3,
+                    })),
                     "avg_block_ms": avg_block_ms,
                     "faucet": self.faucet.as_ref().map(|f| serde_json::json!({
                         "address": hex::encode(f.address()),
@@ -2251,7 +2282,7 @@ fn replay_stored(
                 receipts: r,
             })
             .collect();
-        if let Err(e) = store.commit(&items) {
+        if let Err(e) = store.commit(&items, None) {
             storage_fatal("state.redb", e);
         }
         done.clear();
@@ -2695,6 +2726,8 @@ pub struct NodeOpts {
     pub idle_block_ms: u64,
     /// storage role (None = the one recorded in STORAGE, `rpc` for a new directory)
     pub role: Option<crate::store::Role>,
+    /// also keep the accounts on disk and compare their root at every block (mirror.rs)
+    pub state_db: bool,
 }
 
 pub fn run(dir: &Path, o: NodeOpts) {
@@ -2766,6 +2799,31 @@ pub fn run(dir: &Path, o: NodeOpts) {
         o.block_cache_mb,
         crate::store::Store::db_cache_bytes() >> 20
     );
+
+    let mirror = if !o.state_db {
+        None
+    } else if protocol < 3 {
+        println!(
+            "[{}] --state-db ignored: this chain is protocol {protocol}, accounts on disk need protocol 3",
+            o.key
+        );
+        None
+    } else {
+        match crate::mirror::Mirror::open(&store, &chain.state.accounts, chain.height()) {
+            Ok((m, what)) => {
+                println!("[{}] state-db at block {}: {what}", o.key, m.height);
+                Some(m)
+            }
+            Err(e) => {
+                eprintln!(
+                    "[{}] ERROR: STATE-DB OFF: {e}. The node runs with the state in memory. Please \
+                     report this",
+                    o.key
+                );
+                None
+            }
+        }
+    };
 
     let mut known = BTreeSet::new();
     for a in fs::read_to_string(data.join("peers.txt"))
@@ -2872,6 +2930,7 @@ pub fn run(dir: &Path, o: NodeOpts) {
         genesis_bytes,
         data,
         store,
+        mirror,
         snapshot_every: o.snapshot_every,
         block_time: Duration::from_millis(o.block_time_ms),
         idle_block: Duration::from_millis(o.idle_block_ms.max(o.block_time_ms)),

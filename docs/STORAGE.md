@@ -126,7 +126,7 @@ How this was measured (v0.21.1 review): `docs/BENCHMARKS.md`, "Where the memory 
 
 ## Not yet
 
-- **Phase 2 (started 2026-12-22, step 1 of 5 done):** disk-backed state for protocol 3 chains, and a
+- **Phase 2 (started 2026-12-22, steps 1 and 2 of 5 done):** disk-backed state for protocol 3 chains, and a
   compact parent proof in snapshots in place of the full parent state. The steps are below. redb was benchmarked at 1M and 10M accounts (BENCHMARKS.md):
   - it stays, with quick-repair;
   - at 10M accounts a 600-update block commits in about 0.25 s;
@@ -151,8 +151,8 @@ wire format do not change: a node with state on disk and one with it in memory m
 
 | Step | What | Status |
 |---|---|---|
-| 1 | The Merkle trees, account records and public keys on disk (`src/statedb.rs`), tested against the in-memory trees | Done, on `main`. **The node does not use it yet** |
-| 2 | Accounts written to disk by a running node next to the in-memory state (off by default), comparing the two roots at every block | Not started |
+| 1 | The Merkle trees, account records and public keys on disk (`src/statedb.rs`), tested against the in-memory trees | Done, on `main` |
+| 2 | Accounts written to disk by a running node next to the in-memory state (off by default), comparing the two roots at every block | Done, on `main`: `--state-db`. **The node still decides everything from memory** |
 | 3 | Contracts, code and contract storage the same way | Not started |
 | 4 | Start from the database without a snapshot or replay; `db migrate`, `verify` and `rebuild` for it; crash and simulated power-cut tests; compact parent proof | Not started |
 | 5 | Remove the in-memory copy, measure a node's memory with many accounts, release | Not started |
@@ -175,6 +175,28 @@ Rules it follows:
 - Every record has a CRC32C over its key and value. Each record read is also hashed and compared with its
   parent, up to the root. A mismatch or a missing record is an error, never "no such account".
 - A public key read back must hash to its account's address.
+
+### Step 2: `--state-db`
+
+`qchain node --state-db` (or `QCHAIN_STATE_DB=1`), protocol 3 chains only, off by default. It is there to
+test the storage on live nodes; it saves no memory yet and uses more disk.
+
+- **At every block** the accounts the block changed are taken from the two in-memory states, applied to the
+  stored tree, and the two accounts roots compared. New public keys are synced to `keys.dat`; the accounts are
+  then committed in the same database transaction as the block.
+- **If the roots differ or a stored record is bad**, the node logs `ERROR: STATE-DB OFF`, stops writing
+  accounts and goes on from memory. Nothing it signs or decides depends on the stored accounts.
+- **At start** the stored accounts are used if they are of the chain's height and have its accounts root.
+  Otherwise (never written, written by a run that ended elsewhere, damaged) all accounts are written again
+  from memory. Step 4 is to replace that with catching up. The root check does not read every record;
+  `db verify` does.
+- `qchain db verify` checks every stored account and public key, and with `--deep` compares them with the
+  re-executed chain. `db rebuild` sets `keys.dat` aside with the database.
+- `/api/status` shows `state_db`: the height, and how long the last and slowest block took here.
+
+Not covered yet: contracts, code and contract storage (step 3); validators, delegations and the other small
+trees; a live chain with many accounts (the live test has 320); a node of an older version starting on a
+directory that has these tables.
 
 Open before step 5:
 

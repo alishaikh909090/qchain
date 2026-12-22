@@ -30,7 +30,9 @@ sleep 6
 ( while :; do $B send --dir $R/net --node 127.0.0.1:9660 --from alice --to bob --amount 1 >/dev/null 2>&1; sleep 0.3; done ) &
 LOAD=$!
 sleep 5
-for point in mid_record after_append after_tip before_db_commit after_db_commit; do
+# with QCHAIN_STATE_DB=1 every node also keeps its accounts on disk: one more place to stop, after new
+# public keys are written and before the database commit that names them
+for point in mid_record after_append after_tip ${QCHAIN_STATE_DB:+after_state_keys} before_db_commit after_db_commit; do
   kill -9 $(cat $R/c.pid) 2>/dev/null; sleep 1
   start c $F QCHAIN_FAILPOINT=$point
   for i in $(seq 1 60); do kill -0 $(cat $R/c.pid) 2>/dev/null || break; sleep 0.25; done
