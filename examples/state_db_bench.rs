@@ -140,7 +140,10 @@ fn main() {
         size("state.redb"),
         size("keys.dat")
     );
-    println!("memory with the state in it, before the disk was used: {in_memory:.0} MiB");
+    if in_memory > 0.0 {
+        // /proc/self/status: Linux only
+        println!("memory with the state in it, before the disk was used: {in_memory:.0} MiB");
+    }
     drop((m, store));
     let store = Store::open(
         std::path::Path::new(dir),

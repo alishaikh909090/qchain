@@ -464,6 +464,22 @@ MB with the option, 258–276 MB without. After SIGKILL (3 times) the node start
 re-executed no block: load and check 11–13 s, answering after 21–25 s. A node without it re-executed 70
 blocks in 2.2 s and answered after 14 s, so on a chain this short the option makes a restart slower.
 
+**On the Windows laptop** (`windows/state-db-test.bat`, source `06af2a5`), one run, next to the same two
+commands on the cloud machine (the higher of two runs):
+
+| | Laptop | Cloud machine |
+|---|---|---|
+| 200,000 accounts, 600 updates per block, 100 blocks: roots, median | 40 ms | 37 ms |
+| Save: median / p95 / slowest | 93 / 191 / 767 ms | 31 / 39 / 92 ms |
+| Load and check at a start | 3.5 s | 3.5 s |
+| 200,000 storage entries, 4,000 writes per block, 30 blocks: roots, median | 224 ms | 216 ms |
+| Save: median / p95 / slowest | 388 / **5,116** / **5,545** ms | 129 / 186 / 259 ms |
+| Load and check at a start | 4.0 s | 4.5 s |
+
+Computing is as fast there; saving is about three times slower, and at least two of the 30 blocks full of
+storage writes took over 5 s to save. That is longer than the 1 s block time. The cause has not been looked
+into (open before step 5).
+
 ## Phase 2 state storage, 16 accounts per record (2026-12-22, current)
 
 The layout below this section stored every tree node and account as its own record. Profiling it at 1M

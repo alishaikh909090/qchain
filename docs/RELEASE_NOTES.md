@@ -15,6 +15,10 @@ Not audited. Consensus, block encoding, wire format and storage unchanged. v0.21
   Also passed with it on: `testnet-contracts`, `testnet-delegate`, `testnet-byzantine`, `testnet-recovery`,
   `storage_crash.sh` (with a new stop point after public keys are written), 40 random kills and 30 simulated
   power cuts. A directory with this data still works with v0.21.2.
+  On Windows `windows/state-db-test.bat` passed (small 3-validator chain, 5 kills), but some blocks full of
+  storage writes took over 5 s to save in its benchmark (STORAGE.md, open before step 5).
+- **Fix:** `examples/blockcache_mem.rs` used a glibc function, so a plain `cargo test` or
+  `cargo build --examples` failed to link on Windows. It now builds there and says it needs Linux.
 - **Building a tree for a new or loaded map** is faster (one hash per node); roots are unchanged. This speeds
   up starts with a large state for every protocol 3 node.
 - **Phase 2 started, step 1 (`src/statedb.rs`):** protocol 3's Merkle trees, account records and public keys

@@ -211,13 +211,21 @@ test the storage on live nodes; it saves no memory yet and uses more disk.
 - **Older versions:** v0.21.2 was started on a directory with these tables. It ran and ignored them, and the
   next start of the new version wrote the state again.
 
-Sizes and times are in BENCHMARKS.md, "`--state-db` with a large state". Not covered yet: Windows; a live
-chain with much contract storage.
+Sizes and times are in BENCHMARKS.md, "`--state-db` with a large state". Not covered yet: a live chain with
+much contract storage.
+
+**On Windows** (`windows/state-db-test.bat`, on a new 3-validator chain on the laptop, source `06af2a5`): all
+checks passed. The 16 storage unit tests; transfers, a contract deployed and called; one validator killed 5
+times, each time started from the state on disk with no block re-executed; `db verify --deep` clean on all three.
+That chain was tiny (31 blocks, 5 accounts, 4 storage entries). Power loss and a large live chain were not
+tested there.
 
 Open before step 5:
 
 - Loading reads the whole state: about 15 s for 1M accounts. On a short chain that is slower than re-executing
   it. Step 5 is to not load it at all.
 - A block full of storage writes takes about 0.6 s here with 1M entries stored, on top of executing it.
+- On the Windows laptop at least two of 30 such blocks took over 5 s to save (200,000 entries stored; at most
+  0.26 s on the cloud machine). The cause is not known yet.
 - `state.redb` is checked in full at every open (v0.21.1, F45). That is fast now, but reads the whole file,
   which will be gigabytes with state in it. It needs another way to catch a damaged file without a panic.
