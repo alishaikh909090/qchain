@@ -1,9 +1,10 @@
 # Release notes
 
-## Unreleased (on main after v0.21.2) — consensus restart fix, state on disk, test harness; no protocol change
+## v0.21.3 — consensus restart fix, experimental state on disk (no protocol change)
 
-Not audited. Consensus, block encoding, wire format and storage unchanged. v0.21.2 is the release at
-`76bec85`; this section is not part of it.
+Not audited. Consensus rules, block encoding and wire format are unchanged; v0.21.3 nodes run together with
+v0.21.0 to v0.21.2 nodes, and no migration is needed. **Validators should update: F52 can halt a chain.**
+The state on disk is off by default and saves no memory yet.
 
 - **Consensus restart fix (F52, High, liveness):** a validator stopped right after signing a precommit, before
   sending it, could halt the chain for good when its vote was needed (three equal validators, or four
@@ -59,6 +60,16 @@ Not audited. Consensus, block encoding, wire format and storage unchanged. v0.21
   B-time then reported as unseen (1 failure in the 3 runs before the fix; 36 of 36 passed after it).
 - **Laptop:** v0.21.2 migration test on new copies: ALL PASS, `db migrate` peak 176–177 MB on the 602 MB
   chain (was 532–533 MB with v0.21.1).
+- **Tests run for this release:** fmt; clippy `-D warnings`; 147 unit tests in release and debug; selftest;
+  `cargo audit`; JS vectors and NIST KATs; wallet bundle identical to the committed file; 8 fuzz targets for
+  15 to 90 s each, 0 crashes; live scripts testnet, byzantine, delegate, genesis, recovery, leader, public,
+  anchor, contracts and anchor-replay; storage_crash 22/22, storage_roles 11/11; `net_faults.py` all pass, check
+  C included. On the same code before the version number changed: storage_crash with `--state-db`, storage_corrupt
+  33/33, 40 random kills and 30 simulated power cuts with `--state-db`, `state_db.sh` 26/26; on the Windows
+  laptop `state-db-test.bat`, before the `fips204` update. While preparing the release the new unit test
+  for the writer thread failed several times: it relied on the disk's speed to find the writer busy. The
+  test now stops and starts the writer itself; the node's code did not change.
+  Not rerun: storage_migrate and legacy_bigchain (the migration code is unchanged), wallet e2e.
 
 ## v0.21.2 — storage tools fixes, follow-up tests (no protocol change)
 

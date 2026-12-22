@@ -1,4 +1,4 @@
-# Pre-audit review (v0.15.0 – v0.21.2)
+# Pre-audit review (v0.15.0 – v0.21.3)
 
 An internal review done before engaging an external auditor. It is **not an audit**: it was done by the
 same team that wrote the code, in one pass, and it will have missed things. Its purpose is to remove the
@@ -228,7 +228,7 @@ consensus, encoding or wire change.
 | F50 | Low | Tools / operations | `qchain db verify` reported two normal crash states as damage ("tip.bin does not follow the log"): a stop between appending a block to the log and committing the database leaves that block in the log only, with either the new or the old `tip.bin`. The node itself adopts the block at its next start (every such case recovered with no repair), but an operator would have been told the directory was damaged, and `--deep` then failed to re-execute or counted the block's transactions twice. Found by `tests/storage_powercut.sh`. | Those two states are accepted and noted; deep re-execution includes the block (taking `tip.bin`'s copy when it is the same block). Any other mismatch is still reported. | `tests/storage_crash.sh` now verifies each directory exactly as the injected crash leaves it (v0.21.1: 2 FAIL at `after_append`, `after_tip`; fixed: 14/14); `tests/storage_powercut.sh` 90 cuts; removing the in-flight record or two records by hand is still reported |
 | F51 | Low | Tools / memory | `db migrate` kept up to 64 decoded blocks per database commit and read the result back 256 blocks at a time, so its memory grew with block size: 379 MB for a 549 MB chain of 1.25 MB blocks; 532 MB on the laptop's 602 MB `pubnet-protocol2`, which holds the blocks of a 100,000-transfer load test. | A commit is made every 64 blocks or 16 MiB of blocks, whichever comes first, and the read-back takes 32 blocks at a time: 153 MB on the same 549 MB chain, same tip, same state root, legacy copy and export byte-identical. A chain of small blocks was already bounded (76 MB for 138 MB of blocks). | `tests/legacy_bigchain.sh` copy, measured by peak RSS; laptop `windows/migrate-test.ps1` (measured with the v0.21.1 binary, not yet rerun with the fix) |
 
-## Consensus restart, after v0.21.2
+## Consensus restart, v0.21.3
 
 | # | Severity (our estimate) | Area | Finding | Fix | Test |
 |---|---|---|---|---|---|

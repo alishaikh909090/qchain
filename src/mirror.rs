@@ -147,6 +147,9 @@ pub struct Mirror {
     writing: Option<Writing>,
     flush_blocks: u64,
     pub times: Times,
+    /// tests: the writer does not begin while this is set
+    #[cfg(test)]
+    hold: Arc<std::sync::atomic::AtomicBool>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -417,6 +420,8 @@ impl Mirror {
             writing: None,
             flush_blocks: n.clamp(1, MAX_LAG),
             times: Times::default(),
+            #[cfg(test)]
+            hold: Default::default(),
         }
     }
 
@@ -574,8 +579,14 @@ impl Mirror {
         };
         let b = Arc::new(b);
         let (batch, file, keys) = (b.clone(), self.file.clone(), self.keys.handle()?);
+        #[cfg(test)]
+        let hold = self.hold.clone();
         let write = move || {
             let t = Instant::now();
+            #[cfg(test)]
+            while hold.load(std::sync::atomic::Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
             // the keys first: the records name them
             keys.sync_data().map_err(|e| StateErr::Io(e.to_string()))?;
             crate::failpoint::hit("after_state_keys", || {});
@@ -1050,25 +1061,29 @@ mod tests {
     /// on disk is exactly the one after some earlier block, and a restart from it gets to the newest.
     #[test]
     fn blocks_written_together_by_another_thread() {
+        use std::sync::atomic::Ordering::SeqCst;
         let d = std::env::temp_dir().join(format!("qchain-mirror-batch-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         let mut s = store(&d);
         let (mut states, mut r) = (vec![State::default()], Rng(11));
-        for h in 1..=300 {
+        let last = if cfg!(debug_assertions) { 100 } else { 300 }; // about a second a block unoptimised
+        for h in 1..=last {
             let mut x = states[h - 1].clone();
             mutate(&mut x, &mut r, h as u64);
             states.push(x);
         }
         let (mut m, _) = Mirror::open(&s, Some(&states[0]), &states[1], 1).unwrap();
         let (mut h, mut partly, mut busy) = (1usize, 0, 0);
-        while h < 300 {
+        while h < last {
             m.flush_blocks = 1 + r.below(9);
             for _ in 0..r.below(25) {
-                if h == 300 {
+                if h == last {
                     break;
                 }
                 h += 1;
+                // in half of the cases the disk is busy: blocks go on with nothing of the batch written
+                m.hold.store(r.below(2) == 0, SeqCst);
                 m.step(
                     &states[h - 1],
                     &states[h],
@@ -1077,8 +1092,10 @@ mod tests {
                 )
                 .unwrap();
                 assert!(m.height - m.written <= MAX_LAG);
+                // the next block is computed on top of a write that may not have begun
                 busy += (m.writing.is_some() && m.waiting.is_some()) as u32;
             }
+            m.hold.store(false, SeqCst);
             // stop here, with anything between nothing and everything written
             drop((m, s));
             s = store(&d);
@@ -1093,28 +1110,33 @@ mod tests {
             check_load(&s, &states[h - 1], &states[h], h as u64);
         }
         assert!(
-            partly >= 5,
+            partly as usize >= last / 60,
             "stopped {partly} times with blocks not written"
         );
-        assert!(busy >= 5, "{busy} blocks came while the writer was busy");
+        assert!(
+            busy as usize >= last / 15,
+            "{busy} blocks came while the writer was busy"
+        );
         // a writer that is held up: blocks go on until too much is waiting, then the next one waits
         m.flush_blocks = 2;
-        let mut x = states[300].clone();
+        let mut x = states[last].clone();
+        let last = last as u64;
         let (go, wait) = std::sync::mpsc::channel::<()>();
         let mut wait = Some(wait);
-        let full = 300 + MAX_LAG;
-        for h in 301..=full {
+        let full = last + MAX_LAG;
+        for h in last + 1..=full {
             let before = x.clone();
             mutate(&mut x, &mut r, h);
             if h == full {
-                let go = go.clone();
+                // well after this block has been computed and has begun to wait
+                let (go, after) = (go.clone(), m.times.slowest * 2 + Duration::from_millis(200));
                 std::thread::spawn(move || {
-                    std::thread::sleep(Duration::from_millis(100));
+                    std::thread::sleep(after);
                     go.send(()).unwrap();
                 });
             }
             m.step(&before, &x, h, &state_root(&x)).unwrap();
-            if h == 302 {
+            if h == last + 2 {
                 // the write that has begun, but it finishes only when told
                 let ((b, t), wait) = (m.writing.take().unwrap(), wait.take().unwrap());
                 let held = move || {
@@ -1124,16 +1146,16 @@ mod tests {
                 m.writing = Some((b, std::thread::spawn(held)));
             }
             if h < full {
-                assert_eq!((m.written, m.times.waited), (300, Duration::ZERO));
+                assert_eq!((m.written, m.times.waited), (last, Duration::ZERO));
             }
         }
-        assert_eq!(m.written, 302);
-        assert!(m.times.waited >= Duration::from_millis(90));
+        assert_eq!(m.written, last + 2);
+        assert!(m.times.waited >= Duration::from_millis(100));
         m.flush().unwrap();
         check(&s, &x, full);
         // a disk that fails: the error comes with a later block, not silently
         let before = x.clone();
-        mutate(&mut x, &mut r, 400);
+        mutate(&mut x, &mut r, full + 1);
         let h = m.height + 1;
         m.step(&before, &x, h, &state_root(&x)).unwrap();
         let b = m.waiting.take().unwrap();
