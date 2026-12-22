@@ -13,22 +13,32 @@ use qchain::blocklog::{BlockLog, BlockReader};
 use qchain::chain::Block;
 use std::sync::Arc;
 
-#[repr(C)]
-#[derive(Default)]
-struct MallInfo2 {
-    arena: usize,
-    ordblks: usize,
-    smblks: usize,
-    hblks: usize,
-    hblkhd: usize,
-    usmblks: usize,
-    fsmblks: usize,
-    uordblks: usize,
-    fordblks: usize,
-    keepcost: usize,
+/// glibc's (bytes in use, bytes free inside the heap). Other C libraries have no `mallinfo2`: `None`.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn heap() -> Option<(usize, usize)> {
+    #[repr(C)]
+    #[derive(Default)]
+    struct MallInfo2 {
+        arena: usize,
+        ordblks: usize,
+        smblks: usize,
+        hblks: usize,
+        hblkhd: usize,
+        usmblks: usize,
+        fsmblks: usize,
+        uordblks: usize,
+        fordblks: usize,
+        keepcost: usize,
+    }
+    unsafe extern "C" {
+        fn mallinfo2() -> MallInfo2;
+    }
+    let m = unsafe { mallinfo2() };
+    Some((m.uordblks + m.hblkhd, m.fordblks))
 }
-unsafe extern "C" {
-    fn mallinfo2() -> MallInfo2;
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn heap() -> Option<(usize, usize)> {
+    None
 }
 
 fn rss_mib() -> f64 {
@@ -57,6 +67,10 @@ impl BlockReader for Disk {
 }
 
 fn main() {
+    if heap().is_none() {
+        eprintln!("this measurement needs Linux with glibc (mallinfo2, /proc/self/status)");
+        std::process::exit(1);
+    }
     let dir = std::env::args()
         .nth(1)
         .expect("path to a node's blocks/ directory");
@@ -111,14 +125,14 @@ fn main() {
             log.note_written(n - 2);
         }
         if (i + 1) % 500 == 0 || i + 1 == blocks.len() {
-            let m = unsafe { mallinfo2() };
+            let (used, free) = heap().unwrap_or_default();
             println!(
                 "{:>6} {:>6} {:>8.1} {:>8.1} {:>8.1} {:>8.1}",
                 i + 1,
                 log.in_memory(),
                 log.bytes_in_memory() as f64 / 1048576.0,
-                (m.uordblks + m.hblkhd) as f64 / 1048576.0,
-                m.fordblks as f64 / 1048576.0,
+                used as f64 / 1048576.0,
+                free as f64 / 1048576.0,
                 rss_mib()
             );
         }
