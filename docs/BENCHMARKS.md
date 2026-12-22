@@ -536,7 +536,11 @@ executed; nothing about what is accepted changes. Same chains, build before and 
 The gain should be larger with more cores (at most 8 are used); that was not measured.
 
 **Fuzzing at the same time**, one process each: `state_tree` 208,275 inputs in 50 min, `contract_exec` 9,675 in 60 min,
-`state_machine` 30,264 in 60 min. No crash. These ran on builds before the parallel signature check.
+`state_machine` 30,264 in 60 min. No crash. These ran on builds before the parallel signature check; with it, `state_machine` 8,470 inputs in 13 min and
+`contract_exec` 1,866 in 8 min, no crash.
+
+**The last release and this build in one network:** 25 minutes, 32 faults, 964 blocks, val3 running the released v0.21.3
+(`B3=`), the others build `22b9842`: no failure, no block differs, all four chains re-executed clean, each by its own build.
 
 ## Does a block wait for its state? (2026-12-22)
 

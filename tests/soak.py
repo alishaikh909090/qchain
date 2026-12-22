@@ -21,6 +21,7 @@ root after the block before it, so equal hashes mean equal states. At the end ev
 
 Writes one JSON line per sample and per event to OUT/soak.jsonl.
 usage: HOURS=3 python3 tests/soak.py OUT
+B3=<binary>: val3 runs another build, e.g. the last release, to test both versions in one network.
 """
 import json, os, random, re, signal, subprocess, sys, threading, time, urllib.request
 
@@ -30,6 +31,7 @@ EVERY = float(os.environ.get("EVERY", "120"))
 RATE = int(os.environ.get("RATE", "1500"))  # transfers per round of load
 LIMIT = 180
 B = os.path.abspath(os.environ.get("B", "target/release/qchain"))
+B3 = os.path.abspath(os.environ.get("B3", B))
 WASM = os.path.abspath("contracts/build/token.wasm")
 D = OUT + "/net"
 MODE = [["--low-memory"], ["--low-memory"], ["--state-db"], []]
@@ -77,7 +79,7 @@ def height(i):
 def start(i):
     f = open(f"{OUT}/log{i}.txt", "ab")
     procs[i] = subprocess.Popen(
-        [B, "node", "--dir", D, "--key", f"val{i}", "--listen", node(i), "--seeds", f"{node(0)},{node(1)}",
+        [B3 if i == 3 else B, "node", "--dir", D, "--key", f"val{i}", "--listen", node(i), "--seeds", f"{node(0)},{node(1)}",
          "--http", f"127.0.0.1:{8700 + i}", *MODE[i]], env=env, stdout=f, stderr=f)
 
 
@@ -290,7 +292,7 @@ if None in hs or max(hs) - min(hs) > 1:
 for i in range(4):
     stop(i)
 for i in range(4):
-    r = subprocess.run([B, "db", "verify", "--dir", D, "--key", f"val{i}", "--deep"], env=env, capture_output=True, text=True)
+    r = subprocess.run([B3 if i == 3 else B, "db", "verify", "--dir", D, "--key", f"val{i}", "--deep"], env=env, capture_output=True, text=True)
     t = r.stdout + r.stderr
     good = r.returncode == 0 and (i == 3 or "state on disk equals" in t)
     put("verify", node=i, ok=good, says=t.strip()[-400:])
