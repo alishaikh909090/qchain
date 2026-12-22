@@ -2261,7 +2261,7 @@ pub(crate) fn set_aside_file(data: &Path, name: &str) {
 /// Re-execute stored blocks `start..=on_log` (from the block log), then `tipb`, on `chain`, and
 /// record them in the database in batches (committed height, and the indexes the role keeps).
 /// Returns the first height that did not apply and why; `None` when every stored block from `start`
-/// on applied.
+/// on applied. `before` becomes the state before the last block that applied.
 fn replay_stored(
     chain: &mut Chain,
     store: &crate::store::Store,
@@ -2269,6 +2269,7 @@ fn replay_stored(
     tipb: &Option<Block>,
     start: u64,
     stored: u64,
+    before: &mut Option<State>,
 ) -> Option<(u64, String)> {
     const BATCH: u64 = 256;
     let mut done: Vec<(Block, Vec<crate::vm::Receipt>)> = vec![];
@@ -2349,10 +2350,12 @@ fn replay_stored(
                 format!("its certificate is in block {eh}, which cannot be read: {e}"),
             ));
         }
+        let old = chain.state.clone();
         if let Err(e) = chain.commit(b.clone()) {
             flush(&mut done);
             return Some((bh, format!("{e:?}")));
         }
+        *before = Some(old);
         // keeps blocks in memory within the cache budget (they are all in the log already)
         chain.blocks.note_written(bh as usize);
         done.push((b, chain.state.v3.receipts.clone()));
@@ -2382,7 +2385,11 @@ fn restore(
     protocol: u32,
     mut chain: Chain,
     o: &NodeOpts,
-) -> (Chain, Arc<crate::store::Store>) {
+) -> (
+    Chain,
+    Arc<crate::store::Store>,
+    Option<crate::mirror::Mirror>,
+) {
     let genesis_block = chain.tip().clone();
     let store = match crate::store::Store::open(
         data,
@@ -2492,14 +2499,60 @@ fn restore(
         }
     };
     let index_height = store.index_height();
-    let snap = if o.verify_all || !data.join("snapshot.bin").exists() {
+    let usable = stored.saturating_sub(u64::from(tipb.is_none()));
+    // the state on disk (--state-db), if it is of block `least` or later
+    let from_disk = |least: u64| -> Option<crate::mirror::Loaded> {
+        if !o.state_db || o.verify_all {
+            return None;
+        }
+        let height = store.state_meta()?.height;
+        if height < least {
+            return None;
+        }
+        let t = Instant::now();
+        if store.role.indexes() && height > index_height {
+            println!(
+                "[{}] state on disk not used to start: the indexes end at block {index_height}",
+                o.key
+            );
+            return None;
+        }
+        let l = match crate::mirror::load(&store) {
+            Err(e) => Err(e.to_string()),
+            Ok(None) => Err("none".into()),
+            Ok(Some(l)) => check_loaded(&l, block_at, usable, &chain.checkpoints).map(|()| l),
+        };
+        match l {
+            Ok(l) => {
+                println!(
+                    "[{}] state on disk at block {} matches the stored blocks (loaded and checked in \
+                     {:.1} s); re-executing the {} blocks after it",
+                    o.key,
+                    l.height,
+                    t.elapsed().as_secs_f64(),
+                    stored - l.height
+                );
+                Some(l)
+            }
+            Err(why) => {
+                println!(
+                    "[{}] state on disk not used to start: {why}. It is discarded and written again \
+                     from the blocks",
+                    o.key
+                );
+                // else `Mirror::open`, which compares roots only, could keep it
+                if let Err(e) = store.state_reset(&crate::mirror::TAGS) {
+                    storage_fatal("state.redb", e);
+                }
+                None
+            }
+        }
+    };
+    // normally it is of the newest block, or the one before (a crash): then the snapshot is not needed
+    let mut loaded = from_disk(stored.saturating_sub(1).max(1));
+    let snap = if o.verify_all || loaded.is_some() || !data.join("snapshot.bin").exists() {
         None
     } else {
-        let usable = if tipb.is_some() {
-            stored
-        } else {
-            stored.saturating_sub(1)
-        };
         let s = fs::read(data.join("snapshot.bin"))
             .ok()
             .and_then(|b| de::<StateSnapshot>(&b));
@@ -2531,6 +2584,9 @@ fn restore(
             }
         }
     };
+    if loaded.is_none() {
+        loaded = from_disk(snap.as_ref().map_or(0, |s| s.height) + 1);
+    }
     let cache = o.block_cache_mb << 20;
     let checkpoints = chain.checkpoints.clone();
     let reader: Arc<dyn crate::blocklog::BlockReader> = store.clone();
@@ -2541,46 +2597,73 @@ fn restore(
         c
     };
     let mut start = 1u64;
-    let used_snapshot = snap.is_some();
-    if let Some(s) = snap {
-        let mut b = block_at(s.height).expect("checked by check_snapshot");
+    // height, the state after that block, the validators that certified it (from the state before it)
+    let base = match (&loaded, snap) {
+        (Some(l), _) => Some((l.height, l.state.clone(), l.parent_active.clone())),
+        (None, Some(s)) => {
+            println!(
+                "[{}] state snapshot at height {} matches the stored blocks; re-executing the {} blocks after it",
+                o.key,
+                s.height,
+                stored - s.height
+            );
+            Some((s.height, s.state, s.parent.active_set()))
+        }
+        (None, None) => None,
+    };
+    let used_base = base.is_some();
+    if let Some((height, state, prev_active)) = base {
+        let mut b = block_at(height).expect("checked by check_snapshot or check_loaded");
         if b.votes.is_empty() {
-            b.votes = block_at(s.height + 1)
+            b.votes = block_at(height + 1)
                 .map(|n| n.last_commit)
                 .unwrap_or_default();
         }
-        println!(
-            "[{}] state snapshot at height {} matches the stored blocks; re-executing the {} blocks after it",
-            o.key,
-            s.height,
-            stored - s.height
-        );
-        // the validators that certified block `height`: from the verified parent state
-        chain.prev_active = s.parent.active_set();
-        chain.state = s.state;
+        chain.prev_active = prev_active;
+        chain.state = state;
         chain
             .blocks
             .attach_disk(reader.clone(), recs_n as usize, cache);
         chain.blocks.push(b);
-        start = s.height + 1;
+        start = height + 1;
     } else {
         chain
             .blocks
             .attach_disk(reader.clone(), recs_n as usize, cache);
     }
     let t0 = Instant::now();
-    let mut failed = replay_stored(&mut chain, &store, recs_n, &tipb, start, stored);
-    if used_snapshot && let Some((h, why)) = &failed {
+    let mut before = None;
+    let mut failed = replay_stored(
+        &mut chain,
+        &store,
+        recs_n,
+        &tipb,
+        start,
+        stored,
+        &mut before,
+    );
+    if used_base && let Some((h, why)) = &failed {
         // the stored blocks are the record, not the snapshot: never cut blocks because of it
         println!(
-            "[{}] stored block {h} did not apply on top of the state snapshot ({why}); setting the \
-             snapshot aside and re-executing from genesis",
-            o.key
+            "[{}] stored block {h} did not apply on top of the {} ({why}); setting it aside and \
+             re-executing from genesis",
+            o.key,
+            if loaded.is_some() {
+                "state on disk"
+            } else {
+                "state snapshot"
+            }
         );
-        set_aside_file(data, "snapshot.bin");
+        if loaded.take().is_some() {
+            if let Err(e) = store.state_reset(&crate::mirror::TAGS) {
+                storage_fatal("state.redb", e);
+            }
+        } else {
+            set_aside_file(data, "snapshot.bin");
+        }
         chain = fresh();
         start = 1;
-        failed = replay_stored(&mut chain, &store, recs_n, &tipb, 1, stored);
+        failed = replay_stored(&mut chain, &store, recs_n, &tipb, 1, stored, &mut before);
     }
     if chain.height() >= start {
         println!(
@@ -2634,7 +2717,99 @@ fn restore(
         }
         Ok(false) => {}
     }
-    (chain, store)
+    let mirror = open_mirror(
+        o,
+        protocol,
+        &store,
+        loaded.as_ref(),
+        before.as_ref(),
+        &chain,
+    );
+    (chain, store, mirror)
+}
+
+/// Bring the state on disk to the chain's tip (`--state-db`). `loaded`: the stored state the chain was
+/// started from, if it was; `before`: the state before the tip, if known.
+fn open_mirror(
+    o: &NodeOpts,
+    protocol: u32,
+    store: &crate::store::Store,
+    loaded: Option<&crate::mirror::Loaded>,
+    before: Option<&State>,
+    chain: &Chain,
+) -> Option<crate::mirror::Mirror> {
+    use crate::mirror::Mirror;
+    if !o.state_db {
+        return None;
+    }
+    if protocol < 3 {
+        println!(
+            "[{}] --state-db ignored: this chain is protocol {protocol}, state on disk needs protocol 3",
+            o.key
+        );
+        return None;
+    }
+    let (s, h) = (&chain.state, chain.height());
+    let r = match loaded.map(|l| Mirror::resume(store, l, before, s, h)) {
+        Some(Ok(m)) => Ok(m),
+        Some(Err(e)) => {
+            println!("[{}] state-db: {e}; writing all of it again", o.key);
+            Mirror::open(store, before, s, h)
+        }
+        None => Mirror::open(store, before, s, h),
+    };
+    match r {
+        Ok((m, what)) => {
+            println!("[{}] state-db at block {}: {what}", o.key, m.height);
+            Some(m)
+        }
+        Err(e) => {
+            eprintln!(
+                "[{}] ERROR: STATE-DB OFF: {e}. The node runs with the state in memory. Please report \
+                 this",
+                o.key
+            );
+            None
+        }
+    }
+}
+
+/// Whether a state loaded from disk is this chain's: the same checks as `check_snapshot`. Its records
+/// were checked when it was read, and its root computed from what was read; here that root must be the
+/// one in the header of the stored, certified block it is of, the root before it the one in the header
+/// that block links to, and trusted checkpoints must match.
+fn check_loaded(
+    l: &crate::mirror::Loaded,
+    block_at: impl Fn(u64) -> Option<Block>,
+    usable_up_to: u64,
+    checkpoints: &BTreeMap<u64, Hash>,
+) -> Result<(), String> {
+    let h = l.height;
+    if h == 0 || h > usable_up_to {
+        return Err(format!(
+            "it is of block {h}, not a stored, certified block (stored up to {usable_up_to})"
+        ));
+    }
+    let b = block_at(h).ok_or("its block cannot be read")?;
+    let p = block_at(h - 1).ok_or("the block before it cannot be read")?;
+    if b.header.prev != p.header.hash() {
+        return Err(format!("stored blocks {} and {h} do not link", h - 1));
+    }
+    if b.header.state_root != l.root {
+        return Err(format!("it does not match block {h}'s state root"));
+    }
+    if p.header.state_root != l.parent_root {
+        return Err(format!(
+            "its record of the state before does not match block {}'s state root",
+            h - 1
+        ));
+    }
+    for (c, want) in checkpoints.range(1..=h) {
+        if block_at(*c).map(|b| b.header.hash()) != Some(*want) {
+            return Err(format!("trusted checkpoint at height {c} does not match"));
+        }
+    }
+    Ok(())
 }
 
 /// The snapshot in `data`, if it checks out against this chain's stored blocks; otherwise why not.
@@ -2770,7 +2945,7 @@ pub fn run(dir: &Path, o: NodeOpts) {
             chain.checkpoints.keys().last().unwrap()
         );
     }
-    let (chain_restored, store) = restore(&data, &g, protocol, chain, &o);
+    let (chain_restored, store, mirror) = restore(&data, &g, protocol, chain, &o);
     let chain = chain_restored;
     let me = key.address();
     let is_val = chain.state.is_active(&me);
@@ -2798,31 +2973,6 @@ pub fn run(dir: &Path, o: NodeOpts) {
         o.block_cache_mb,
         crate::store::Store::db_cache_bytes() >> 20
     );
-
-    let mirror = if !o.state_db {
-        None
-    } else if protocol < 3 {
-        println!(
-            "[{}] --state-db ignored: this chain is protocol {protocol}, state on disk needs protocol 3",
-            o.key
-        );
-        None
-    } else {
-        match crate::mirror::Mirror::open(&store, &chain.state, chain.height()) {
-            Ok((m, what)) => {
-                println!("[{}] state-db at block {}: {what}", o.key, m.height);
-                Some(m)
-            }
-            Err(e) => {
-                eprintln!(
-                    "[{}] ERROR: STATE-DB OFF: {e}. The node runs with the state in memory. Please \
-                     report this",
-                    o.key
-                );
-                None
-            }
-        }
-    };
 
     let mut known = BTreeSet::new();
     for a in fs::read_to_string(data.join("peers.txt"))

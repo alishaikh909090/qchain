@@ -126,7 +126,7 @@ How this was measured (v0.21.1 review): `docs/BENCHMARKS.md`, "Where the memory 
 
 ## Not yet
 
-- **Phase 2 (started 2026-12-22, steps 1 to 3 of 5 done):** disk-backed state for protocol 3 chains, and a
+- **Phase 2 (started 2026-12-22, steps 1 to 4 of 5 done):** disk-backed state for protocol 3 chains, and a
   compact parent proof in snapshots in place of the full parent state. The steps are below. redb was benchmarked at 1M and 10M accounts (BENCHMARKS.md):
   - it stays, with quick-repair;
   - at 10M accounts a 600-update block commits in about 0.25 s;
@@ -154,7 +154,7 @@ wire format do not change: a node with state on disk and one with it in memory m
 | 1 | The Merkle trees, account records and public keys on disk (`src/statedb.rs`), tested against the in-memory trees | Done, on `main` |
 | 2 | Accounts written to disk by a running node next to the in-memory state (off by default), comparing the two roots at every block | Done, on `main`: `--state-db`. **The node still decides everything from memory** |
 | 3 | Contracts, code and contract storage the same way; also validators, delegations, reward and signing records, and the rest of what the state root covers | Done, on `main`, same option |
-| 4 | Start from the database without a snapshot or replay; `db migrate`, `verify` and `rebuild` for it; crash and simulated power-cut tests; compact parent proof | Not started |
+| 4 | Start from the state on disk without a snapshot or replay; catch up after a crash; `db verify` for it; crash and simulated power-cut tests; compact parent proof | Done, on `main`, same option |
 | 5 | Remove the in-memory copy, measure a node's memory with many accounts, release | Not started |
 
 ### Step 1: what is stored
@@ -178,7 +178,7 @@ Rules it follows:
   parent, up to the root. A mismatch or a missing record is an error, never "no such account".
 - A public key read back must hash to its account's address.
 
-### Steps 2 and 3: `--state-db`
+### Steps 2 to 4: `--state-db`
 
 `qchain node --state-db` (or `QCHAIN_STATE_DB=1`), protocol 3 chains only, off by default. It is there to
 test the storage on live nodes; it saves no memory yet and uses more disk.
@@ -192,9 +192,18 @@ test the storage on live nodes; it saves no memory yet and uses more disk.
   transaction as the block.
 - **If a root differs or a stored record is bad**, the node logs `ERROR: STATE-DB OFF`, stops writing the
   state and goes on from memory. Nothing it signs or decides depends on the stored state.
-- **At start** the stored state is used if it is of the chain's height and has its state root. Otherwise
-  (never written, written by a run that ended elsewhere, damaged) all of it is written again from memory.
-  Step 4 is to replace that with catching up. The root check does not read every record; `db verify` does.
+- **At start** the node loads its state from here instead of re-executing blocks since the last snapshot.
+  1. Every record, public key and contract code is read and checked.
+  2. The state root is computed again from what was loaded. It must be the one in the header of the stored,
+     certified block of that height, and trusted checkpoints must match: the same rule as for `snapshot.bin`.
+  3. The validators that certified that block come from the state before it. Instead of that whole state,
+     `state_parent` holds its tree roots, `state_rest`, and the validators the block changed. The validators
+     before the block are rebuilt from it, and must give the state root in the header before.
+  4. Blocks after it (normally none, one after some crashes) are re-executed, and what they changed is
+     written at once.
+
+  If anything does not fit, the stored state is discarded, the node starts from its snapshot or genesis as
+  without the option, and writes the state again. `--verify-all` does not use it.
 - `qchain db verify` checks every stored record, public key and contract code, compares the root with the
   block's header, and with `--deep` with the re-executed chain. `db rebuild` sets `keys.dat` aside with the
   database.
@@ -202,10 +211,13 @@ test the storage on live nodes; it saves no memory yet and uses more disk.
 - **Older versions:** v0.21.2 was started on a directory with these tables. It ran and ignored them, and the
   next start of the new version wrote the state again.
 
-Not covered yet: a live chain with many accounts or much contract storage (the live test has 320 accounts
-and one contract); the time and disk of large contract storage; Windows.
+Sizes and times are in BENCHMARKS.md, "`--state-db` with a large state". Not covered yet: Windows; a live
+chain with much contract storage.
 
 Open before step 5:
 
+- Loading reads the whole state: about 15 s for 1M accounts. On a short chain that is slower than re-executing
+  it. Step 5 is to not load it at all.
+- A block full of storage writes takes about 0.6 s here with 1M entries stored, on top of executing it.
 - `state.redb` is checked in full at every open (v0.21.1, F45). That is fast now, but reads the whole file,
   which will be gigabytes with state in it. It needs another way to catch a damaged file without a panic.

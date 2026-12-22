@@ -1,21 +1,30 @@
-//! Phase 2, steps 2 and 3 (docs/STORAGE.md): a running node also keeps its state on disk (`--state-db`,
+//! Phase 2, steps 2 to 4 (docs/STORAGE.md): a running node also keeps its state on disk (`--state-db`,
 //! off by default, protocol 3 only).
 //!
-//! The state in memory stays the one the node uses: blocks are executed and checked against it, and
-//! nothing is read from here to decide anything. This writes the same state through `statedb` in the same
-//! database transaction as the block, and compares the root of every tree, and the state root in the
-//! block's header, at every block. A difference, or any error reading the stored trees, is a bug or
-//! damage: it is logged, the mirror is switched off until the next start, and the node goes on from memory.
+//! While the node runs, the state in memory stays the one it uses: blocks are executed and checked against
+//! it. This writes the same state through `statedb` in the same database transaction as the block, and
+//! compares the root of every tree, and the state root in the block's header, at every block. A
+//! difference, or any error reading the stored trees, is a bug or damage: it is logged, the mirror is
+//! switched off until the next start, and the node goes on from memory.
 //!
 //! Stored: the nine trees of the state root (accounts, validators, delegations, reward indexes, signing
 //! records, contracts, code, contract storage) and `state_rest`, everything else the root covers, in the
 //! bytes it hashes. The block's state root can be computed from these alone.
 //!
-//! At start the stored state is used if it is of the chain's height and has its state root; otherwise it
-//! is written again from memory. Files: the `state_*` tables in `state.redb`, and `keys.dat` (accounts'
-//! public keys).
+//! At start the state is loaded from here (`load`) instead of re-executing the blocks since the last
+//! snapshot. Every record is read and checked, the state root is computed again in memory from what was
+//! loaded, and `node::restore` accepts it only if it is the root in the header of the stored, finalized
+//! block of that height. The validators that certified that block come from the state before it: `Parent`
+//! holds just enough of that one to prove them against the header before. Anything that does not fit is
+//! not used: the node starts from its snapshot or genesis as without the option, and writes the state
+//! here again.
+//!
+//! Files: the `state_*` tables in `state.redb`, and `keys.dat` (accounts' public keys).
 
-use crate::chain::{Account, State, rest_v3, root_v3, state_root};
+use crate::chain::{
+    Account, SignWindow, State, Unbond, ValInfo, Validators, rest_v3, root_v3, select_active,
+    state_root, tree_roots,
+};
 use crate::crypto::{Address, Hash, sha3};
 use crate::smt::{Leaf, TMap, tree_key};
 use crate::statedb::{
@@ -23,7 +32,7 @@ use crate::statedb::{
 };
 use crate::store::Store;
 use serde::{Serialize, de::DeserializeOwned};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::time::{Duration, Instant};
 
 pub const KEY_FILE: &str = "keys.dat";
@@ -47,13 +56,55 @@ const BATCH: usize = 20_000;
 const BATCH_BYTES: usize = 16 << 20;
 
 /// What a stored state is of.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct StateMeta {
     pub height: u64,
     /// public keys in the key file, all synced
     pub keys: u64,
     /// `chain::rest_v3`
     pub rest: Vec<u8>,
+    /// about the state before that block; without it the node cannot start from this state
+    pub parent: Option<Parent>,
+}
+
+/// Enough of the state before a block to prove which validators certified the block: with the validators
+/// after it, `undo` gives the ones before it, whose tree root must be `trees[1]`; and `trees` and `rest`
+/// give a state root, which must be the one in the header before.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
+pub struct Parent {
+    pub trees: [Hash; 9],
+    pub rest: Vec<u8>,
+    /// validators the block changed, as they were (`None`: not there)
+    pub undo: Vec<(Address, Option<ValInfo>)>,
+}
+
+impl Parent {
+    fn of(before: &State, after: &State) -> Parent {
+        let changed = after.validators.changed_since(&before.validators);
+        Parent {
+            trees: tree_roots(before),
+            rest: rest_v3(before),
+            undo: changed
+                .map(|(a, _)| (*a, before.validators.get(a).cloned()))
+                .collect(),
+        }
+    }
+    /// The state root before the block, and its active validators, from the validators after it.
+    fn open(&self, after: &Validators) -> Result<(Hash, Vec<(Address, u64)>), StateErr> {
+        let mut v = after.clone();
+        for (a, old) in &self.undo {
+            match old {
+                Some(x) => drop(v.insert(*a, x.clone())),
+                None => drop(v.remove(a)),
+            }
+        }
+        if v.root() != self.trees[1] {
+            return Err(StateErr::Damaged(
+                "validators before the block do not match their root".into(),
+            ));
+        }
+        Ok((root_v3(&self.trees, &self.rest), select_active(v.iter())))
+    }
 }
 
 /// The state after one block, ready to be written with it (`Store::commit`).
@@ -188,9 +239,36 @@ fn stored_root(store: &Store, rest: &[u8]) -> Result<Hash, StateErr> {
 }
 
 impl Mirror {
-    /// Bring the stored state to `s`, the state after block `height`. Returns the mirror and what was
-    /// done, for the log.
-    pub fn open(store: &Store, s: &State, height: u64) -> Result<(Mirror, String), StateErr> {
+    /// Go on from a state that `load` returned and the node accepted, `from`, to `s`, the state after
+    /// block `height`: nothing to do if that is the same block, else what changed is written at once.
+    /// `before`: the state before block `height`.
+    pub fn resume(
+        store: &Store,
+        from: &Loaded,
+        before: Option<&State>,
+        s: &State,
+        height: u64,
+    ) -> Result<(Mirror, String), StateErr> {
+        let keys = KeyFile::open(&store.dir().join(KEY_FILE), from.keys)?;
+        let mut m = Mirror::with(keys, from.height);
+        if from.height == height {
+            return Ok((m, "up to date".into()));
+        }
+        let p = m.advance(store, &from.state, before, s, height, &state_root(s))?;
+        store.state_write(&p.trees, Some(&p.meta))?;
+        let what = format!("brought up from block {}", from.height);
+        Ok((m, what))
+    }
+
+    /// Bring the stored state to `s`, the state after block `height`, whatever is stored: keep it if it
+    /// is that state, else write all of it. `before`: the state before that block, if known. Returns the
+    /// mirror and what was done, for the log.
+    pub fn open(
+        store: &Store,
+        before: Option<&State>,
+        s: &State,
+        height: u64,
+    ) -> Result<(Mirror, String), StateErr> {
         let path = store.dir().join(KEY_FILE);
         let sizes = || {
             format!(
@@ -226,17 +304,21 @@ impl Mirror {
             Err(e) => return Err(e),
         };
         let t = Instant::now();
-        let mut it = s.accounts.iter().peekable();
-        while it.peek().is_some() {
+        // in tree order, so each part fills one stretch of the tree and is not written to again
+        let mut order: Vec<(Hash, &Address)> =
+            (s.accounts.keys().map(|a| (AccountRec::tree_key(a), a))).collect();
+        order.sort_unstable();
+        for part in order.chunks(BATCH) {
             let view = store.state_views(&[ACCOUNTS_TAG])?.remove(0);
             let mut ups = Updates::new();
-            for (a, x) in it.by_ref().take(BATCH) {
-                let (k, e) = account_update(&view, &mut keys, a, Some(x))?;
+            for (_, a) in part {
+                let (k, e) = account_update(&view, &mut keys, a, s.accounts.get(a))?;
                 ups.insert(k, e);
             }
             keys.sync()?;
             store.state_write(&[(ACCOUNTS_TAG, statedb::apply(&view, &ups)?)], None)?;
         }
+        drop(order);
         for (tag, ups, _) in other_updates(&State::default(), s) {
             let mut it = ups.into_iter().peekable();
             while it.peek().is_some() {
@@ -262,6 +344,7 @@ impl Mirror {
             height,
             keys: keys.count(),
             rest,
+            parent: before.map(|b| Parent::of(b, s)),
         };
         store.state_write(&[], Some(&meta))?;
         let what = format!(
@@ -292,21 +375,35 @@ impl Mirror {
         height: u64,
         header_root: &Hash,
     ) -> Result<Pending, StateErr> {
-        let t = Instant::now();
         if height != self.height + 1 {
             return Err(StateErr::Damaged(format!(
                 "block {height} after the state of block {}",
                 self.height
             )));
         }
+        self.advance(store, before, Some(before), after, height, header_root)
+    }
+
+    /// As `step`, from the stored state `from` over any number of blocks; `before` is the state before
+    /// the last of them.
+    fn advance(
+        &mut self,
+        store: &Store,
+        from: &State,
+        before: Option<&State>,
+        after: &State,
+        height: u64,
+        header_root: &Hash,
+    ) -> Result<Pending, StateErr> {
+        let t = Instant::now();
         let views = store.state_views(&TAGS)?;
         let mut accounts = Updates::new();
-        for (a, x) in after.accounts.changed_since(&before.accounts) {
+        for (a, x) in after.accounts.changed_since(&from.accounts) {
             let (k, e) = account_update(&views[0], &mut self.keys, a, x)?;
             accounts.insert(k, e);
         }
         let mut all = vec![(ACCOUNTS_TAG, accounts, after.accounts.root())];
-        all.extend(other_updates(before, after));
+        all.extend(other_updates(from, after));
         let (mut trees, mut roots) = (vec![], [[0; 32]; 9]);
         for (i, (tag, ups, want)) in all.into_iter().enumerate() {
             let c = statedb::apply(&views[i], &ups)?;
@@ -336,6 +433,7 @@ impl Mirror {
             height,
             keys: self.keys.count(),
             rest,
+            parent: before.map(|b| Parent::of(b, after)),
         };
         Ok(Pending { trees, meta })
     }
@@ -345,6 +443,8 @@ impl Mirror {
 pub struct Verified {
     pub height: u64,
     pub root: Hash,
+    /// state root before that block, if it is recorded
+    pub parent_root: Option<Hash>,
     /// entries of each tree
     pub entries: [u64; 9],
 }
@@ -362,63 +462,158 @@ impl Verified {
 /// Check the stored state without changing anything (`qchain db verify`): every tree record, every entry
 /// and every public key. `None` if the directory has none.
 pub fn verify(store: &Store) -> Result<Option<Verified>, StateErr> {
-    use crate::chain::{SignWindow, ValInfo};
-    use crate::vm::ContractInfo;
     let Some(meta) = store.state_meta() else {
         return Ok(None);
     };
+    let mut validators = Validators::default();
+    let entries = read_all(store, &meta, |e| {
+        if let Item::Validator(a, v) = e {
+            validators.insert(a, v);
+        }
+    })?;
+    let parent = meta.parent.as_ref().map(|p| p.open(&validators));
+    Ok(Some(Verified {
+        height: meta.height,
+        root: stored_root(store, &meta.rest)?,
+        parent_root: parent.transpose()?.map(|p| p.0),
+        entries,
+    }))
+}
+
+/// A state read back from disk. Its roots are computed from it, not taken from the disk; whether they
+/// are the ones in the headers of blocks `height` and `height - 1` is for the caller to check.
+pub struct Loaded {
+    pub height: u64,
+    pub state: State,
+    pub root: Hash,
+    pub parent_root: Hash,
+    /// the validators that certified block `height`
+    pub parent_active: Vec<(Address, u64)>,
+    keys: u64,
+}
+
+/// Load the stored state; `None` if there is none.
+pub fn load(store: &Store) -> Result<Option<Loaded>, StateErr> {
+    let Some(meta) = store.state_meta() else {
+        return Ok(None);
+    };
+    let Some(parent) = &meta.parent else {
+        return Err(StateErr::Damaged(
+            "no record of the state before its block".into(),
+        ));
+    };
+    type Rest = (Vec<Unbond>, u64, u64, u64, u32, Vec<crate::vm::Receipt>);
+    let Ok(rest) = crate::codec::from_slice::<Rest>(&meta.rest) else {
+        return Err(StateErr::Damaged("state_rest cannot be decoded".into()));
+    };
+    let mut s = State {
+        unbonding: rest.0,
+        minted: rest.1,
+        burned: rest.2,
+        protocol: rest.4,
+        ..Default::default()
+    };
+    s.v2.reward_pool = rest.3;
+    s.v3.receipts = rest.5;
+    let mut storage = BTreeMap::<Address, crate::vm::Storage>::new();
+    read_all(store, &meta, |e| match e {
+        Item::Account(a, x) => drop(s.accounts.insert(a, x)),
+        Item::Validator(a, x) => drop(s.validators.insert(a, x)),
+        Item::Delegation(k, x) => drop(s.delegations.insert(k, x)),
+        Item::RewardIndex(a, x) => drop(s.v2.reward_index.insert(a, x)),
+        Item::DelegIndex(k, x) => drop(s.v2.deleg_index.insert(k, x)),
+        Item::Signing(a, x) => drop(s.v2.signing.insert(a, x)),
+        Item::Contract(a, x) => {
+            storage.entry(a).or_default(); // every contract has a storage, if an empty one
+            s.v3.contracts.insert(a, x);
+        }
+        Item::Code(h, x) => drop(s.v3.code.insert(h, x)),
+        Item::Storage((c, k), x) => drop(storage.entry(c).or_default().insert(k, x)),
+    })?;
+    s.v3.storage = storage.into_iter().map(|(c, x)| (c, x.into())).collect();
+    let (parent_root, parent_active) = parent.open(&s.validators)?;
+    Ok(Some(Loaded {
+        height: meta.height,
+        root: state_root(&s),
+        state: s,
+        parent_root,
+        parent_active,
+        keys: meta.keys,
+    }))
+}
+
+/// One stored entry, decoded and checked.
+enum Item {
+    Account(Address, Account),
+    Validator(Address, ValInfo),
+    Delegation((Address, Address), u64),
+    RewardIndex(Address, u128),
+    DelegIndex((Address, Address), u128),
+    Signing(Address, SignWindow),
+    Contract(Address, crate::vm::ContractInfo),
+    Code(Hash, std::sync::Arc<Vec<u8>>),
+    Storage((Address, Vec<u8>), Vec<u8>),
+}
+
+/// Read every record of the stored state, check it, and hand each entry to `f`. Returns the number of
+/// entries in each tree.
+fn read_all(
+    store: &Store,
+    meta: &StateMeta,
+    mut f: impl FnMut(Item),
+) -> Result<[u64; 9], StateErr> {
+    fn map<K: Serialize + DeserializeOwned, V: DeserializeOwned + Leaf>(
+        t: u8,
+        k: &Hash,
+        e: &Entry,
+    ) -> Result<(K, V), StateErr> {
+        read::<K, V>(t, k, e, |v| v.leaf_bytes())
+    }
     let mut keys = KeyFile::open_read(&store.dir().join(KEY_FILE), meta.keys)?;
-    let mut used = std::collections::HashSet::new();
+    let mut used = HashSet::new();
     let mut entries = [0; 9];
     let views: Vec<View> = store.state_views(&TAGS)?;
     for (i, view) in views.iter().enumerate() {
-        fn map<K: Serialize + DeserializeOwned, V: DeserializeOwned + Leaf>(
-            t: u8,
-            k: &Hash,
-            e: &Entry,
-        ) -> Result<(K, V), StateErr> {
-            read::<K, V>(t, k, e, |v| v.leaf_bytes())
-        }
-        type Pair = (Address, Address);
-        entries[i] = view.verify(|k, e| match TAGS[i] {
-            ACCOUNTS_TAG => {
-                let r = AccountRec::from_entry(k, e)?;
-                if let Some(i) = r.key {
-                    keys.get(i, &r.address)?;
-                    if !used.insert(i) {
+        entries[i] = view.verify(|k, e| {
+            let item = match TAGS[i] {
+                ACCOUNTS_TAG => {
+                    let r = AccountRec::from_entry(k, e)?;
+                    let pk = match r.key {
+                        Some(i) if !used.insert(i) => {
+                            return Err(StateErr::Damaged(format!(
+                                "two accounts use public key {i}"
+                            )));
+                        }
+                        Some(i) => Some(keys.get(i, &r.address)?),
+                        None => None,
+                    };
+                    let (balance, nonce) = (r.balance, r.nonce);
+                    Item::Account(r.address, Account { balance, nonce, pk })
+                }
+                t @ 2 => map(t, k, e).map(|(k, v)| Item::Validator(k, v))?,
+                t @ 3 => map(t, k, e).map(|(k, v)| Item::Delegation(k, v))?,
+                t @ 4 => map(t, k, e).map(|(k, v)| Item::RewardIndex(k, v))?,
+                t @ 5 => map(t, k, e).map(|(k, v)| Item::DelegIndex(k, v))?,
+                t @ 6 => map(t, k, e).map(|(k, v)| Item::Signing(k, v))?,
+                t @ 7 => map(t, k, e).map(|(k, v)| Item::Contract(k, v))?,
+                t @ 8 => {
+                    // the tree commits to code by its hash alone
+                    let (h, code) = map::<Hash, std::sync::Arc<Vec<u8>>>(t, k, e)?;
+                    if sha3(&code) != h {
                         return Err(StateErr::Damaged(format!(
-                            "two accounts use public key {i}"
+                            "contract code {} is not what its hash says",
+                            hex::encode(&h[..8])
                         )));
                     }
+                    Item::Code(h, code)
                 }
-                Ok(())
-            }
-            t @ 2 => map::<Address, ValInfo>(t, k, e).map(drop),
-            t @ 3 => map::<Pair, u64>(t, k, e).map(drop),
-            t @ 4 => map::<Address, u128>(t, k, e).map(drop),
-            t @ 5 => map::<Pair, u128>(t, k, e).map(drop),
-            t @ 6 => map::<Address, SignWindow>(t, k, e).map(drop),
-            t @ 7 => map::<Address, ContractInfo>(t, k, e).map(drop),
-            t @ 8 => {
-                // the tree commits to code by its hash alone
-                let (h, code) = map::<Hash, std::sync::Arc<Vec<u8>>>(t, k, e)?;
-                if sha3(&code) != h {
-                    return Err(StateErr::Damaged(format!(
-                        "contract code {} is not what its hash says",
-                        hex::encode(&h[..8])
-                    )));
-                }
-                Ok(())
-            }
-            t => read::<(Address, Vec<u8>), Vec<u8>>(t, k, e, Vec::clone).map(drop),
+                t => read(t, k, e, Vec::clone).map(|(k, v)| Item::Storage(k, v))?,
+            };
+            f(item);
+            Ok(())
         })?;
     }
-    let root = stored_root(store, &meta.rest)?;
-    Ok(Some(Verified {
-        height: meta.height,
-        root,
-        entries,
-    }))
+    Ok(entries)
 }
 
 #[cfg(test)]
@@ -532,6 +727,7 @@ mod tests {
             // a contract that goes away with everything in it
             let keys: Vec<Vec<u8>> = s.v3.storage[&c].keys().cloned().collect();
             s.v3.storage.put_back(c, Default::default(), &keys);
+            s.v3.storage.take(&c); // as a failed deploy does: no empty storage is left behind
             s.v3.contracts.remove(&c);
         }
     }
@@ -545,6 +741,19 @@ mod tests {
         assert_eq!(v.entries[8], entries as u64);
     }
 
+    /// What a restart would start from is the state in memory, and the validators before it.
+    fn check_load(s: &Store, before: &State, st: &State, h: u64) {
+        let l = load(s).unwrap().unwrap();
+        assert_eq!(l.height, h);
+        assert!(l.state == *st, "loaded state differs at {h}");
+        assert_eq!(
+            (l.root, l.parent_root),
+            (state_root(st), state_root(before))
+        );
+        assert_eq!(l.parent_active, before.active_set());
+        assert_eq!(verify(s).unwrap().unwrap().parent_root, Some(l.parent_root));
+    }
+
     #[test]
     fn follows_the_whole_state_restarts_and_rebuilds() {
         let d = std::env::temp_dir().join(format!("qchain-mirror-{}", std::process::id()));
@@ -556,21 +765,23 @@ mod tests {
         for h in 1..=10 {
             mutate(&mut now, &mut r, h);
         }
-        let (mut m, what) = Mirror::open(&s, &now, 10).unwrap();
+        let (mut m, what) = Mirror::open(&s, None, &now, 10).unwrap();
         assert!(what.contains("none stored yet"), "{what}");
         check(&s, &now, 10);
+        assert!(load(&s).is_err(), "nothing proves the validators before it");
         for h in 11..90u64 {
             let before = now.clone();
             mutate(&mut now, &mut r, h);
             let p = m.step(&s, &before, &now, h, &state_root(&now)).unwrap();
             s.state_write(&p.trees, Some(&p.meta)).unwrap();
+            check_load(&s, &before, &now, h);
             if h % 7 == 0 {
                 check(&s, &now, h);
                 // stop and start: nothing is written again
                 drop((m, s));
                 s = store(&d);
                 let what;
-                (m, what) = Mirror::open(&s, &now, h).unwrap();
+                (m, what) = Mirror::open(&s, None, &now, h).unwrap();
                 assert!(what.contains("up to date"), "{what}");
             }
         }
@@ -592,13 +803,44 @@ mod tests {
         m.step(&s, &before, &now, 91, &state_root(&now)).unwrap();
         drop((m, s));
         s = store(&d);
-        let (m2, what) = Mirror::open(&s, &before, 90).unwrap();
+        let (m2, what) = Mirror::open(&s, None, &before, 90).unwrap();
         assert!(what.contains("up to date"), "{what}");
         drop(m2);
+        // blocks executed again after a crash, several at once: only what changed is written
+        let l = load(&s).unwrap().unwrap();
+        let (mut far, mut last) = (before.clone(), before.clone());
+        for h in 91..=95 {
+            last = far.clone();
+            mutate(&mut far, &mut r, h);
+        }
+        let (_, what) = Mirror::resume(&s, &l, Some(&last), &far, 95).unwrap();
+        assert!(what.contains("brought up from block 90"), "{what}");
+        check(&s, &far, 95);
+        check_load(&s, &last, &far, 95);
+        drop(Mirror::open(&s, None, &before, 90).unwrap());
         // the chain is elsewhere than the stored state: written again
-        let (mut m, what) = Mirror::open(&s, &now, 91).unwrap();
+        let (mut m, what) = Mirror::open(&s, Some(&before), &now, 91).unwrap();
         assert!(what.contains("is of block 90"), "{what}");
         check(&s, &now, 91);
+        check_load(&s, &before, &now, 91);
+        // a record of the state before that was changed is not believed, or gives another root
+        let good = s.state_meta().unwrap();
+        for i in 0..4 {
+            let mut m = good.clone();
+            let p = m.parent.as_mut().unwrap();
+            match i {
+                0 => p.trees[1][0] ^= 1,
+                1 => p.trees[5][0] ^= 1,
+                2 => p.rest[0] ^= 1,
+                _ => p.undo.push((addr(2), None)),
+            }
+            s.state_write(&[], Some(&m)).unwrap();
+            if let Ok(l) = load(&s) {
+                assert_ne!(l.unwrap().parent_root, state_root(&before), "case {i}");
+            }
+        }
+        s.state_write(&[], Some(&good)).unwrap();
+        check_load(&s, &before, &now, 91);
         // a skipped block and a header with another root are refused
         assert!(m.step(&s, &now, &now, 93, &state_root(&now)).is_err());
         let e = m.step(&s, &now, &now, 92, &[1; 32]).err().unwrap();
@@ -617,7 +859,7 @@ mod tests {
             );
             assert!(verify(&s).is_err());
             let what;
-            (m, what) = Mirror::open(&s, &now, 91).unwrap();
+            (m, what) = Mirror::open(&s, Some(&before), &now, 91).unwrap();
             assert!(what.contains("another root"), "{what}");
             check(&s, &now, 91);
         }
@@ -632,7 +874,7 @@ mod tests {
         assert!(e.contains("not what its hash says"), "{e}");
         // a damaged key file is found by verify, which leaves it alone
         s.state_reset(&TAGS).unwrap();
-        drop(Mirror::open(&s, &now, 91).unwrap());
+        drop(Mirror::open(&s, Some(&before), &now, 91).unwrap());
         check(&s, &now, 91);
         let p = d.join(KEY_FILE);
         let mut raw = std::fs::read(&p).unwrap();

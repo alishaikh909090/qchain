@@ -402,6 +402,7 @@ pub fn verify(dir: &Path, key: &str, deep: bool) -> Result<usize, String> {
     }
     println!("transactions: {txs}, no duplicate ids or (sender, nonce) pairs unless listed above");
     // state kept on disk (--state-db)
+    let mut parent_root = None;
     let mut on_disk = match crate::mirror::verify(&store) {
         Ok(None) => None,
         Ok(Some(v)) => {
@@ -418,6 +419,7 @@ pub fn verify(dir: &Path, key: &str, deep: bool) -> Result<usize, String> {
                     store.committed_height()
                 );
             }
+            parent_root = v.parent_root;
             Some((v.height, v.root))
         }
         Err(e) => {
@@ -426,26 +428,29 @@ pub fn verify(dir: &Path, key: &str, deep: bool) -> Result<usize, String> {
         }
     };
     if let Some((h, root)) = on_disk {
-        // the root the block itself carries (genesis, the log, or tip.bin)
-        let tip = || {
-            let t = de::<Block>(&fs::read(data.join("tip.bin")).ok()?)?;
-            (t.header.height == h).then_some(t)
-        };
-        let header = match h {
-            0 => Some(chain.tip().header.clone()),
-            _ if h <= on => store.read_block(h).ok().map(|b| b.header),
-            // in the log, not yet in the database (stopped between two writes)
-            _ if inflight.as_ref().is_some_and(|b| b.header.height == h) => {
-                inflight.as_ref().map(|b| b.header.clone())
+        // the roots the blocks themselves carry (genesis, the log, or tip.bin)
+        let header = |h: u64| -> Option<Hash> {
+            let tip = || de::<Block>(&fs::read(data.join("tip.bin")).ok()?);
+            match h {
+                0 => Some(chain.tip().header.state_root),
+                _ if h <= on => store.read_block(h).ok().map(|b| b.header.state_root),
+                // in the log, not yet in the database (stopped between two writes)
+                _ => (inflight.clone().filter(|b| b.header.height == h))
+                    .or_else(|| tip().filter(|t| t.header.height == h))
+                    .map(|b| b.header.state_root),
             }
-            _ => tip().map(|t| t.header),
         };
-        match header {
-            Some(x) if x.state_root == root => {}
+        match header(h) {
+            Some(x) if x == root => {}
             Some(_) => bad(format!(
                 "state-db: not the state root in block {h}'s header"
             )),
             None => bad(format!("state-db: state of block {h}, which is not here")),
+        }
+        if let Some(p) = parent_root
+            && (h == 0 || header(h - 1) != Some(p))
+        {
+            bad(format!("state-db: not the state root before block {h}"));
         }
     }
     if deep {
@@ -492,7 +497,16 @@ pub fn verify(dir: &Path, key: &str, deep: bool) -> Result<usize, String> {
                 chain.blocks.note_written(bh as usize);
             }
             if let Some((_, root)) = on_disk.take_if(|(h, _)| *h == bh) {
-                if root == state_root(&chain.state) {
+                // what a start would load, compared in full, not only by its root
+                let same = match crate::mirror::load(&store) {
+                    Ok(Some(l)) => l.state == chain.state && l.parent_active == chain.prev_active,
+                    Ok(None) => false,
+                    Err(e) => {
+                        println!("  note: a start would not use the state on disk: {e}");
+                        true
+                    }
+                };
+                if root == state_root(&chain.state) && same {
                     println!("deep: state on disk equals the re-executed one at block {bh}");
                 } else {
                     bad(format!(

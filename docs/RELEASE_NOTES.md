@@ -5,14 +5,18 @@
 Not audited. Consensus, block encoding, wire format and storage unchanged. v0.21.2 is the release at
 `76bec85`; this section is not part of it.
 
-- **Phase 2, steps 2 and 3 (`--state-db`, off by default, experimental):** a protocol 3 node can also keep its
+- **Phase 2, steps 2 to 4 (`--state-db`, off by default, experimental):** a protocol 3 node can also keep its
   whole state on disk: accounts, validators, delegations, contracts, their code and storage. At every block
-  it compares each tree's root with the state in memory, and the state root with the block's header. The
-  node decides nothing from the disk; a difference is logged and switches it off. `qchain db verify` checks
+  it compares each tree's root with the state in memory, and the state root with the block's header. A
+  difference is logged and switches it off; while it runs the node works from memory. At start it loads
+  the state from disk instead of re-executing blocks, only if every record checks out and the state root is
+  the one in the stored block's header; otherwise it discards it and starts as before. `qchain db verify` checks
   it. Live test: `tests/state_db.sh` (20,032 transfers, contract calls and an upgrade, restarts, SIGKILLs).
   Also passed with it on: `testnet-contracts`, `testnet-delegate`, `testnet-byzantine`, `testnet-recovery`,
   `storage_crash.sh` (with a new stop point after public keys are written), 40 random kills and 30 simulated
   power cuts. A directory with this data still works with v0.21.2.
+- **Building a tree for a new or loaded map** is faster (one hash per node); roots are unchanged. This speeds
+  up starts with a large state for every protocol 3 node.
 - **Phase 2 started, step 1 (`src/statedb.rs`):** protocol 3's Merkle trees, account records and public keys
   on disk, with every read checked against the root. Tests compare its roots with the in-memory trees
   over random batches; new fuzz target `state_tree`; benchmark `examples/statedb_bench.rs`. With 10M

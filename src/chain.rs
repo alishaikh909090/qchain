@@ -669,20 +669,22 @@ pub fn state_root(s: &State) -> Hash {
 /// the state. What is hashed in full is bounded by recent blocks: the unbonding queue (entries live
 /// UNBOND_BLOCKS), the counters, and the current block's receipts.
 fn state_root_v3(s: &State) -> Hash {
-    root_v3(
-        &[
-            s.accounts.root(),
-            s.validators.root(),
-            s.delegations.root(),
-            s.v2.reward_index.root(),
-            s.v2.deleg_index.root(),
-            s.v2.signing.root(),
-            s.v3.contracts.root(),
-            s.v3.code.root(),
-            s.v3.storage.root(),
-        ],
-        &rest_v3(s),
-    )
+    root_v3(&tree_roots(s), &rest_v3(s))
+}
+
+/// The roots of a protocol 3 state's trees, tags 1 to 9 in order.
+pub(crate) fn tree_roots(s: &State) -> [Hash; 9] {
+    [
+        s.accounts.root(),
+        s.validators.root(),
+        s.delegations.root(),
+        s.v2.reward_index.root(),
+        s.v2.deleg_index.root(),
+        s.v2.signing.root(),
+        s.v3.contracts.root(),
+        s.v3.code.root(),
+        s.v3.storage.root(),
+    ]
 }
 
 /// The protocol 3 state root from the roots of its trees (tags 1 to 9, in order) and `rest_v3`.

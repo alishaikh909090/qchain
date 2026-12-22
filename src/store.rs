@@ -911,6 +911,10 @@ impl Store {
             height: get("state_height")?,
             keys: get("state_keys")?,
             rest: t.get("state_rest").ok()??.value().to_vec(),
+            parent: match t.get("state_parent").ok()? {
+                None => None,
+                Some(v) => Some(de(v.value())?),
+            },
         })
     }
 
@@ -927,7 +931,7 @@ impl Store {
         let w = self.write().map_err(io)?;
         {
             let mut m = w.open_table(META).map_err(|e| io(e.into()))?;
-            for k in ["state_height", "state_keys", "state_rest"] {
+            for k in ["state_height", "state_keys", "state_rest", "state_parent"] {
                 m.remove(k).map_err(|e| io(e.into()))?;
             }
         }
@@ -965,6 +969,12 @@ impl Store {
         m.insert("state_height", &s.height.to_be_bytes()[..])?;
         m.insert("state_keys", &s.keys.to_be_bytes()[..])?;
         m.insert("state_rest", s.rest.as_slice())?;
+        match &s.parent {
+            Some(p) => {
+                m.insert("state_parent", crate::codec::to_vec(p).unwrap().as_slice())?;
+            }
+            None => drop(m.remove("state_parent")?),
+        }
         Ok(())
     }
 

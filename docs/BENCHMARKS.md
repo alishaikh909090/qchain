@@ -437,6 +437,33 @@ What this decides:
   speed with RPC readers running at the same time; more than 10M accounts, or 10M that all hold keys;
   anything about RocksDB (not run); the real state layout (the bulk load is synthetic).
 
+## `--state-db` with a large state (2026-12-22)
+
+`cargo run --release --example state_db_bench`, one process, 2-core cloud machine, 64 MiB database cache.
+Medians of 100 blocks (40 in the last column).
+
+| | 1M accounts, 200,000 with a key | 1M storage entries of 32 B | 20,000 storage entries of 16 kB |
+|---|---|---|---|
+| Changed per block | 600 accounts | 4,000 storage writes | 4,000 storage writes |
+| Compute the roots on disk and compare | 77 ms | 265 ms | 194 ms |
+| Save | 60 ms | 311 ms | 81 ms |
+| Write the whole state once | 10.8 s | 8.9 s | 2.5 s |
+| Load and check it at a start | 15.4 s | 20.3 s | 9.1 s |
+
+- 4,000 storage writes is near the most a block's gas can buy (5,000 at 20,000 gas each). At 1M entries they
+  take about 0.6 s, before executing the block. This matters for step 5.
+- Before two changes made here, the first column took 80.7 s to write and 43.8 s to load. The in-memory trees
+  are now built at once when a map is new (one hash per node, not one per level for each entry; same
+  roots), and accounts are written in tree order.
+- The last column was measured before those two changes.
+
+**Live:** 4 validators on the same machine, 380,085 accounts (380,000 added to genesis with
+`examples/big_genesis.rs`; more do not fit the 16 MB limit of `genesis.bin`), two with `--state-db`, two
+without. 5,056 transfers at 165 tx/s, all four on the same block and tip. Slowest block here 38 ms. Memory 330
+MB with the option, 258–276 MB without. After SIGKILL (3 times) the node started from the state on disk and
+re-executed no block: load and check 11–13 s, answering after 21–25 s. A node without it re-executed 70
+blocks in 2.2 s and answered after 14 s, so on a chain this short the option makes a restart slower.
+
 ## Phase 2 state storage, 16 accounts per record (2026-12-22, current)
 
 The layout below this section stored every tree node and account as its own record. Profiling it at 1M

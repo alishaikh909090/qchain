@@ -111,6 +111,20 @@ impl Smt {
         }
     }
 
+    /// The tree of these entries, built at once: one hash per node instead of one per level for each
+    /// entry. The same tree as inserting them one by one (a set of entries has exactly one).
+    pub fn build(mut entries: Vec<(Hash, Hash)>) -> Smt {
+        entries.sort_unstable();
+        assert!(
+            entries.windows(2).all(|w| w[0].0 != w[1].0),
+            "a key is there twice"
+        );
+        Smt {
+            root: (!entries.is_empty()).then(|| build(&entries)),
+            len: entries.len(),
+        }
+    }
+
     pub fn insert(&mut self, key: Hash, val: Hash) {
         let Some(root) = &self.root else {
             self.root = Some(Node::leaf(key, val));
@@ -190,23 +204,20 @@ fn rem(n: &Arc<Node>, key: &Hash) -> Option<Option<Arc<Node>>> {
     }
 }
 
+/// The subtree of sorted entries (at least one, no key twice).
+fn build(e: &[(Hash, Hash)]) -> Arc<Node> {
+    if e.len() == 1 {
+        return Node::leaf(e[0].0, e[0].1);
+    }
+    // sorted keys: the split is where the first and last key differ
+    let s = first_diff(&e[0].0, &e[e.len() - 1].0).unwrap();
+    let mid = e.partition_point(|(k, _)| !bit(k, s));
+    Node::inner(s, build(&e[..mid]), build(&e[mid..]))
+}
+
 /// The same root computed from scratch (reference for tests and other implementations).
 pub fn root_of(entries: &BTreeMap<Hash, Hash>) -> Hash {
-    fn build(e: &[(Hash, Hash)]) -> Arc<Node> {
-        if e.len() == 1 {
-            return Node::leaf(e[0].0, e[0].1);
-        }
-        // sorted keys: the split is where the first and last key differ
-        let s = first_diff(&e[0].0, &e[e.len() - 1].0).unwrap();
-        let mid = e.partition_point(|(k, _)| !bit(k, s));
-        Node::inner(s, build(&e[..mid]), build(&e[mid..]))
-    }
-    let v: Vec<(Hash, Hash)> = entries.iter().map(|(k, v)| (*k, *v)).collect();
-    if v.is_empty() {
-        [0; 32]
-    } else {
-        *build(&v).hash()
-    }
+    Smt::build(entries.iter().map(|(k, v)| (*k, *v)).collect()).root()
 }
 
 /// How a map entry becomes a tree leaf.
@@ -346,6 +357,12 @@ impl<K: Ord + Clone + Serialize, V: Leaf + Clone, const TAG: u8> TMap<K, V, TAG>
             c.stale = false;
         }
         let dirty = std::mem::take(&mut c.dirty);
+        if c.tree.is_empty() {
+            // a map just made or loaded: everything in it is dirty
+            let leaf = |k: K| Some((tree_key(TAG, &k), sha3(&self.map.get(&k)?.leaf_bytes())));
+            c.tree = Smt::build(dirty.into_iter().filter_map(leaf).collect());
+            return c.tree.root();
+        }
         for k in dirty {
             let tk = tree_key(TAG, &k);
             match self.map.get(&k) {
@@ -554,6 +571,14 @@ impl StorageMap {
             c.stale = false;
         }
         let dirty = std::mem::take(&mut c.dirty);
+        if c.tree.is_empty() {
+            let leaf = |(a, k): (crate::crypto::Address, Vec<u8>)| {
+                let v = self.map.get(&a)?.get(&k)?;
+                Some((tree_key(9, &(a, &k)), sha3(v)))
+            };
+            c.tree = Smt::build(dirty.into_iter().filter_map(leaf).collect());
+            return c.tree.root();
+        }
         for (a, k) in dirty {
             let tk = tree_key(9, &(a, &k));
             match self.map.get(&a).and_then(|s| s.get(&k)) {
@@ -584,6 +609,14 @@ impl StorageMap {
                 stale: false,
             }),
         }
+    }
+}
+
+impl FromIterator<(crate::crypto::Address, Arc<crate::vm::Storage>)> for StorageMap {
+    fn from_iter<I: IntoIterator<Item = (crate::crypto::Address, Arc<crate::vm::Storage>)>>(
+        it: I,
+    ) -> Self {
+        Self::from_map(it.into_iter().collect())
     }
 }
 
@@ -678,6 +711,24 @@ mod tests {
             assert_eq!(t.get(&k), reference.get(&k).copied());
         }
         assert_eq!(t.root(), root_of(&reference));
+        // built at once: the same tree, which can then be changed like any other
+        let mut b = Smt::build(reference.iter().map(|(k, v)| (*k, *v)).collect());
+        assert_eq!((b.root(), b.len()), (t.root(), t.len()));
+        for (i, k) in reference.keys().enumerate() {
+            let mut c = t.clone();
+            if i % 2 == 0 {
+                b.insert(*k, h(7));
+                c.insert(*k, h(7));
+            } else {
+                b.remove(k);
+                c.remove(k);
+            }
+            assert_ne!(b.root(), t.root());
+            t = c;
+            assert_eq!((b.root(), b.len()), (t.root(), t.len()));
+        }
+        assert_eq!(Smt::build(vec![]).root(), [0; 32]);
+        t = Smt::build(reference.iter().map(|(k, v)| (*k, *v)).collect());
         // the same set inserted in reverse order gives the same root
         let mut u = Smt::default();
         for (k, v) in reference.iter().rev() {

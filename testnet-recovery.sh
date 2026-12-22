@@ -29,6 +29,9 @@ kill -9 $(cat $R/c.pid); sleep 1
 C_OPTS="--snapshot-every 20"
 start(){ $B node --dir $R/$1 --key val --listen 127.0.0.1:$2 ${3:+--seeds $3} ${4:-} >> $R/$1.log 2>&1 & echo $! > $R/$1.pid; }
 start c 9302 127.0.0.1:9300 "$C_OPTS"; sleep 30
+# (these cases are about snapshot.bin: with --state-db a node starts from the state on disk instead, so c
+# runs them without it, whatever this script was started with)
+STATE_DB=${QCHAIN_STATE_DB:-0}; export QCHAIN_STATE_DB=0
 for case in snapshot_restart corrupt_snapshot verify_all; do
   kill -9 $(cat $R/c.pid); sleep 1
   extra="$C_OPTS"
@@ -49,6 +52,7 @@ for case in snapshot_restart corrupt_snapshot verify_all; do
   [ "$used" = "$want" ] || ok=0
   if [ $ok = 1 ]; then echo "  PASS: $case"; else echo "  FAIL: $case (snapshot used $used, wanted $want)"; FAILED=1; fi
 done
+export QCHAIN_STATE_DB=$STATE_DB
 # corrupt snapshot was set aside, not deleted
 ls $D/quarantine 2>/dev/null | grep -q snapshot.bin && echo "  PASS: unusable snapshot kept in quarantine/" || { echo "  FAIL: snapshot not in quarantine/"; FAILED=1; }
 # damage INSIDE the block log (not a torn write): the node must refuse to start rather than cut
