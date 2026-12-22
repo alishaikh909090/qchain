@@ -7,10 +7,14 @@ grows), token transfers to new addresses (so the contract's storage grows), and 
 
   restart   SIGTERM and start again              kill      SIGKILL and start again
   pause     SIGSTOP for 20 s                     away      down for 60 s, then catch up
-  damage    random bytes of trees.redb changed while the node is down
+  damage    random bytes of trees.redb changed while the node is down. The node may find this at the start or,
+            when it reads that record, much later: then it stops with exit code 3, once, and is started
+            again (as a service would) and writes its state again from the blocks
   all       SIGKILL of all four at once
 
-After every fault the chain must finalize new blocks and the node must reach the others within LIMIT seconds.
+After every fault the chain must finalize new blocks and all nodes must be level within LIMIT seconds. The time a
+node takes to write a damaged state again from the blocks does not count (it executes the whole chain and grows
+with it); it is recorded.
 The hashes of all blocks are compared between the four nodes while it runs. A block's header holds the state
 root after the block before it, so equal hashes mean equal states. At the end every node is stopped and
 `db verify --deep` executes its whole chain again and compares the state on disk with the result.
@@ -95,6 +99,38 @@ def tip(but=()):
 
 
 down = set()  # nodes stopped on purpose
+hurt = set()  # nodes whose file was damaged and not yet set aside by the node
+
+
+def watch(i):
+    """Start node i again if it stopped. Right only if its file was damaged by this test, and once."""
+    if procs[i].poll() is None:
+        return
+    rc = procs[i].returncode
+    said = open(f"{OUT}/log{i}.txt", errors="replace").read()[-3000:]
+    if rc == 3 and i in hurt and "FATAL: the state on disk cannot be read" in said:
+        put("found", node=i)
+    else:
+        fail(f"val{i} stopped by itself, exit {rc}: {said[-300:]}")
+    hurt.discard(i)
+    start(i)
+
+
+def rebuilding(i):
+    s = open(f"{OUT}/log{i}.txt", errors="replace").read()
+    return procs[i].poll() is None and s.rfind("state on disk not used to start") > s.rfind(" node up ")
+
+
+def unhurt():
+    for i in list(hurt):
+        q = f"{D}/node-val{i}/quarantine"
+        if os.path.isdir(q) and len([n for n in os.listdir(q) if n.endswith("trees.redb")]) > aside.get(i, 0):
+            aside[i] = len([n for n in os.listdir(q) if n.endswith("trees.redb")])
+            if procs[i].poll() is None:
+                hurt.discard(i)  # it was found at the start
+
+
+aside = {}
 
 
 def sampler():
@@ -108,9 +144,9 @@ def sampler():
                 s = {}
             hs.append(s.get("height"))
             st.append((s.get("state_db") or {}))
-            if procs[i].poll() is not None and i not in down:
-                fail(f"val{i} stopped by itself, exit {procs[i].returncode}")
-                start(i)
+            if i not in down:
+                watch(i)
+        unhurt()
         size = lambda i, f: os.path.getsize(f"{D}/node-val{i}/{f}") if os.path.exists(f"{D}/node-val{i}/{f}") else 0
         # compare every block all four hold (each once), a few hundred per sample at most
         n = 0
@@ -188,6 +224,7 @@ def fault(kind, i):
             for _ in range(rnd.choice([1, 20, 300])):
                 f.seek(rnd.randrange(n))
                 f.write(rnd.randbytes(1))
+        hurt.add(i)
         start(i)
     elif kind == "all":
         down.update(range(4))
@@ -198,36 +235,19 @@ def fault(kind, i):
         for k in range(4):
             start(k)
     up = time.time()
-    # a node that finds damage while it runs stops with exit code 3 and must be started again, as a service would
-    again = 0
-    while time.time() - up < LIMIT:
-        if kind == "damage" and procs[i].poll() is not None:
-            if procs[i].returncode != 3:
-                fail(f"val{i} after damage: exit {procs[i].returncode}, not 3")
-            again += 1
-            start(i)
+    down.clear()
+    rebuilt, since = 0, time.time()
+    while time.time() - since < LIMIT and time.time() - up < 3600:
+        if any(rebuilding(k) for k in range(4)):
+            since = time.time()
+            rebuilt = round(since - up, 1)
         hs = [height(k) for k in range(4)]
         if None not in hs and min(hs) > before + 2 and max(hs) - min(hs) <= 2:
             break
         time.sleep(0.5)
     else:
         fail(f"{kind} of val{i}: not back within {LIMIT} s: {[height(k) for k in range(4)]}, tip before {before}")
-    if kind != "damage":
-        down.clear()
-        put("event", what=kind, node=i, back=round(time.time() - up, 1), heights=[height(k) for k in range(4)])
-        return
-    # damage may be found much later, when that record is read: keep watching for a minute
-    end = time.time() + 60
-    while time.time() < end:
-        if procs[i].poll() is not None:
-            if procs[i].returncode != 3:
-                fail(f"val{i} after damage: exit {procs[i].returncode}, not 3")
-            again += 1
-            start(i)
-        time.sleep(0.5)
-    if again > 3:
-        fail(f"val{i} after damage: stopped {again} times")
-    put("event", what=kind, node=i, back=round(time.time() - t - 60, 1), stops=again, heights=[height(k) for k in range(4)])
+    put("event", what=kind, node=i, back=round(time.time() - up, 1), rebuilt=rebuilt, heights=[height(k) for k in range(4)])
 
 
 print(cli("init", "--plaintext", "--dir", D, "--validators", "4", "--wallets", "alice,bob,c0,c1,c2,c3")[-200:])

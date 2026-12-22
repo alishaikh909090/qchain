@@ -70,6 +70,8 @@ Closes the long-range attack: old validators who unstaked could secretly sign a 
     bash tests/state_db.sh            # state also on disk (--state-db, experimental): live network, contracts, restarts, kills, deep verify
     bash tests/storage_roles.sh       # validators without indexes finalize; db rebuild reproduces the indexes
     OLD=<v0.19.2 binary> bash tests/legacy_bigchain.sh   # ~550 MB protocol-2 chain: migrate, verify, export back, on copies
+    sudo MODE=--low-memory bash tests/disk_full.sh  # a validator whose disk fills up under load, again and again
+    HOURS=3 python3 tests/soak.py OUT          # hours of load with kills, pauses and damaged files; all chains re-executed after
     sudo CUTS=90 bash tests/storage_powercut.sh   # simulated power cuts on a custom FUSE fs (Linux only; not real hardware): docs/POWER_LOSS.md
     ROLE0=rpc bash tests/memory_plateau.sh   # node memory under sustained load, per role
     windows\migrate-test.bat          # Windows: migration test on copies of the laptop's chain folders

@@ -24,6 +24,7 @@ pub mod mirror;
 pub mod node;
 pub mod p2p;
 pub mod smt;
+pub mod space;
 pub mod spv;
 pub mod statedb;
 pub mod statefile;

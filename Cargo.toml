@@ -31,6 +31,10 @@ tiny_http = "0.12.0"
 wasmi = { version = "=2.0.6", default-features = false, features = ["std", "validate", "portable-dispatch"] }
 x25519-dalek = { version = "3", features = ["static_secrets"] }
 
+[target.'cfg(unix)'.dependencies]
+# free disk space (src/space.rs); the standard library does not tell
+libc = "0.2"
+
 [features]
 # crash injection for tests/storage_crash.py (src/failpoint.rs); never in release builds
 failpoints = []

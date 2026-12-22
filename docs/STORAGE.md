@@ -139,7 +139,10 @@ Known limits until then:
 
 - Damage in a stored block older than the newest one is found when that block is read, or by
   `db verify`. It is not found at start, unless with `--verify-all`.
-- Disk space is not watched in advance.
+- **A full disk** stops the node (exit 74); what is stored stays right, and it goes on once there is space. It warns
+  below 2 GiB free and shows `disk_free_mb` in `/api/status`. Tested by `tests/disk_full.sh`, a validator on a small tmpfs
+  that fills up under load, 26 times over the three modes (state in memory, `--state-db`, `--low-memory`): always exit
+  74, also when started on the full disk; `db verify --deep` clean each time; then it caught up. Not tested on Windows.
 - Migrating a large `blocks.bin` takes about as long as replaying it (laptop contracts chain, 6,707
   blocks, 92 MB: 10.9 s).
 
@@ -261,7 +264,9 @@ chain where strangers can deploy contracts** (see "Reads cost more than their ga
 - **A start** loads everything but those trees. A damaged record is therefore found when it is read, or by
   `db verify`, not at the start. Then the node stops rather than guess, leaves the marker `trees.damaged`, and
   the next start sets the file aside and writes the state again by executing the blocks from the newest
-  usable snapshot or genesis.
+  usable snapshot or genesis. **A node that always ran with `--low-memory` has no snapshot, so that is the whole chain:**
+  2,342 blocks with about 130,000 transactions took 200 s on a busy 2-core machine. The longer the chain, the longer
+  the validator is away.
 - **No `snapshot.bin`** is written: it is the whole state in one piece. An existing one is kept and still used if the
   stored state is lost.
 - **A contract's storage cannot be listed:** entries are stored by hash. `/api/contract` says `storage_listed: false`

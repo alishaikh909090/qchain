@@ -150,7 +150,7 @@ Storage and long runs
   would cut stored blocks other than the tip refuses and waits for the operator (`--repair-store`).
   Whatever is cut goes to `quarantine/`.
 - One process per directory (`LOCK`), so a second node on the same key cannot share the files.
-- A failed write stops the node (exit 74) instead of panicking. Disk space is not watched in advance.
+- A failed write stops the node (exit 74) instead of panicking. It warns when less than 2 GiB is free.
 - Idle chains make one empty block per 30 s (node policy, `--idle-block-ms`): disk grows about 38 MB a day
   with 4 validators instead of 1.15 GB.
 - The faucet limits claims per IP only.

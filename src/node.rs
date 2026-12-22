@@ -427,6 +427,7 @@ struct Node {
     store: Arc<crate::store::Store>,
     /// state also kept on disk (`--state-db`, mirror.rs)
     mirror: Option<crate::mirror::Mirror>,
+    space: crate::space::Watch,
     /// accounts, contract storage and code on disk only (`--low-memory`)
     low_memory: bool,
     snapshot_every: u64,
@@ -1363,9 +1364,12 @@ impl Node {
                 self.submit_own(TxKind::Unjail);
             }
         }
+        let now = Instant::now();
+        if let Some(w) = self.space.look(now) {
+            self.log(w);
+        }
         // timers
         let h = self.next_height();
-        let now = Instant::now();
         let mut due: Vec<(Timeout, u32)> = vec![];
         self.timers.retain(|(at, k, r)| {
             if *at <= now {
@@ -1900,6 +1904,7 @@ impl Node {
                         "write_slowest_ms": ms(m.times.write_slowest),
                         "waited_ms": ms(m.times.waited),
                     })),
+                    "disk_free_mb": self.space.free.map(|b| b >> 20),
                     "avg_block_ms": avg_block_ms,
                     "faucet": self.faucet.as_ref().map(|f| serde_json::json!({
                         "address": hex::encode(f.address()),
@@ -2287,7 +2292,12 @@ pub(crate) fn set_aside_tail(data: &Path, path: &Path, from: u64, name: &str) {
     })();
     match res {
         Ok(n) => println!("set aside {n} bytes cut from {name} in {}", to.display()),
-        Err(e) => storage_fatal("copying to quarantine/ (nothing was cut)", e),
+        Err(e) => {
+            // the part that was written is a copy, and what it is of is still in place; left there, every
+            // start on a full disk would take the space that was freed for it
+            let _ = fs::remove_file(&to);
+            storage_fatal("copying to quarantine/ (nothing was cut)", e)
+        }
     }
 }
 
@@ -3206,6 +3216,7 @@ pub fn run(dir: &Path, mut o: NodeOpts) {
         .map(|v| (v.validator, v.clone()))
         .collect();
     let chain_tip_round = chain.tip().votes.first().map(|v| v.round).unwrap_or(0);
+    let space = crate::space::Watch::new(&data);
     let mut n = Node {
         name: o.key.clone(),
         me,
@@ -3218,6 +3229,7 @@ pub fn run(dir: &Path, mut o: NodeOpts) {
         data,
         store,
         mirror,
+        space,
         // a snapshot is the whole state in one piece; the state on disk takes its place
         snapshot_every: if o.low_memory { 0 } else { o.snapshot_every },
         low_memory: o.low_memory,

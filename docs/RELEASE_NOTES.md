@@ -12,6 +12,9 @@ Not audited. Consensus, block encoding and wire format unchanged.
 - **Opening the state file (step 5c)** no longer reads all of it, so a start takes the same time whatever its size. A
   panic of redb on a broken file is treated as damage: the file is set aside and the state written again, instead of
   the node crashing at every start. 400 kinds of damage tested, never a wrong value.
+- **Full disk (F53, Low):** a start on a full disk could leave unfinished copies in `quarantine/` that took the space
+  freed for it. Fixed. The node now warns below 2 GiB of free space, and `/api/status` shows `disk_free_mb`. New
+  test `tests/disk_full.sh` fills a validator's disk under load: 26 of 26 times it stopped cleanly and went on later.
 - **Contract unit tests** now execute every block a second time on a chain with its state on disk.
 - `/api/contract/<address>` has a new field `storage_listed`; when it is false, the entry fields are null or empty.
 
