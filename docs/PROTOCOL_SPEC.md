@@ -1,6 +1,6 @@
-# qchain protocol specification (v0.21.3)
+# qchain protocol specification (v0.22.0)
 
-Status: describes what qchain v0.21.3 does, so that an auditor can check the code against it and another
+Status: describes what qchain v0.22.0 does, so that an auditor can check the code against it and another
 team could write a compatible client. Not audited. Where this document and the code disagree, the code
 is what runs today and the disagreement is a bug to report.
 

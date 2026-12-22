@@ -1,4 +1,4 @@
-# Node storage (v0.21.3)
+# Node storage (v0.22.0)
 
 This file covers what a qchain node keeps on disk, what it trusts at start, how to migrate and roll
 back, and what is still planned. The approved long-term design is a block log, a database and node
@@ -154,14 +154,14 @@ wire format do not change: a node with state on disk and one with it in memory m
 
 | Step | What | Status |
 |---|---|---|
-| 1 | The Merkle trees, account records and public keys on disk (`src/statedb.rs`), tested against the in-memory trees | Done, on `main` |
-| 2 | Accounts written to disk by a running node next to the in-memory state (off by default), comparing the two roots at every block | Done, on `main`: `--state-db`. **The node still decides everything from memory** |
-| 3 | Contracts, code and contract storage the same way; also validators, delegations, reward and signing records, and the rest of what the state root covers | Done, on `main`, same option |
-| 4 | Start from the state on disk without a snapshot or replay; catch up after a crash; `db verify` for it; crash and simulated power-cut tests; compact parent proof | Done, on `main`, same option |
-| 5a | Accounts on disk only, read when needed; measured with 1M accounts | Done, on `main`: `--low-memory`, off by default, experimental |
-| 5b | Contract storage and code the same way | Done, on `main`, same option |
-| 5c | Open the file without reading all of it, whatever its size; a panic of redb on a broken file is damage, not a crash loop | Done, on `main` |
-| 5d | Long runs, Windows, a release. Making it the default waits for a gas price for reads (O26) | Two-hour run with faults and the Windows laptop done (BENCHMARKS.md); a release open |
+| 1 | The Merkle trees, account records and public keys on disk (`src/statedb.rs`), tested against the in-memory trees | Done, v0.21.3 |
+| 2 | Accounts written to disk by a running node next to the in-memory state (off by default), comparing the two roots at every block | Done, v0.21.3: `--state-db`. **The node still decides everything from memory** |
+| 3 | Contracts, code and contract storage the same way; also validators, delegations, reward and signing records, and the rest of what the state root covers | Done, v0.21.3, same option |
+| 4 | Start from the state on disk without a snapshot or replay; catch up after a crash; `db verify` for it; crash and simulated power-cut tests; compact parent proof | Done, v0.21.3, same option |
+| 5a | Accounts on disk only, read when needed; measured with 1M accounts | Done, v0.22.0: `--low-memory`, off by default, experimental |
+| 5b | Contract storage and code the same way | Done, v0.22.0, same option |
+| 5c | Open the file without reading all of it, whatever its size; a panic of redb on a broken file is damage, not a crash loop | Done, v0.22.0 |
+| 5d | Long runs, Windows, a release. Making it the default waits for a gas price for reads (O26) | Two-hour run with faults and the Windows laptop done (BENCHMARKS.md); v0.22.0 |
 
 ### Step 1: what is stored
 

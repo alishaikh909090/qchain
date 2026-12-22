@@ -20,6 +20,21 @@ use std::sync::Arc;
 pub const FILE: &str = "trees.redb";
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
 
+enum Stored {
+    Nothing,
+    Older,
+    This(Box<StateMeta>),
+}
+
+/// `StateMeta` as v0.21.3 wrote it, without the sum of the balances. Only to tell it from damage.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct MetaV0213 {
+    pub height: u64,
+    pub keys: u64,
+    pub rest: Vec<u8>,
+    pub parent: Option<crate::mirror::Parent>,
+}
+
 pub struct StateFile {
     dir: PathBuf,
     db: Database,
@@ -85,20 +100,37 @@ impl StateFile {
         Ok(w)
     }
 
-    /// What the stored state is of; `None` if there is none, or not all of it.
+    /// What the stored state is of; `None` if there is none, or not all of it, or if v0.21.3 wrote it
+    /// (`older`): then it is written again, like one that is missing.
     pub fn meta(&self) -> Result<Option<StateMeta>, StateErr> {
+        Ok(match self.stored()? {
+            Stored::This(m) => Some(*m),
+            Stored::Nothing | Stored::Older => None,
+        })
+    }
+
+    /// The stored state is in the layout of v0.21.3, which this version does not use.
+    pub fn older(&self) -> bool {
+        matches!(self.stored(), Ok(Stored::Older))
+    }
+
+    fn stored(&self) -> Result<Stored, StateErr> {
         guard(|| {
             let r = self.db.begin_read().map_err(io)?;
             let t = match r.open_table(META) {
                 Ok(t) => t,
-                Err(redb::TableError::TableDoesNotExist(_)) => return Ok(None),
+                Err(redb::TableError::TableDoesNotExist(_)) => return Ok(Stored::Nothing),
                 Err(e) => return Err(StateErr::Damaged(e.to_string())),
             };
             match t.get("state").map_err(io)? {
-                None => Ok(None),
-                Some(v) => crate::codec::from_slice(v.value())
-                    .map(Some)
-                    .map_err(|_| StateErr::Damaged("what it is of cannot be decoded".into())),
+                None => Ok(Stored::Nothing),
+                Some(v) => match crate::codec::from_slice(v.value()) {
+                    Ok(m) => Ok(Stored::This(Box::new(m))),
+                    Err(_) if crate::codec::from_slice::<MetaV0213>(v.value()).is_ok() => {
+                        Ok(Stored::Older)
+                    }
+                    Err(_) => Err(StateErr::Damaged("what it is of cannot be decoded".into())),
+                },
             }
         })
     }
@@ -117,6 +149,13 @@ impl StateFile {
     }
     pub fn recent_code(&self) -> Arc<Recent> {
         self.code.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn put_raw_meta(&self, bytes: &[u8]) {
+        let w = self.begin().unwrap();
+        w.open_table(META).unwrap().insert("state", bytes).unwrap();
+        w.commit().unwrap();
     }
 
     /// Forget the stored state and start every tree empty.

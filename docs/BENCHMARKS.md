@@ -560,6 +560,21 @@ The gain should be larger with more cores (at most 8 are used); that was not mea
 **The last release and this build in one network:** 25 minutes, 32 faults, 964 blocks, val3 running the released v0.21.3
 (`B3=`), the others build `22b9842`: no failure, no block differs, all four chains re-executed clean, each by its own build.
 
+## Small servers: 512 MiB for each validator (2026-12-23)
+
+`tests/small_memory.sh`: four validators on one 2-core machine, each held to 512 MiB by a cgroup (file cache included, no
+swap), 380,003 accounts in genesis, 5,056 transfers, both `--low-memory` nodes killed and started again, 5,056 more.
+
+| Process memory, MiB | Normal (two nodes) | `--low-memory` (two nodes) |
+|---|---|---|
+| After the first start | 216, 218 | 110, 110 (peak 266: the genesis state is built in memory once) |
+| After the first load | 262, 253 | 201, 201 |
+| After the kill and restart | not restarted | 43, 43 (peak 212 while loading) |
+| After the second load | 293, 297 | 136, 138 (peak 212) |
+
+None was stopped by the memory limit, all four ended level, `db verify` clean, about 125 transactions a second.
+Not covered: a real server, 2 to 4 GB with a state that fills it, contracts with much storage under such a limit.
+
 ## Does a block wait for its state? (2026-12-22)
 
 `state_db_bench --pace 1000`: a block a second for 60 seconds, 200,000 entries stored at the start. "Block's own

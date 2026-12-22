@@ -412,7 +412,15 @@ pub fn verify(dir: &Path, key: &str, deep: bool) -> Result<usize, String> {
         Err(e) => Err(StateErr::Damaged(e.to_string())),
     };
     let mut on_disk = match checked {
-        Ok(None) => None,
+        Ok(None) => {
+            if matches!(&state_file, Ok(Some(f)) if f.older()) {
+                println!(
+                    "state-db: written by v0.21.3 and not used by this version, so not checked; the next \
+                     start with --state-db or --low-memory writes it again from the blocks"
+                );
+            }
+            None
+        }
         Ok(Some(v)) => {
             println!(
                 "state-db: state of block {}, every record checked: {}; state root {}",

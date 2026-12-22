@@ -354,6 +354,7 @@ impl Mirror {
             )
         };
         let why = match file.meta()? {
+            None if file.older() => "the stored state is in the layout of v0.21.3".to_string(),
             None => "none stored yet".to_string(),
             Some(m) if m.height != height => format!("the stored state is of block {}", m.height),
             Some(m) => match stored_root(file, &m.rest) {
@@ -1134,6 +1135,25 @@ mod tests {
             if let Ok(l) = load(&s) {
                 assert_ne!(l.unwrap().parent_root, state_root(&before), "case {i}");
             }
+        }
+        // one that v0.21.3 wrote is not damage, and is not used: it is written again. A cut one is damage
+        for parent in [good.parent.clone(), None] {
+            let old = crate::statefile::MetaV0213 {
+                height: good.height,
+                keys: good.keys,
+                rest: good.rest.clone(),
+                parent,
+            };
+            let old = crate::codec::to_vec(&old).unwrap();
+            s.put_raw_meta(&old[..old.len() - 1]);
+            assert!(s.meta().is_err() && !s.older());
+            s.put_raw_meta(&old);
+            assert!(s.older() && s.meta().unwrap().is_none());
+            assert!(load(&s).unwrap().is_none() && verify(&s).unwrap().is_none());
+            let (_, what) = Mirror::open(&s, Some(&before), &now, 91).unwrap();
+            assert!(what.contains("layout of v0.21.3"), "{what}");
+            assert_eq!(s.meta().unwrap().unwrap().height, 91);
+            check_load(&s, &before, &now, 91);
         }
         s.write([], Some(&good)).unwrap();
         check_load(&s, &before, &now, 91);

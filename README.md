@@ -1,4 +1,4 @@
-# qchain: post-quantum proof-of-stake L1 prototype (v0.21.3)
+# qchain: post-quantum proof-of-stake L1 prototype (v0.22.0)
 
 > Research prototype. **Not audited, not production-ready.** Read `docs/SECURITY.md` for assumptions and known limitations before relying on anything here.
 
@@ -70,6 +70,7 @@ Closes the long-range attack: old validators who unstaked could secretly sign a 
     bash tests/state_db.sh            # state also on disk (--state-db, experimental): live network, contracts, restarts, kills, deep verify
     bash tests/storage_roles.sh       # validators without indexes finalize; db rebuild reproduces the indexes
     OLD=<v0.19.2 binary> bash tests/legacy_bigchain.sh   # ~550 MB protocol-2 chain: migrate, verify, export back, on copies
+    sudo bash tests/small_memory.sh           # four validators with 512 MiB of memory each, normal and --low-memory
     sudo MODE=--low-memory bash tests/disk_full.sh  # a validator whose disk fills up under load, again and again
     HOURS=3 python3 tests/soak.py OUT          # hours of load with kills, pauses and damaged files; all chains re-executed after
     sudo CUTS=90 bash tests/storage_powercut.sh   # simulated power cuts on a custom FUSE fs (Linux only; not real hardware): docs/POWER_LOSS.md
@@ -106,15 +107,29 @@ Manual:
     qchain unstake    --dir net --node 127.0.0.1:9100 --from dave --amount 50000
     qchain equivocate --dir net --node 127.0.0.1:9100 --key val3   # demo: get slashed
 
+## Two ways to run a node
+
+| | Normal (the default) | `qchain node --low-memory ...` |
+|---|---|---|
+| For | validators with enough memory; the fastest | small servers and a large state |
+| Accounts, contract storage and code | in memory | on disk, read when needed and checked up to the state root |
+| Memory for 1M accounts / 1M contract entries, without caches | 731 / 424 MiB | 78 / 78 MiB |
+| Status | the usual way, tested longest (still an unaudited prototype) | **experimental, off by default**, protocol 3 only |
+
+Both follow the same rules and work together in one network; a node can change from one to the other at any start. In a test each
+of four validators had 512 MiB in all, with 380,000 accounts and under load: both ways ran (`tests/small_memory.sh`). Not tried yet:
+a real rented server. Do not use `--low-memory` for a validator of a chain where strangers can deploy contracts: a
+block full of storage reads can take it seconds (AUDIT_PREP O26). It stays off by default until that is solved and its tests are complete.
+
 ## Protocol specification
 
 `docs/PROTOCOL_SPEC.md`: encoding, transactions, state transition, block validity, consensus, handshake, storage, anchoring and constants, for auditors and for anyone writing another client. `docs/test-vectors.json` holds conformance vectors; the Rust code reproduces them and `wallet-src/vectors_check.mjs` recomputes them from the spec with independent JavaScript libraries (`cd wallet-src && node vectors_check.mjs`).
 
 ## Fuzzing
 
-Six libFuzzer targets in `fuzz/` attack everything the node reads from outside: block/transaction/message
+Eight libFuzzer targets in `fuzz/` attack everything the node reads from outside: block/transaction/message
 decoding, Bitcoin SPV proofs, anchor parsing, the state machine (supply and staking invariants), the
-encrypted P2P handshake, and smart contracts (arbitrary WebAssembly and call sequences). About 187 million
+encrypted P2P handshake, stored block records, the state on disk, and smart contracts (arbitrary WebAssembly and call sequences). About 187 million
 executions, 0 crashes (Dec 2026; details and limits in docs/AUDIT_PREP.md). Run them with `fuzz/run-all.sh` (needs `cargo install cargo-fuzz`; on stable Rust the
 script sets `RUSTC_BOOTSTRAP=1`).
 
@@ -138,7 +153,7 @@ Full internal pre-audit review, fixed and open findings: docs/AUDIT_PREP.md
 - Contracts (protocol 3): gas table benchmarked on one machine only
 - Consensus: lock violations (amnesia) are not slashable; large validator sets need vote aggregation (full list in docs/SECURITY.md)
 - Blocks are capped at 1,000 txs by consensus (honest leaders propose at most 300). Load and fault tests so far ran all validators on one 2-core machine; see docs/BENCHMARKS.md
-- State and explorer indexes are still in memory and grow with the chain (blocks are served from disk since v0.20; plan in docs/STORAGE.md); vote bandwidth grows with validators² (AUDIT_PREP.md O16, O17)
+- By default the state is in memory and grows with accounts and contracts (`--low-memory` is experimental; docs/STORAGE.md); vote bandwidth grows with validators² (AUDIT_PREP.md O16, O17)
 - The running laptop testnet has one operator; the path to an independently operated testnet is docs/TESTNET_PLAN.md
 - Signatures are still 3.3 KB each; see COMPRESSION.md (votes now stored once; next ML-DSA-44, Falcon, then STARK aggregation)
 

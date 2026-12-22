@@ -1,8 +1,10 @@
 # Release notes
 
-## Unreleased (on main after v0.21.3) — state on disk, no protocol change
+## v0.22.0 — accounts and contracts on disk (experimental), faster block checks (no protocol change)
 
-Not audited. Consensus, block encoding and wire format unchanged.
+Not audited. Consensus rules, block encoding and wire format are unchanged; v0.22.0 nodes run together with
+v0.21.x nodes, and no migration is needed from v0.21.x. The new storage mode is off by default. A node
+started without new options works as before, only checks signatures in parallel and warns about disk space.
 
 - **`--low-memory` (Phase 2 steps 5a and 5b, off by default, experimental, protocol 3):** the node keeps accounts, contract
   storage and contract code on disk only and reads them when needed, each read checked up to the state root. With 1M
@@ -23,7 +25,18 @@ Not audited. Consensus, block encoding and wire format unchanged.
   checks passed (small chain, 41 blocks).
 - **Long run:** `tests/soak.py`, two hours of load with 83 faults (kills, freezes, damaged state files): no failure, all
   four chains re-executed and equal.
+- **Two ways to run a node** are now described in the README: normal (default) and `--low-memory`. Both ran with 512 MiB of
+  memory per validator, 380,000 accounts and load (`tests/small_memory.sh`).
+- **State files of v0.21.3 (`--state-db`)** have an older layout. v0.22.0 recognises it and writes the state again from the
+  blocks at the first start; going back to v0.21.3 does the same. Checked in both directions on a node folder with
+  49,080 transactions; nothing else in the folder changes.
 - **Contract unit tests** now execute every block a second time on a chain with its state on disk.
+- **Tests for this release:** 151 unit tests (release and debug), clippy, selftest, `cargo audit`, NIST and JavaScript
+  vectors, wallet bundle and contract builds identical; all ten live network scripts, `net_faults.py` (all gating
+  checks; the old count in check B reported 14 of 15 blocks), storage crash 23/23 (32/32 with `--low-memory`), roles 12/12,
+  corruption 33/33, 40 random kills with `--low-memory`, 30 simulated power cuts, `state_db.sh` 27/27 and 29/29, full disk;
+  eight fuzz targets for 3 minutes each, no crash. The last check of the Windows laptop was on the build before the
+  v0.21.3 state file fix. Not rerun: legacy storage migration, the wallet's browser test.
 - `/api/contract/<address>` has a new field `storage_listed`; when it is false, the entry fields are null or empty.
 
 ## v0.21.3 — consensus restart fix, experimental state on disk (no protocol change)
