@@ -61,15 +61,17 @@ function txRows(txs, me) {
 }
 /** − for what an address paid, + for what it got */
 const sign = (t, me) => me && amountOf(t.kind) !== null ? (t.from === me ? (toOf(t.kind) === me ? '' : '−') : '+') : '';
+const phone = matchMedia('(max-width: 760px)');
 /** A table; on a phone the same as rows. */
 function txTable(list, me) {
-  return `<div class="scroll wide"><table><thead><tr><th>Transaction</th><th>What</th><th>From</th><th>To</th><th class="num">Coins</th><th class="num opt">Block</th><th class="num opt">When</th></tr></thead>
+  if (phone.matches) return `<div class="rows">${txRows(list, me)}</div>`;
+  return `<div class="scroll"><table><thead><tr><th scope="col">Transaction</th><th scope="col">What</th><th scope="col">From</th><th scope="col">To</th><th scope="col" class="num">Coins</th><th scope="col" class="num opt">Block</th><th scope="col" class="num opt">When</th></tr></thead>
   <tbody>${list.map((t) => {
     const amt = amountOf(t.kind), to = toOf(t.kind), here = '<span class="muted">this address</span>';
     return `<tr><td>${txl(t.id, 8, 4)}</td><td>${esc(typeName(t.kind))}</td><td>${t.from === me ? here : who(t.from)}</td>
       <td>${to ? (to === me ? here : who(to, isContract(t.kind))) : '<span class="muted">–</span>'}</td>
       <td class="num">${amt !== null ? sign(t, me) + fmt(amt) : '–'}</td><td class="num opt">${blk(t.height)}</td><td class="num muted opt">${esc(ago(t.time))}</td></tr>`;
-  }).join('')}</tbody></table></div><div class="rows narrow">${txRows(list, me)}</div>`;
+  }).join('')}</tbody></table></div>`;
 }
 const pager = (l) => `<div class="pager">${l.map(([text, href]) => `<a class="btn small" ${href ? `href="${href}"` : 'aria-disabled="true"'}>${text}</a>`).join('')}</div>`;
 const kv = (rows) => `<dl class="kv">${rows.filter(Boolean).map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>`;
@@ -98,7 +100,7 @@ const pages = {
     const newer = before && status && +before <= status.height ? `#/blocks?before=${Math.min(status.height + 1, +before + 25)}` : null;
     return `<div class="title"><h1 class="grow">Blocks</h1>${pager([['Newest', '#/blocks'], ['Newer', newer], ['Older', bottom > 0 ? `#/blocks?before=${bottom}` : null]])}</div>
     <section class="panel"><div class="scroll"><table>
-      <thead><tr><th>Block</th><th>When</th><th>Proposed by</th><th class="num">Transactions</th><th class="num opt">Size</th><th class="num opt">Signed by</th></tr></thead>
+      <thead><tr><th scope="col">Block</th><th scope="col">When</th><th scope="col">Proposed by</th><th scope="col" class="num">Transactions</th><th scope="col" class="num opt">Size</th><th scope="col" class="num opt">Signed by</th></tr></thead>
       <tbody>${list.map((b) => `<tr><td>${blk(b.height)}</td><td class="muted">${esc(ago(b.time))}</td><td>${b.height ? who(b.proposer) : '<span class="muted">first block</span>'}</td>
         <td class="num">${fmt(b.txs)}</td><td class="num opt">${fmt(Math.ceil(b.bytes / 1024))} KB</td><td class="num opt">${b.votes || '–'}</td></tr>`).join('')}</tbody>
     </table></div></section>`;
@@ -116,17 +118,17 @@ const pages = {
     const turns = recent.filter((b) => b.height).reverse();
     return `<div class="title"><div class="grow"><h1>Validators</h1><p class="muted" style="margin-top:8px;max-width:64ch">They take turns proposing blocks. A block is final when validators with more than two thirds of the ${fmt(v.total_stake)} staked coins have signed it.</p></div></div>
     <section class="panel"><div class="scroll"><table>
-      <thead><tr><th>Validator</th><th>State</th><th>Share of votes</th><th class="num">Staked</th><th class="num opt">From others</th><th class="num opt">Commission</th><th class="opt">Whose turn it was, last ${turns.length} blocks</th><th class="num">Missed</th></tr></thead>
+      <thead><tr><th scope="col">Validator</th><th scope="col">State</th><th scope="col">Share of votes</th><th scope="col" class="num">Staked</th><th scope="col" class="num opt">From others</th><th scope="col" class="num opt">Commission</th><th scope="col" class="opt">Whose turn it was, last ${turns.length} blocks</th><th scope="col" class="num">Missed</th></tr></thead>
       <tbody>${list.map((x) => `<tr><td>${who(x.address)}</td><td>${stateTag(x.status)}</td>
         <td><span class="who"><span class="meter"><i style="width:${Math.min(100, x.power_pct).toFixed(1)}%"></i></span>${x.power_pct.toFixed(1)}%</span></td>
         <td class="num">${fmt(x.stake)}</td><td class="num opt">${x.delegated ? fmt(x.delegated) : '–'}</td><td class="num opt">${(x.commission_bps / 100).toFixed(0)}%</td>
         <td class="opt"><span class="turns" title="Proposed ${fmt(x.proposed_recent || 0)} of the last ${fmt(v.recent_window || 0)} blocks">${turns.map((b) => `<i${b.proposer === x.address ? ' class="y"' : ''}></i>`).join('')}</span></td><td class="num">${fmt(x.missed)}</td></tr>`).join('')}</tbody>
     </table></div></section>
     ${v.delegations && v.delegations.length ? `<section class="panel"><header><h2>Delegations</h2></header><div class="scroll"><table>
-      <thead><tr><th>From</th><th>To validator</th><th class="num">Coins</th></tr></thead>
+      <thead><tr><th scope="col">From</th><th scope="col">To validator</th><th scope="col" class="num">Coins</th></tr></thead>
       <tbody>${v.delegations.map((d) => `<tr><td>${who(d.delegator)}</td><td>${who(d.validator)}</td><td class="num">${fmt(d.amount)}</td></tr>`).join('')}</tbody></table></div></section>` : ''}
     ${v.unbonding && v.unbonding.length ? `<section class="panel"><header><h2>Coins on their way back</h2></header><div class="scroll"><table>
-      <thead><tr><th>Owner</th><th class="num">Coins</th><th class="num">Free at block</th></tr></thead>
+      <thead><tr><th scope="col">Owner</th><th scope="col" class="num">Coins</th><th scope="col" class="num">Free at block</th></tr></thead>
       <tbody>${v.unbonding.map((u) => `<tr><td>${who(u.owner)}</td><td class="num">${fmt(u.amount)}</td><td class="num">${blk(u.release)}</td></tr>`).join('')}</tbody></table></div></section>` : ''}`;
   },
 
@@ -193,7 +195,7 @@ const pages = {
   async faucet() {
     if (!status || !status.faucet) return `<div class="note">This node gives no test coins.</div>`;
     return `<div class="title"><div class="grow"><h1>Free test coins</h1><p class="muted" style="margin-top:8px;max-width:64ch">${fmt(status.faucet.amount)} coins for trying things out. They have no value. No address yet? <a href="/wallet">Make one in the wallet</a>: the key is made in your browser and stays there.</p></div></div>
-    <section class="panel"><form class="ask" id="fa" style="grid-template-columns:1fr auto;border-top:0"><input id="fa-a" placeholder="Your address" spellcheck="false" autocomplete="off" aria-label="Your address"><button class="btn go">Send me ${fmt(status.faucet.amount)} coins</button></form><div class="answer" id="fa-out" role="status"></div></section>`;
+    <section class="panel"><form class="ask" id="fa" style="grid-template-columns:1fr auto;border-top:0"><input id="fa-a" name="address" placeholder="Your address, 64 characters" spellcheck="false" autocomplete="off" aria-label="Your address"><button class="btn go">Send me ${fmt(status.faucet.amount)} coins</button></form><div class="answer" id="fa-out" role="status"></div></section>`;
   },
 };
 
@@ -253,8 +255,9 @@ async function route() {
   const parts = path.split('/').filter(Boolean);
   const name = parts[0] || 'home';
   const page = Object.hasOwn(pages, name) && pages[name];
-  document.querySelectorAll('#nav a[data-p]').forEach((a) => a.classList.toggle('on', a.dataset.p === name));
+  document.querySelectorAll('#nav a[data-p]').forEach((a) => { const on = a.dataset.p === name; a.classList.toggle('on', on); if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
   $('band').classList.toggle('slim', name !== 'home');
+  $('tip').setAttribute('aria-level', name === 'home' ? 1 : 2); // elsewhere the page has its own heading
   if (name === 'home') refreshTop();
   let html;
   try {
@@ -299,6 +302,8 @@ document.addEventListener('keydown', (e) => {
 });
 
 window.addEventListener('hashchange', route);
+phone.addEventListener('change', route);
+$('skip').onclick = (e) => { e.preventDefault(); main.focus(); main.scrollIntoView(); }; // the address after # names a page here
 (async () => {
   await Promise.all([refreshTop(), loadNames()]);
   route();

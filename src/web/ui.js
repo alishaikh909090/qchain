@@ -70,7 +70,10 @@ const LOGO = `<svg width="30" height="30" viewBox="0 0 64 64" aria-hidden="true"
 
 /* light or dark: the visitor's choice, else the system's */
 const system = matchMedia('(prefers-color-scheme: dark)');
-const setTheme = () => { document.documentElement.dataset.theme = store.get('qchain.theme') || (system.matches ? 'dark' : 'light'); };
+const setTheme = () => {
+  const t = document.documentElement.dataset.theme = store.get('qchain.theme') || (system.matches ? 'dark' : 'light');
+  document.querySelector('meta[name=theme-color]').content = t === 'dark' ? '#06191d' : '#e8efed';
+};
 setTheme();
 system.addEventListener('change', setTheme);
 document.addEventListener('DOMContentLoaded', () => {

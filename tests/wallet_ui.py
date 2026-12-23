@@ -31,9 +31,10 @@ with sync_playwright() as pw:
     p.click("#b-send"); p.wait_for_selector("#cf[open]"); p.click("#cf-yes"); waitf(p,"document.getElementById('m-act').className.includes('ok')",timeout=30000); print(p.inner_text("#m-act")); assert api("account/"+"ab"*32)["balance"]==1250
     v=api("validators")["validators"][0]["address"]
     p.fill("#s-to",v); p.fill("#s-amt","99999999"); p.click("#b-send"); waitf(p,"document.getElementById('m-act').className.includes('bad')"); print(p.inner_text("#m-act"))
+    p.fill("#s-to","12"); p.focus("#s-amt"); p.keyboard.press("Enter"); waitf(p,"document.activeElement.id==='s-to' && document.getElementById('m-act').className.includes('bad')"); p.fill("#s-to",v)
     p.click("#b-max"); print("all:",p.input_value("#s-amt")); p.fill("#s-to",""); p.fill("#s-amt","")
     p.click("[data-t=deleg]"); p.fill("#d-amt","500"); p.click("#b-deleg"); p.wait_for_selector("#cf[open]"); p.click("#cf-yes"); waitf(p,"document.getElementById('m-act').className.includes('bad')"); print(p.inner_text("#m-act")); p.fill("#d-amt","1500"); p.click("#b-deleg"); p.wait_for_selector("#cf[open]"); p.click("#cf-yes"); waitf(p,"document.getElementById('m-act').className.includes('ok')",timeout=30000); print(p.inner_text("#m-act")); p.wait_for_timeout(800); s("earn"); assert api("account/"+me)["delegations"][0]["amount"]==1500
-    p.click("[data-t=receive]"); p.wait_for_timeout(200); s("receive")
+    p.focus("#tab-deleg"); p.keyboard.press("ArrowLeft"); assert p.evaluate("document.activeElement.id")=="tab-receive" and p.url.endswith("#receive"); p.wait_for_timeout(200); s("receive")
     import cv2, numpy as np; im=cv2.resize(cv2.imdecode(np.frombuffer(p.locator("#qr svg").screenshot(),np.uint8),1),None,fx=3,fy=3,interpolation=cv2.INTER_NEAREST); t=cv2.QRCodeDetector().detectAndDecode(cv2.copyMakeBorder(im,60,60,60,60,cv2.BORDER_CONSTANT,value=(255,255,255)))[0]; assert t==me; print("QR code reads back as the address")
     p.click("#addr-copy button"); assert p.evaluate("navigator.clipboard.readText()")==me
     p.click("[data-t=contract]"); p.wait_for_timeout(200); s("contract")

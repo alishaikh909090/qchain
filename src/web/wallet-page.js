@@ -48,7 +48,6 @@ $('b-doimport').onclick = async () => { try { await finish(Q.wordsToSeed($('imp'
 $('b-unlock').onclick = async () => {
   try { say('m-unlock', 'Opening…'); seed = await Q.openSeed(vault(), $('upw').value); $('upw').value = ''; say('m-unlock', ''); await enter(); } catch (e) { seed = null; say('m-unlock', e.message === 'wrong password' ? 'That is not the password.' : sentence(e.message), 'bad'); }
 };
-$('upw').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('b-unlock').click(); });
 const remove = () => { if (confirm('Remove this wallet from this browser? Only your 24 words can bring it back.')) { store.del('qchain.vault'); lock(); } };
 $('b-forget').onclick = $('b-remove').onclick = remove;
 $('b-lock').onclick = lock;
@@ -73,18 +72,31 @@ $('b-phrase').onclick = async () => {
 /* ---------- tabs ---------- */
 const TABS = ['send', 'receive', 'deleg', 'stake', 'contract', 'safety'];
 function tab(t) {
-  document.querySelectorAll('#tabs button').forEach((x) => x.classList.toggle('on', x.dataset.t === t));
+  document.querySelectorAll('#tabs button').forEach((x) => { const on = x.dataset.t === t; x.classList.toggle('on', on); x.setAttribute('aria-selected', on); x.tabIndex = on ? 0 : -1; if (on) x.scrollIntoView({block: 'nearest', inline: 'nearest'}); });
+  history.replaceState(null, '', t === 'send' ? location.pathname : '#' + t); // a link can open a tab
   for (const x of TABS) $('t-' + x).classList.toggle('hide', x !== t);
   if (t !== 'safety') { $('phrase').innerHTML = ''; $('phrase').classList.add('hide'); $('b-phrase').textContent = 'Show my 24 words'; }
   say('m-act', '');
 }
 document.querySelectorAll('#tabs button').forEach((b) => { b.onclick = () => tab(b.dataset.t); });
+$('tabs').onkeydown = (e) => {
+  const i = TABS.indexOf(e.target.dataset.t), to = {ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: -1}[e.key];
+  if (i < 0 || to === undefined) return;
+  e.preventDefault(); const t = TABS.at(to % TABS.length); tab(t); $('tab-' + t).focus();
+};
+/* Enter in a field does what the main button beside it does */
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter' || e.target.tagName !== 'INPUT' || /checkbox|file/.test(e.target.type) || e.target.closest('dialog,details')) return;
+  const b = e.target.closest('.stack, .panel').querySelector('.btn.go'); if (b) { e.preventDefault(); b.click(); }
+});
 document.querySelectorAll('[data-tab]').forEach((b) => { b.onclick = () => { tab(b.dataset.tab); $('tabs').scrollIntoView({block: 'nearest'}); }; });
 
 /* ---------- sending ---------- */
-const whole = (s, zero) => {
-  const n = Number(String(s).replace(/[, ]/g, '') || (zero ? 0 : NaN));
-  if (!Number.isSafeInteger(n) || n < 0 || (n === 0 && !zero)) throw new Error('Enter a whole number of coins.');
+/** An error that belongs to one field: the cursor goes there. */
+const wrong = (id, text) => { const e = new Error(text); e.field = id; return e; };
+const whole = (id, zero) => {
+  const n = Number($(id).value.replace(/[, ]/g, '') || (zero ? 0 : NaN));
+  if (!Number.isSafeInteger(n) || n < 0 || (n === 0 && !zero)) throw wrong(id, 'Enter a whole number of coins.');
   return n;
 };
 /** Shows what is about to be signed. Nothing is signed before this is answered with yes. */
@@ -126,7 +138,7 @@ async function settle(t, done) {
   say('m-act', 'Sent, but no block has it yet. Look at your activity in a moment.'); refresh();
   return false;
 }
-const act = (f) => async () => { try { await f(); } catch (e) { say('m-act', sentence(e.message), 'bad'); } };
+const act = (f) => async () => { try { await f(); } catch (e) { say('m-act', sentence(e.message), 'bad'); if (e.field) $(e.field).focus(); } };
 
 let looked = 0;
 $('s-to').oninput = async () => {
@@ -141,21 +153,21 @@ async function isKnown(a) {
   try { const x = await api('/api/account/' + a); return x.balance > 0 || x.nonce > 0 || x.has_pubkey || x.stake > 0; } catch { return true; }
 }
 const left = () => {
-  try { const a = whole($('s-amt').value); const r = acct.balance - a - FEE; $('s-left').textContent = r < 0 ? `That is more than you have. With the fee it needs ${fmt(a + FEE)}.` : `The network takes 1 coin. You keep ${fmt(r)}.`; } catch { $('s-left').textContent = 'The network takes 1 coin for each transaction.'; }
+  try { const a = whole('s-amt'); const r = acct.balance - a - FEE; $('s-left').textContent = r < 0 ? `That is more than you have. With the fee it needs ${fmt(a + FEE)}.` : `The network takes 1 coin. You keep ${fmt(r)}.`; } catch { $('s-left').textContent = 'The network takes 1 coin for each transaction.'; }
 };
 $('s-amt').oninput = left;
 $('b-max').onclick = () => { if (acct) { $('s-amt').value = fmt(Math.max(0, acct.balance - FEE)); left(); } };
 $('b-send').onclick = act(async () => {
   const to = clean('s-to');
-  if (!isAddr(to)) throw new Error('The address needs 64 characters, 0 to 9 and a to f.');
-  const a = whole($('s-amt').value), known = await isKnown(to);
+  if (!isAddr(to)) throw wrong('s-to', 'The address needs 64 characters, 0 to 9 and a to f.');
+  const a = whole('s-amt'), known = await isKnown(to);
   const t = await send({type: 'transfer', to, amount: a}, `Send ${plural(a, 'coin')}?`, [['Amount', fmt(a), true], ['To', party(to)]],
     {spends: a, warn: known ? '' : 'Nobody has used this address yet. If a letter is wrong, the coins are lost for good.', yes: 'Send it'});
   if (await settle(t, `You sent ${plural(a, 'coin')}.`)) { $('s-to').value = $('s-amt').value = ''; $('s-who').textContent = ''; left(); }
 });
 const simple = (button, input, type, title, done, spends, warn) => {
   $(button).onclick = act(async () => {
-    const a = whole($(input).value), v = $('d-val').value, d = type.endsWith('delegate');
+    const a = whole(input), v = $('d-val').value, d = type.endsWith('delegate');
     if (d && !v) throw new Error('There is no validator to choose.');
     const t = await send({type, amount: a, ...(d ? {validator: v} : {})}, title(plural(a, 'coin')), [['Amount', fmt(a), true], d && ['Validator', party(v)]], {spends: spends ? a : 0, warn});
     if (await settle(t, done(plural(a, 'coin')))) $(input).value = '';
@@ -184,12 +196,12 @@ $('b-faucet').onclick = async () => {
 
 /* ---------- contracts ---------- */
 const answer = (h, t) => !h ? 'nothing' : (h.length === 16 ? BigInt.asUintN(64, BigInt('0x' + h.match(/../g).reverse().join(''))).toLocaleString('en-US') + ' ' : '') + (t ? `“${t}” ` : '') + `(0x${h})`;
-const cAddr = () => { const a = clean('c-addr'); if (!isAddr(a)) throw new Error('The contract address needs 64 characters, 0 to 9 and a to f.'); return a; };
+const cAddr = () => { const a = clean('c-addr'); if (!isAddr(a)) throw wrong('c-addr', 'The contract address needs 64 characters, 0 to 9 and a to f.'); return a; };
 const cArgs = () => Q.encodeArgs($('c-args').value.split('\n'));
-const cGas = () => { const g = Number($('c-gas').value.replace(/[, ]/g, '')); if (!Number.isSafeInteger(g) || g <= 0 || g > Q.MAX_TX_GAS) throw new Error('Gas must be a number from 1 to ' + fmt(Q.MAX_TX_GAS) + '.'); return g; };
+const cGas = () => { const g = Number($('c-gas').value.replace(/[, ]/g, '')); if (!Number.isSafeInteger(g) || g <= 0 || g > Q.MAX_TX_GAS) throw wrong('c-gas', 'Gas must be a number from 1 to ' + fmt(Q.MAX_TX_GAS) + '.'); return g; };
 const toHex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
 async function wasm(id) {
-  const f = $(id).files[0]; if (!f) throw new Error('Choose a .wasm file first.');
+  const f = $(id).files[0]; if (!f) throw wrong(id, 'Choose a .wasm file first.');
   const code = new Uint8Array(await f.arrayBuffer());
   if (code.length > 65536) throw new Error('The file is too big: a contract may have 64 KB.');
   return [f.name, code];
@@ -211,8 +223,8 @@ $('b-view').onclick = act(async () => {
   say('m-act', r.ok ? 'Answer: ' + answer(r.return, r.return_text) : 'Failed: ' + r.error, r.ok ? 'ok' : 'bad');
 });
 $('b-call').onclick = act(async () => {
-  const c = cAddr(), method = $('c-meth').value.trim(), g = cGas(), a = whole($('c-amt').value, true), input = cArgs();
-  if (!method) throw new Error('Which method? Contracts name them, for example transfer.');
+  const c = cAddr(), method = $('c-meth').value.trim(), g = cGas(), a = whole('c-amt', true), input = cArgs();
+  if (!method) throw wrong('c-meth', 'Which method? Contracts name them, for example transfer.');
   receipt(await send({type: 'call', contract: c, method, input, amount: a, gas: g}, `Call ${method}?`, [a && ['Coins sent along', fmt(a), true], ['Contract', party(c, true)], $('c-args').value.trim() && ['Values', `<span class="mono">${esc($('c-args').value.trim())}</span>`], gasRow(g)], {fee: Q.gasFee(g), spends: a}), `Call of ${method}`);
 });
 $('b-deploy').onclick = act(async () => {
@@ -229,7 +241,7 @@ $('b-upgrade').onclick = act(async () => {
   receipt(await send({type: 'upgrade', contract: c, code, input: cArgs(), gas: g}, 'Replace the code?', [['Contract', party(c, true)], ['New file', esc(name)], ['Size', fmt(code.length) + ' bytes'], gasRow(g)], {fee: Q.gasFee(g)}), 'Upgrade to ' + name);
 });
 $('b-setadmin').onclick = act(async () => {
-  const c = cAddr(), a = clean('u-admin'); if (!isAddr(a)) throw new Error('The new admin\'s address needs 64 characters, 0 to 9 and a to f.');
+  const c = cAddr(), a = clean('u-admin'); if (!isAddr(a)) throw wrong('u-admin', 'The new admin\'s address needs 64 characters, 0 to 9 and a to f.');
   await mustBeAdmin(c);
   settle(await send({type: 'set_admin', contract: c, admin: a}, 'Hand over this contract?', [['Contract', party(c, true)], ['New admin', party(a)]], {warn: 'After this you can no longer change the contract. Only the new admin can.'}), 'The contract has a new admin.');
 });
@@ -276,7 +288,7 @@ async function enter() {
 $('field').innerHTML = mark(a, 290);
   $('addr-short').textContent = short(a, 8, 6); $('me-copy').innerHTML = copyBtn(a, 'Copy address');
   $('addr').textContent = a; $('addr-copy').innerHTML = `<button type="button" class="btn" data-copy="${a}">Copy address</button>`; $('qr').innerHTML = qrSvg(a);
-  $('more').href = '/#/address/' + a; say('m-top', ''); tab('send');
+  $('more').href = '/#/address/' + a; say('m-top', ''); tab(TABS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'send');
   const s = await api('/api/status'); chainId = s.chain_id;
   $('b-faucet').classList.toggle('hide', !s.faucet); if (s.faucet) $('b-faucet').textContent = `Get ${fmt(s.faucet.amount)} free test coins`;
   show('main'); lastUse = Date.now();
@@ -333,12 +345,8 @@ function qrSvg(text) {
   m.forEach((r, y) => r.forEach((v, x) => { if (v) d += `M${x} ${y}h1v1h-1z`; }));
   return `<svg viewBox="0 0 37 37" shape-rendering="crispEdges" role="img" aria-label="QR code of your address"><path fill="#0a2a2f" d="${d}"/></svg>`;
 }
-/* the first page: the stones of random addresses, one after another */
+/* the first page: stones of random addresses */
 const cut = () => { $('stones').innerHTML = mark(Array.from(crypto.getRandomValues(new Uint8Array(8)), (x) => x.toString(16).padStart(2, '0')).join(''), 360); };
 cut();
-if (!matchMedia('(prefers-reduced-motion: reduce)').matches) setInterval(() => {
-  if ($('v-welcome').classList.contains('hide') || document.hidden) return;
-  $('stones').classList.add('gone');
-  setTimeout(() => { cut(); $('stones').classList.remove('gone'); }, 520);
-}, 4200);
+$('b-stone').onclick = () => { $('stones').classList.add('gone'); setTimeout(() => { cut(); $('stones').classList.remove('gone'); }, 200); };
 route();

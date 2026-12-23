@@ -2,15 +2,19 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#e8efed">
+<link rel="preload" href="/ui/sans-1.woff2" as="font" type="font/woff2" crossorigin>
 <title>qchain explorer</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%230a3238'/%3E%3Cpath fill='%23f3a712' d='M22 18h20l-10 14z'/%3E%3Cpath fill='%238fd3cf' d='M22 18 12 32h20zM32 32H12l10 14z'/%3E%3Cpath fill='%23e6f1ef' d='M42 18 32 32h20zM32 32 22 46h20zM32 32h20L42 46z'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/ui/ui.css">
 <script src="/ui/ui.js"></script>
 <style>
-.search{display:flex;background:var(--surface);border-radius:10px;border:1px solid var(--line)}
+.search{display:flex;background:var(--surface);border-radius:11px;border:1px solid var(--line)}
+.search:focus-within{outline:3px solid var(--go);outline-offset:1px}
+.search input:focus{outline:none}
 .search input{border:0;background:transparent;min-height:46px}
-.search button{border:0;background:var(--go);color:var(--go-ink);font:600 16px var(--sans);padding:0 20px;cursor:pointer;margin:4px;border-radius:7px}
+.search button{border:0;background:var(--go);color:var(--go-ink);font:600 16px var(--sans);padding:0 20px;cursor:pointer;margin:4px;border-radius:6px}
 .band{background:var(--band);color:var(--band-ink);position:relative;overflow:hidden}
 .band .wrap{position:relative;min-height:610px;padding-top:44px;pointer-events:none}
 .band .wrap>*{pointer-events:auto}
@@ -32,6 +36,7 @@
 .slim .wrap{min-height:0;padding-top:12px;padding-bottom:12px;display:flex;align-items:center;gap:24px}
 .slim .lead{display:contents}.slim .lead h1{font-size:19px;line-height:1.2;letter-spacing:-.01em;flex:1}.slim .lead p,.slim .scene,.slim .key{display:none}.slim .search{margin:0;flex:0 1 460px}
 @media (max-width:760px){.band .wrap{min-height:570px;padding-top:30px}.lead p{font-size:16.5px}.key{right:16px;bottom:14px;font-size:13.5px}.slim .wrap{min-height:0;padding-top:10px;padding-bottom:10px}.slim .lead h1{display:none}.slim .search{flex:1}}
+main:focus{outline:none}
 main{padding:28px 0 8px;display:grid;gap:24px}
 .facts{display:grid;grid-template-columns:repeat(5,auto);gap:16px 28px;justify-content:space-between}
 .facts dt{color:var(--muted)}
@@ -60,7 +65,8 @@ table{width:100%;border-collapse:collapse}
 th,td{padding:12px 14px;border-top:1px solid var(--line);text-align:left;white-space:nowrap}
 th:first-child,td:first-child{padding-left:20px}th:last-child,td:last-child{padding-right:20px}
 th{font-weight:400;color:var(--muted)}
-tbody tr:hover td{background:var(--sunk)}
+@media (hover:hover){tbody tr:hover td{background:var(--sunk)}}
+tbody tr,.rows>*{content-visibility:auto;contain-intrinsic-size:auto 56px}
 @media (max-width:760px){.opt{display:none}th,td{padding:12px 9px}}
 .title{display:flex;align-items:center;gap:14px 18px;flex-wrap:wrap}
 .title .grow{min-width:0;flex:1 1 320px}
@@ -95,8 +101,9 @@ tbody tr:hover td{background:var(--sunk)}
 </style>
 </head>
 <body>
+<a class="skip" href="#main" id="skip">Skip to the content</a>
 <div class="wrap"><div class="top">
-  <a class="brand" href="#/"><span data-logo></span>qchain <small id="net">testnet</small></a>
+  <a class="brand" href="#/"><span data-logo></span><span translate="no">qchain</span> <small id="net">testnet</small></a>
   <nav id="nav" aria-label="Pages">
     <a href="#/blocks" data-p="blocks">Blocks</a>
     <a href="#/txs" data-p="txs">Transactions</a>
@@ -108,13 +115,13 @@ tbody tr:hover td{background:var(--sunk)}
 <div class="band" id="band"><div class="scene" id="scene"></div><div class="wrap">
   <div class="lead"><h1 id="tip">Reading the chain…</h1><p id="tip-sub"></p>
     <form class="search" id="search" role="search">
-      <input id="q" placeholder="Block number, transaction or address" aria-label="Search the chain" autocomplete="off" spellcheck="false">
+      <input id="q" name="q" enterkeyhint="search" placeholder="Block number, transaction or address" aria-label="Search the chain" autocomplete="off" spellcheck="false">
       <button type="submit">Search</button>
     </form>
   </div>
   <div class="key"><span><i></i>carries transactions</span><span><i class="s"></i>one cell for each validator that signed</span></div>
 </div></div>
-<div class="wrap"><main id="main" aria-live="off"></main>
+<div class="wrap"><main id="main" tabindex="-1"></main>
 <div class="foot"><span>Signed with ML-DSA-65, encrypted with ML-KEM-768 and X25519, hashed with SHA3-256.</span><span>A test network. Its coins have no value, and the software has not been audited.</span></div></div>
 <script src="/ui/chain.js"></script>
 <script src="/ui/explorer.js"></script>

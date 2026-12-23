@@ -2,7 +2,9 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#e8efed">
+<link rel="preload" href="/ui/sans-1.woff2" as="font" type="font/woff2" crossorigin>
 <title>qchain wallet</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%230a3238'/%3E%3Cpath fill='%23f3a712' d='M22 18h20l-10 14z'/%3E%3Cpath fill='%238fd3cf' d='M22 18 12 32h20zM32 32H12l10 14z'/%3E%3Cpath fill='%23e6f1ef' d='M42 18 32 32h20zM32 32 22 46h20zM32 32h20L42 46z'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/ui/ui.css">
@@ -18,7 +20,8 @@
 .hello .txt{display:grid;gap:22px;justify-items:start}
 .stone{display:grid;justify-items:center;gap:14px;color:var(--band-muted);text-align:center}
 .stone .mark{width:100%;height:auto;max-width:360px}
-.stone>div{width:100%;display:grid;justify-items:center;transition:opacity .5s,transform .5s}
+.stone .copy{color:var(--band-ink);text-decoration:underline;text-underline-offset:3px;font-size:16px}
+.stone>div{width:100%;display:grid;justify-items:center;transition:opacity .2s,transform .2s}
 .stone>div.gone{opacity:0;transform:scale(.96)}
 @media (max-width:860px){.hello{grid-template-columns:minmax(0,1fr);padding:32px 24px}.stone .mark{max-width:230px}}
 .yours{display:flex;align-items:center;gap:18px}
@@ -49,7 +52,7 @@ label.check{display:flex;gap:12px;font-weight:400;align-items:flex-start;cursor:
 .side .msg:empty{display:none}
 .tabs{display:flex;gap:2px;padding:10px 12px 0;border-bottom:1px solid var(--line);overflow-x:auto;scrollbar-width:none}
 .tabs button{border:0;background:transparent;color:var(--muted);font:500 16px var(--sans);padding:12px 12px 13px;cursor:pointer;white-space:nowrap;border-bottom:3px solid transparent;margin-bottom:-1px}
-.tabs button:hover{color:var(--ink)}
+@media (hover:hover){.tabs button:hover{color:var(--ink)}}
 .tabs button.on{color:var(--ink);border-color:var(--go)}
 .stack{display:grid;gap:18px;padding:22px 24px 4px}
 .stack p{color:var(--muted);max-width:62ch}
@@ -80,7 +83,8 @@ details>div{display:grid;gap:14px;padding:14px 0 6px}
 .qr{display:grid;grid-template-columns:auto minmax(0,1fr);gap:24px;align-items:center}
 .qr svg{width:210px;height:210px;background:#fff;border-radius:10px;padding:10px;display:block}
 @media (max-width:560px){.qr{grid-template-columns:1fr}}
-dialog{border:1px solid var(--line);border-radius:16px;background:var(--surface);color:var(--ink);padding:0;width:min(500px,calc(100% - 28px))}
+main:focus{outline:none}
+dialog{overscroll-behavior:contain;border:1px solid var(--line);border-radius:16px;background:var(--surface);color:var(--ink);padding:0;width:min(500px,calc(100% - 28px))}
 dialog::backdrop{background:#04181cb8}
 dialog form{display:grid;gap:18px;padding:26px}
 .sum{display:grid;grid-template-columns:auto minmax(0,1fr);gap:9px 20px}
@@ -89,11 +93,13 @@ dialog form{display:grid;gap:18px;padding:26px}
 </style>
 </head>
 <body>
+<a class="skip" href="#main">Skip to the content</a>
 <div class="wrap">
-<div class="top">
-  <a class="brand" href="/wallet"><span data-logo></span>qchain <small>wallet</small></a>
+<header class="top">
+  <a class="brand" href="/wallet"><span data-logo></span><span translate="no">qchain</span> <small>wallet</small></a>
   <div class="end"><button class="icon-btn" id="theme" type="button" aria-label="Light or dark"></button><a class="btn small" href="/">Explorer</a><button class="btn small hide" id="b-lock">Lock</button></div>
-</div>
+</header>
+<main id="main" tabindex="-1">
 
 <div class="hide" id="v-welcome"><div class="hello">
   <div class="txt">
@@ -103,7 +109,7 @@ dialog form{display:grid;gap:18px;padding:26px}
     <div class="btns"><button class="btn go" id="b-new">Create a wallet</button><button class="btn" id="b-import">I have 24 words</button></div>
     <p style="font-size:15px">A test network. The coins have no value and the software has not been audited.</p>
   </div>
-  <div class="stone"><div id="stones"></div><span>Every address has a stone of its own</span></div>
+  <div class="stone"><div id="stones"></div><span>Every address has a stone of its own. <button type="button" class="copy" id="b-stone">Show another</button></span></div>
 </div></div>
 
 <div class="gate hide" id="v-create">
@@ -112,9 +118,9 @@ dialog form{display:grid;gap:18px;padding:26px}
   <div class="words" id="words"></div>
   <div class="yours"><span id="new-mark"></span><p>This is your stone, cut from your new address. Look for it when you unlock the wallet or bring it back.</p></div>
   <div class="panel">
-    <label class="check"><input type="checkbox" id="saved"> I have written the words down, in order, where only I can find them</label>
-    <label>Password for this browser <input type="password" id="pw1" autocomplete="new-password"><span class="hint">At least 8 characters. It locks the wallet on this device; it does not replace the 24 words.</span></label>
-    <label>The password again <input type="password" id="pw2" autocomplete="new-password"></label>
+    <label class="check"><input type="checkbox" id="saved" name="saved"> I have written the words down, in order, where only I can find them</label>
+    <label>Password for this browser <input type="password" id="pw1" name="pw1" autocomplete="new-password"><span class="hint">At least 8 characters. It locks the wallet on this device; it does not replace the 24 words.</span></label>
+    <label>The password again <input type="password" id="pw2" name="pw2" autocomplete="new-password"></label>
     <div class="msg box bad" id="m-create" role="alert"></div>
     <div class="btns"><button class="btn go" id="b-create">Create the wallet</button><button class="btn" data-go="welcome">Back</button></div>
   </div>
@@ -124,7 +130,7 @@ dialog form{display:grid;gap:18px;padding:26px}
   <h1>Bring back your wallet</h1>
   <div class="panel">
     <label>Your 24 words, with spaces between them<textarea id="imp" class="mono" spellcheck="false" autocomplete="off" autocapitalize="off"></textarea></label>
-    <label>New password for this browser <input type="password" id="ipw1" autocomplete="new-password"><span class="hint">At least 8 characters.</span></label>
+    <label>New password for this browser <input type="password" id="ipw1" name="ipw1" autocomplete="new-password"><span class="hint">At least 8 characters.</span></label>
     <div class="msg box bad" id="m-import" role="alert"></div>
     <div class="btns"><button class="btn go" id="b-doimport">Bring it back</button><button class="btn" data-go="welcome">Back</button></div>
   </div>
@@ -133,7 +139,7 @@ dialog form{display:grid;gap:18px;padding:26px}
 <div class="gate hide" id="v-unlock">
   <div class="yours"><span id="u-mark"></span><div><h1>Welcome back</h1><p class="mono break" id="u-addr" style="margin-top:8px"></p></div></div>
   <div class="panel">
-    <label>Password <input type="password" id="upw" autocomplete="current-password"></label>
+    <label>Password <input type="password" id="upw" name="upw" autocomplete="current-password"></label>
     <div class="msg box bad" id="m-unlock" role="alert"></div>
     <div class="btns"><button class="btn go" id="b-unlock">Unlock</button></div>
     <details><summary>I forgot the password</summary><div><p>Remove the wallet from this browser, then bring it back with your 24 words. Without the words the coins are lost.</p><div><button class="btn bad" id="b-forget">Remove it from this browser</button></div></div></details>
@@ -156,50 +162,50 @@ dialog form{display:grid;gap:18px;padding:26px}
 
   <div class="side">
     <div class="panel">
-      <div class="tabs" id="tabs"><button data-t="send" class="on">Send</button><button data-t="receive">Receive</button><button data-t="deleg">Earn</button><button data-t="stake">Validator</button><button data-t="contract">Contracts</button><button data-t="safety">Safety</button></div>
+      <div class="tabs" id="tabs" role="tablist" aria-label="What to do"><button type="button" role="tab" id="tab-send" aria-controls="t-send" data-t="send" aria-selected="true" class="on">Send</button><button type="button" role="tab" id="tab-receive" aria-controls="t-receive" data-t="receive" aria-selected="false" tabindex="-1">Receive</button><button type="button" role="tab" id="tab-deleg" aria-controls="t-deleg" data-t="deleg" aria-selected="false" tabindex="-1">Earn</button><button type="button" role="tab" id="tab-stake" aria-controls="t-stake" data-t="stake" aria-selected="false" tabindex="-1">Validator</button><button type="button" role="tab" id="tab-contract" aria-controls="t-contract" data-t="contract" aria-selected="false" tabindex="-1">Contracts</button><button type="button" role="tab" id="tab-safety" aria-controls="t-safety" data-t="safety" aria-selected="false" tabindex="-1">Safety</button></div>
 
-      <div class="stack" id="t-send">
-        <label>To which address?<input id="s-to" class="mono" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="64 characters"><span class="to-line" id="s-who"></span></label>
-        <label>How many coins?<span class="field-row"><input id="s-amt" class="big-in" inputmode="numeric" autocomplete="off" placeholder="0"><button type="button" class="btn" id="b-max">All</button></span><span class="hint" id="s-left">The network takes 1 coin for each transaction.</span></label>
+      <div class="stack" id="t-send" role="tabpanel" aria-labelledby="tab-send">
+        <label>To which address?<input id="s-to" name="s-to" class="mono" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="64 characters"><span class="to-line" id="s-who"></span></label>
+        <label>How many coins?<span class="field-row"><input id="s-amt" name="s-amt" class="big-in" inputmode="numeric" autocomplete="off" placeholder="0"><button type="button" class="btn" id="b-max">All</button></span><span class="hint" id="s-left">The network takes 1 coin for each transaction.</span></label>
         <div class="btns"><button class="btn go" id="b-send">Check and send</button></div>
       </div>
 
-      <div class="stack hide" id="t-receive">
+      <div class="stack hide" id="t-receive" role="tabpanel" aria-labelledby="tab-receive">
         <div class="qr"><div id="qr"></div><div class="stack" style="padding:0"><p>Whoever pays you needs this address. It is safe to show to anybody.</p><div class="mono break" id="addr"></div><div class="btns" id="addr-copy"></div></div></div>
       </div>
 
-      <div class="stack hide" id="t-deleg">
+      <div class="stack hide" id="t-deleg" role="tabpanel" aria-labelledby="tab-deleg">
         <p>Lend coins to a validator and get a share of what it earns. You need no server. If the validator cheats, you lose a part with it, so choose one you trust.</p>
         <label>Validator<select id="d-val"></select></label>
-        <label>How many coins?<input id="d-amt" inputmode="numeric" autocomplete="off" placeholder="0"><span class="hint">At least 1,000 for each validator.</span></label>
+        <label>How many coins?<input id="d-amt" name="d-amt" inputmode="numeric" autocomplete="off" placeholder="0"><span class="hint">At least 1,000 for each validator.</span></label>
         <div class="btns"><button class="btn go" id="b-deleg">Delegate</button><button class="btn" id="b-undeleg">Take back</button><button class="btn" id="b-claim">Collect earnings</button></div>
       </div>
 
-      <div class="stack hide" id="t-stake">
+      <div class="stack hide" id="t-stake" role="tabpanel" aria-labelledby="tab-stake">
         <p>For people who run a qchain node all day with this wallet's key. The coins stand as a deposit: cheating costs all of it. Coins you take out stay locked for 20 blocks.</p>
-        <label>How many coins?<input id="k-amt" inputmode="numeric" autocomplete="off" placeholder="0"><span class="hint">A validator needs at least 10,000 to take part.</span></label>
+        <label>How many coins?<input id="k-amt" name="k-amt" inputmode="numeric" autocomplete="off" placeholder="0"><span class="hint">A validator needs at least 10,000 to take part.</span></label>
         <div class="btns"><button class="btn go" id="b-stake">Stake</button><button class="btn" id="b-unstake">Take out</button></div>
       </div>
 
-      <div class="stack hide" id="t-contract">
-        <label>Contract address<input id="c-addr" class="mono" spellcheck="false" autocomplete="off" placeholder="64 characters"></label>
-        <label>Method<input id="c-meth" class="mono" spellcheck="false" autocomplete="off" placeholder="transfer, balance_of, count"></label>
+      <div class="stack hide" id="t-contract" role="tabpanel" aria-labelledby="tab-contract">
+        <label>Contract address<input id="c-addr" name="c-addr" class="mono" spellcheck="false" autocomplete="off" placeholder="64 characters"></label>
+        <label>Method<input id="c-meth" name="c-meth" class="mono" spellcheck="false" autocomplete="off" placeholder="transfer, balance_of, count"></label>
         <label>Values, one on each line<textarea id="c-args" class="mono" rows="2" spellcheck="false" placeholder="addr:0123…&#10;u64:250"></textarea><span class="hint">Write <span class="mono">u64:</span> before a number, <span class="mono">addr:</span> before an address, <span class="mono">str:</span> before text, <span class="mono">hex:</span> before raw bytes.</span></label>
-        <div class="cols"><label>Coins to send along<input id="c-amt" inputmode="numeric" autocomplete="off" placeholder="0"></label><label>Gas<input id="c-gas" inputmode="numeric" autocomplete="off" value="2000000"><span class="hint">1 coin buys 1,000,000.</span></label></div>
+        <div class="cols"><label>Coins to send along<input id="c-amt" name="c-amt" inputmode="numeric" autocomplete="off" placeholder="0"></label><label>Gas<input id="c-gas" name="c-gas" inputmode="numeric" autocomplete="off" value="2000000"><span class="hint">1 coin buys 1,000,000.</span></label></div>
         <div class="btns"><button class="btn go" id="b-call">Call</button><button class="btn" id="b-view">Only read, free</button></div>
         <details><summary>Put a new contract on the chain</summary><div>
-          <label>WebAssembly file<input id="c-wasm" type="file" accept=".wasm"><span class="hint">The values above go to its <span class="mono">init</span>.</span></label>
-          <label class="check"><input id="c-upg" type="checkbox"> Let me replace its code later. Without this, nobody ever can.</label>
+          <label>WebAssembly file<input id="c-wasm" name="c-wasm" type="file" accept=".wasm"><span class="hint">The values above go to its <span class="mono">init</span>.</span></label>
+          <label class="check"><input id="c-upg" name="c-upg" type="checkbox"> Let me replace its code later. Without this, nobody ever can.</label>
           <div><button class="btn" id="b-deploy">Deploy</button></div></div></details>
         <details><summary>Change a contract of mine</summary><div>
           <p>For the contract address above, if you are its admin.</p>
-          <label>New WebAssembly file<input id="u-wasm" type="file" accept=".wasm"><span class="hint">Address, storage and coins stay. The values above go to its <span class="mono">migrate</span>, if it has one.</span></label>
+          <label>New WebAssembly file<input id="u-wasm" name="u-wasm" type="file" accept=".wasm"><span class="hint">Address, storage and coins stay. The values above go to its <span class="mono">migrate</span>, if it has one.</span></label>
           <div><button class="btn" id="b-upgrade">Replace the code</button></div>
-          <label>New admin<input id="u-admin" class="mono" spellcheck="false" autocomplete="off" placeholder="64 characters"></label>
+          <label>New admin<input id="u-admin" name="u-admin" class="mono" spellcheck="false" autocomplete="off" placeholder="64 characters"></label>
           <div class="btns"><button class="btn" id="b-setadmin">Hand over</button><button class="btn bad" id="b-dropadmin">Freeze the code for good</button></div></div></details>
       </div>
 
-      <div class="stack hide" id="t-safety">
+      <div class="stack hide" id="t-safety" role="tabpanel" aria-labelledby="tab-safety">
         <p>The wallet locks itself after 15 minutes without use.</p>
         <div class="btns"><button class="btn" id="b-phrase">Show my 24 words</button><button class="btn bad" id="b-remove">Remove the wallet from this browser</button></div>
         <div class="words hide" id="phrase"></div>
@@ -211,6 +217,7 @@ dialog form{display:grid;gap:18px;padding:26px}
     <div class="panel"><header><h2>Activity</h2><a id="more" href="/">See it in the explorer</a></header><div class="list" id="hist"></div></div>
   </div>
 </div></div>
+</main>
 <div class="foot"><span>Keys: ML-DSA-65, a signature standard made to withstand quantum computers.</span><span>A test network. Its coins have no value.</span></div>
 </div>
 
@@ -219,7 +226,7 @@ dialog form{display:grid;gap:18px;padding:26px}
   <div class="btns"><button class="btn go" id="cf-yes" value="yes">Sign and send</button><button class="btn" value="no">Not now</button></div>
 </form></dialog>
 <dialog id="pd"><form method="dialog">
-  <h2 id="pd-title"></h2><label>Password<input type="password" id="pd-pw" autocomplete="current-password"></label>
+  <h2 id="pd-title"></h2><label>Password<input type="password" id="pd-pw" name="pd-pw" autocomplete="current-password"></label>
   <div class="btns"><button class="btn go" id="pd-yes" value="yes">Continue</button><button class="btn" value="no" type="button" id="pd-no">Cancel</button></div>
 </form></dialog>
 <script src="/wallet.js"></script>

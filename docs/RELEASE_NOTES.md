@@ -8,6 +8,8 @@
 - **Wallet:** every transaction is shown before it is signed: amount, whole address, fee, what is left. It warns when
   nobody has used the address yet (addresses have no checksum, so a wrong letter loses the coins), says in which
   block a payment became final, shows the address as a QR code, and locks itself after 15 minutes.
+- **For everyone:** usable by keyboard alone, every field labelled, colour contrast measured in light and dark (text at least 4.5, field borders
+  at least 3), large touch targets, less motion when the system asks for it.
 - **Stones:** each address has a cut stone drawn from its bytes, to recognise it by. It proves nothing.
 - **Safer pages:** both pages load nothing from other sites (the explorer used Google Fonts before), and a Content Security
   Policy allows scripts from the node only, none written into a page. The recovery words are no longer shown after typing
