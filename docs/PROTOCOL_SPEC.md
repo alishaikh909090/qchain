@@ -458,7 +458,8 @@ node refuse any block at those heights with another hash.
 These are local choices of the reference node; another client may differ without breaking consensus.
 Mempool: minimum fee 1 (evidence and unjail exempt), 10,000 transactions, 64 per sender. A leader
 proposes at most 300 transactions. Since v0.23.0 it proposes fewer when blocks take long (at least 20), and first those
-that all validators it is connected to have; after 5 s those that validators with 2/3 of their stake have. A node does not vote for a proposal timed more than 15 s ahead of its
+that all validators it is connected to have; after 5 s those that validators with 2/3 of their stake have. A leader
+writes its clock into the header, or the time of the block before if that is later. A node does not vote for a proposal timed more than 15 s ahead of its
 clock. Peers: 128 inbound connections (8 per IP), 16 outbound dials, handshakes 6 per IP then one per 2 s
 and 32 in progress at most, message rate limits per peer (a `View` costs 10 messages, `GetBlocks` 20,
 `GetValidators` 5); per-IP limits count IPv6 per /64. A node peer quiet for 5 s is sent `GetStatus`;

@@ -524,6 +524,34 @@ Cloudflare quick tunnel. One real run; all checks on the first laptop passed.
   not compared by hash with the first laptop's.
 - Not tested: more than two places, a mobile connection, days instead of minutes.
 
+## Two laptops, second test (2026-12-24, v0.24.0)
+
+The same script, another friend's laptop on home internet. All checks passed on both sides, and for the first time his two copies were checked as
+well: `db verify --deep` without a problem on all four nodes, the same hash for block 488 and the same state root.
+
+| | Result |
+|---|---|
+| Blocks | 488 in 17.8 minutes, **only 339 of them in round 0** |
+| 2,016 transfers | all final, **in 147.3 s (13.7 per second; the first test took 51.1 s)** |
+| Contract deployed and called | yes |
+| The friend's WiFi switched off and on | stopped at block 153, no fork; went on by itself, 107 s from asking him to switch it on |
+| Then 10 minutes without load | 331 blocks, longest wait 3.2 s |
+
+**Why it was slow: the clocks, not the line.** Block times show that his clock was about 2.4 s ahead. A leader wrote its own clock into its
+block, and after a block from the side that is ahead that is a step back, which makes the block invalid. 147 rounds were lost
+that way, and leaders made smaller blocks (20 transfers) because lost rounds look like a slow line (AUDIT_PREP F58). Rebuilt with
+`tests/slow_link.py`, 20 Mbit/s and 60 ms each way, 2,016 transfers, one run each:
+
+| Far side's clock | v0.24.0 | with the fix |
+|---|---|---|
+| right | 13.4 s | 15.2 s |
+| 2.4 s ahead | **139.0 s**, 36 blocks refused | 15.0 s, none |
+| 2.4 s behind | not run | 13.3 s, none |
+| 10 s ahead | not run | 15.3 s, none |
+| 2.4 s ahead, only the near side has the fix | | 15.1 s, none |
+
+The fix has not been tried between two homes yet.
+
 ## Slow lines (2026-12-23, cloud machine)
 
 What happened to the two slow blocks above: `tests/slow_link.py` rebuilds the test with two network namespaces joined by one

@@ -60,7 +60,8 @@ Consensus
 - A malicious leader can still propose up to 1,000 transactions per block (the consensus cap), more than the
   300 honest leaders use; measured on 2 cores, about 1,450 transactions cost three rounds.
 - Header time must not go backwards. It is not a validity rule against a real clock, but honest nodes refuse to
-  vote for a proposal more than 15 s ahead of their own clock (since v0.15).
+  vote for a proposal more than 15 s ahead of their own clock (since v0.15). A leader whose clock is behind the block before
+  repeats that block's time. Up to v0.24.0 it wrote its own and lost its turn (AUDIT_PREP F58).
 - Blocks are limited to 1,000 transactions (`MAX_BLOCK_TXS`); contract transactions also to 100 M gas and 1 MiB of
   code and input per block (protocol 3). Other transactions have no byte limit beyond the 16 MB frame cap.
   Transaction fees are a flat number chosen by the sender (the mempool requires at least 1; contracts at least

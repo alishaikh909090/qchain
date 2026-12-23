@@ -1875,6 +1875,8 @@ impl Chain {
         (power as u128) * 3 > (self.state.total_power() as u128) * 2
     }
 
+    /// The block a leader proposes. `time` is its clock; the header never says less than the block before, which would make the
+    /// proposal invalid: clocks differ by seconds, and the leader before may have had the one that is ahead.
     pub fn propose(
         &self,
         proposer: Address,
@@ -1884,6 +1886,7 @@ impl Chain {
         time: u64,
     ) -> (Block, Vec<(Hash, Reject)>) {
         let height = self.height() + 1;
+        let time = time.max(self.tip().header.time);
         let mut s = self.state.clone();
         let last_commit: Vec<Vote> = last_commit
             .into_iter()

@@ -1,5 +1,13 @@
 # Release notes
 
+## Unreleased: clocks that differ no longer cost blocks (no protocol change)
+
+- **F58 (Medium, liveness), found by the second test between two homes:** a leader whose clock was behind the block before proposed an invalid
+  block and lost its turn. With clocks 2.4 s apart 2,016 transfers took 139 s; now 15 s (BENCHMARKS.md, "Two laptops, second test"). A
+  leader now never writes an earlier time than the block before it. Rules, encoding and wire messages are unchanged; it helps
+  as soon as the side with the slower clock has it.
+- `tests/slow_link.py` can set the far side's clock wrong (`CLOCK=<seconds>`).
+
 ## v0.24.0 — backup and restore, and a node that mends its own disk (no protocol change)
 
 Not audited. Consensus rules, block encoding and wire messages are unchanged. Nodes run in one network with v0.23.x, and no migration is needed.

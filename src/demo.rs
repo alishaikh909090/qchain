@@ -1586,6 +1586,11 @@ mod tests {
         assert!(matches!(c.validate_proposal(&b2), Err(Reject::BadTime)));
         b2.header.time = c.tip().header.time; // equal is allowed
         assert!(!matches!(c.validate_proposal(&b2), Err(Reject::BadTime)));
+        // a leader whose clock is behind the block before proposes a valid block all the same
+        let leader = c.proposer_for(2, 0);
+        let (b3, _) = c.propose(leader, 0, &[], c.tip().votes.clone(), 0);
+        assert_eq!(b3.header.time, c.tip().header.time);
+        assert!(c.validate_proposal(&b3).is_ok());
     }
 
     /// The state root commits to an account's key only through its address, which is safe only
