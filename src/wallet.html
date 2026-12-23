@@ -37,9 +37,9 @@ label.check{display:flex;gap:12px;font-weight:400;align-items:flex-start;cursor:
 .work{display:grid;grid-template-columns:minmax(300px,380px) minmax(0,1fr);gap:24px;align-items:start;padding:12px 0 8px}
 @media (max-width:900px){.work{grid-template-columns:minmax(0,1fr)}}
 /* the balance, on the lattice that belongs to this address */
-.purse{position:relative;overflow:hidden;background:var(--band);color:var(--band-ink);border-radius:16px;padding:24px;min-height:290px;display:flex;flex-direction:column}
+.purse{position:relative;overflow:hidden;background:var(--band);color:var(--band-ink);border-radius:16px;padding:24px;min-height:316px;display:flex;flex-direction:column}
 .purse>*{position:relative}
-.purse #field{position:absolute;right:-104px;top:86px}
+.purse #field{position:absolute;right:-104px;top:112px}
 @media (max-width:900px){.purse #field{right:-70px}}
 @media (max-width:480px){.purse #field{right:-138px}}
 .purse .bal{font-size:clamp(40px,6vw,54px);font-weight:600;letter-spacing:-.03em;line-height:1.05;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
@@ -60,6 +60,34 @@ label.check{display:flex;gap:12px;font-weight:400;align-items:flex-start;cursor:
 @media (max-width:560px){.cols{grid-template-columns:1fr}.stack{padding:18px 16px 4px}}
 .field-row{display:flex;gap:8px}
 .big-in{font-size:26px;font-weight:600;min-height:58px}
+/* people you paid before: one touch fills in the address */
+.known{display:flex;gap:8px;flex-wrap:wrap;margin-top:-6px}
+.known:empty{display:none}
+label:has(+.known:not(:empty)) .to-line:empty{display:none}
+label:has(+.known:not(:empty)) .to-line:not(:empty){padding-bottom:6px}
+.known button{display:flex;align-items:center;gap:8px;border:1px solid var(--line);background:var(--surface);color:var(--ink);border-radius:9px;padding:6px 12px 6px 7px;min-height:44px;font:400 14px var(--mono);cursor:pointer;transition:border-color .15s,transform .12s ease-out}
+.known button:active{transform:scale(.97)}
+@media (hover:hover){.known button:hover{border-color:var(--muted)}}
+.known button.on{border-color:var(--go);box-shadow:inset 0 0 0 1px var(--go)}
+/* validators to choose from */
+.vals{border:0;margin:0;padding:0;display:grid;gap:8px;min-width:0}
+.vals legend{font-weight:500;padding:0;margin-bottom:8px}
+.vals label{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:14px;border:1px solid var(--line);border-radius:11px;padding:11px 14px;cursor:pointer;font-weight:400;transition:border-color .15s}
+@media (hover:hover){.vals label:hover{border-color:var(--muted)}}
+.vals label:has(:checked){border-color:var(--go);box-shadow:inset 0 0 0 1px var(--go)}
+.vals label:has(:focus-visible){outline:3px solid var(--go);outline-offset:2px}
+.vals input{position:absolute;opacity:0;width:1px;height:1px;min-height:0;pointer-events:none}
+.vals b{font-weight:600;display:block}
+.vals .r{text-align:right;font-variant-numeric:tabular-nums}
+.vals small{font-size:14.5px;color:var(--muted);display:block}
+.vals .mine b{color:var(--final)}
+/* what happened: from whom, how much, to whom */
+.done{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:16px;padding:6px 2px 10px}
+.done .mid{height:14px;position:relative;background:linear-gradient(var(--go),var(--go)) 0 6px/calc(100% - 11px) 2px no-repeat;transform-origin:0 50%;animation:go .5s cubic-bezier(.2,.8,.2,1) both}
+.done .mid::after{content:"";position:absolute;right:0;top:0;border:7px solid transparent;border-left:12px solid var(--go);border-right:0}
+.done .mark:last-child{animation:land .45s .22s cubic-bezier(.2,.8,.2,1) both}
+@keyframes go{from{transform:scaleX(0)}}
+@keyframes land{from{opacity:0;transform:scale(.8)}}
 .to-line{display:flex;align-items:center;gap:10px;font-weight:400;min-height:26px;font-size:14.5px;color:var(--muted)}
 .act{padding:18px 24px 24px;min-height:22px}
 .msg{overflow-wrap:anywhere}
@@ -76,6 +104,9 @@ details>div{display:grid;gap:14px;padding:14px 0 6px}
 .way i.now{animation:wait 1s ease-in-out infinite alternate;background:#1fa396}
 @keyframes wait{from{opacity:.25}to{opacity:.8}}
 .list>*{display:flex;align-items:center;gap:14px;padding:13px 24px;border-top:1px solid var(--line)}
+.list>.day{padding:14px 24px 7px;color:var(--muted);font-size:14.5px;font-weight:500}
+.list>.day+div{border-top:0}
+.list>.day:first-child{padding-top:4px;border-top:0}
 .list .grow{flex:1;min-width:0}
 .list .sub{color:var(--muted);font-size:14.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .list .amt{font-weight:600;font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap}
@@ -166,6 +197,7 @@ dialog form{display:grid;gap:18px;padding:26px}
 
       <div class="stack" id="t-send" role="tabpanel" aria-labelledby="tab-send">
         <label>To which address?<input id="s-to" name="s-to" class="mono" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="64 characters"><span class="to-line" id="s-who"></span></label>
+        <div class="known" id="s-known" role="group" aria-label="Addresses you paid before"></div>
         <label>How many coins?<span class="field-row"><input id="s-amt" name="s-amt" class="big-in" inputmode="numeric" autocomplete="off" placeholder="0"><button type="button" class="btn" id="b-max">All</button></span><span class="hint" id="s-left">The network takes 1 coin for each transaction.</span></label>
         <div class="btns"><button class="btn go" id="b-send">Check and send</button></div>
       </div>
@@ -176,7 +208,7 @@ dialog form{display:grid;gap:18px;padding:26px}
 
       <div class="stack hide" id="t-deleg" role="tabpanel" aria-labelledby="tab-deleg">
         <p>Lend coins to a validator and get a share of what it earns. You need no server. If the validator cheats, you lose a part with it, so choose one you trust.</p>
-        <label>Validator<select id="d-val"></select></label>
+        <fieldset class="vals"><legend>Which validator?</legend><div id="d-val" style="display:grid;gap:8px"></div></fieldset>
         <label>How many coins?<input id="d-amt" name="d-amt" inputmode="numeric" autocomplete="off" placeholder="0"><span class="hint">At least 1,000 for each validator.</span></label>
         <div class="btns"><button class="btn go" id="b-deleg">Delegate</button><button class="btn" id="b-undeleg">Take back</button><button class="btn" id="b-claim">Collect earnings</button></div>
       </div>

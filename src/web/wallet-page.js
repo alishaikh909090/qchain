@@ -22,7 +22,9 @@ function route() {
   show('main');
 }
 function lock() {
-  seed = keys = acct = null; clearInterval(timer);
+  seed = keys = acct = shownBal = null; clearInterval(timer); cancelAnimationFrame(balRun); $('bal').textContent = '…'; people = ''; $('s-known').innerHTML = '';
+  for (const i of ['s-to', 's-amt', 'd-amt']) $(i).value = '';
+  $('s-who').textContent = '';
   $('phrase').innerHTML = ''; $('phrase').classList.add('hide'); $('hist').innerHTML = ''; say('m-act', ''); say('m-top', '');
   for (const d of document.querySelectorAll('dialog[open]')) d.close('no');
   route();
@@ -122,8 +124,15 @@ async function send(kind, label, rows, {fee = FEE, spends = 0, warn, yes} = {}) 
     const tx = Q.buildTx(seed, kind, {fee, nonce, chainId, includePk: !acct.has_pubkey});
     await api('/api/tx', {method: 'POST', body: JSON.stringify({tx: tx.hex})});
     way(2, 'Signed and sent. The validators are putting it into a block…');
-    return {id: tx.id, nonce};
+    return {id: tx.id, nonce, to: kind.to || kind.validator};
   } catch (e) { say('m-act', sentence(e.message), 'bad'); }
+}
+/** Under the message: the two addresses it went between, and the way to it in the explorer. */
+function drawDone(t) {
+  $('m-act').insertAdjacentHTML('beforeend', ` <a href="/#/tx/${esc(t.id)}">See it in the explorer</a>`);
+  if (!t.to) return;
+  $('m-act').querySelector('.way').remove();
+  $('m-act').insertAdjacentHTML('afterbegin', `<div class="done" aria-hidden="true">${mark(keys.address, 54)}<i class="mid"></i>${mark(t.to, 54)}</div>`);
 }
 /** Wait until the transaction is in a final block, then say so. */
 async function settle(t, done) {
@@ -132,7 +141,7 @@ async function settle(t, done) {
     await new Promise((r) => setTimeout(r, 700));
     try {
       const x = await api('/api/tx/' + t.id);
-      if (!x.pending) { way(3, `${done} Final in block ${fmt(x.height)}.`, 'ok'); refresh(); return true; }
+      if (!x.pending) { if (!keys) return false; way(3, `${done} Final in block ${fmt(x.height)}.`, 'ok'); drawDone(t); refresh(); return true; }
     } catch (e) { if (i > 5 && /storage role|index|not kept/i.test(e.message)) break; }
   }
   say('m-act', 'Sent, but no block has it yet. Look at your activity in a moment.'); refresh();
@@ -155,7 +164,18 @@ async function isKnown(a) {
 const left = () => {
   try { const a = whole('s-amt'); const r = acct.balance - a - FEE; $('s-left').textContent = r < 0 ? `That is more than you have. With the fee it needs ${fmt(a + FEE)}.` : `The network takes 1 coin. You keep ${fmt(r)}.`; } catch { $('s-left').textContent = 'The network takes 1 coin for each transaction.'; }
 };
-$('s-amt').oninput = left;
+/** 12500 becomes 12,500 while it is typed; the cursor stays at its digit. */
+function commas(i) {
+  const raw = i.value, d = raw.replace(/[, ]/g, '');
+  if (!/^\d{1,15}$/.test(d)) return;
+  const before = raw.slice(0, i.selectionStart).replace(/[, ]/g, '').length, v = fmt(d);
+  if (v === raw) return;
+  i.value = v;
+  let at = 0; for (let n = 0; n < before; at++) if (v[at] !== ',') n++;
+  i.setSelectionRange(at, at);
+}
+for (const id of ['s-amt', 'd-amt', 'k-amt', 'c-amt']) $(id).addEventListener('input', () => commas($(id)));
+$('s-amt').addEventListener('input', left);
 $('b-max').onclick = () => { if (acct) { $('s-amt').value = fmt(Math.max(0, acct.balance - FEE)); left(); } };
 $('b-send').onclick = act(async () => {
   const to = clean('s-to');
@@ -165,9 +185,11 @@ $('b-send').onclick = act(async () => {
     {spends: a, warn: known ? '' : 'Nobody has used this address yet. If a letter is wrong, the coins are lost for good.', yes: 'Send it'});
   if (await settle(t, `You sent ${plural(a, 'coin')}.`)) { $('s-to').value = $('s-amt').value = ''; $('s-who').textContent = ''; left(); }
 });
+/** The validator whose card is picked. */
+const chosen = () => { const x = document.querySelector('#d-val input:checked'); return x ? x.value : ''; };
 const simple = (button, input, type, title, done, spends, warn) => {
   $(button).onclick = act(async () => {
-    const a = whole(input), v = $('d-val').value, d = type.endsWith('delegate');
+    const a = whole(input), v = chosen(), d = type.endsWith('delegate');
     if (d && !v) throw new Error('There is no validator to choose.');
     const t = await send({type, amount: a, ...(d ? {validator: v} : {})}, title(plural(a, 'coin')), [['Amount', fmt(a), true], d && ['Validator', party(v)]], {spends: spends ? a : 0, warn});
     if (await settle(t, done(plural(a, 'coin')))) $(input).value = '';
@@ -178,7 +200,7 @@ simple('b-unstake', 'k-amt', 'unstake', (c) => `Take out ${c}?`, (c) => `${c} co
 simple('b-deleg', 'd-amt', 'delegate', (c) => `Delegate ${c}?`, (c) => `${c} delegated.`, true);
 simple('b-undeleg', 'd-amt', 'undelegate', (c) => `Take back ${c}?`, (c) => `${c} come back after 20 blocks.`, false);
 $('b-claim').onclick = act(async () => {
-  const v = $('d-val').value; if (!v) throw new Error('There is no validator to choose.');
+  const v = chosen(); if (!v) throw new Error('There is no validator to choose.');
   settle(await send({type: 'claim', validator: v}, 'Collect your earnings?', [['From validator', party(v)]]), 'Earnings collected.');
 });
 $('b-faucet').onclick = async () => {
@@ -251,16 +273,37 @@ $('b-dropadmin').onclick = act(async () => {
 });
 
 /* ---------- the account ---------- */
+/** The last few addresses this wallet paid, newest first. */
+let people = '';
+function drawKnown(h) {
+  const me = keys.address, l = [...new Set(h.filter((t) => t.from === me && t.kind.type === 'transfer' && t.kind.to !== me).map((t) => t.kind.to))].slice(0, 4), now = clean('s-to');
+  const html = l.map((a) => `<button type="button" data-to="${esc(a)}" title="${esc(a)}"${a === now ? ' class="on"' : ''}>${mark(a, 30)}${esc(short(a, 6, 4))}</button>`).join('');
+  if (html !== people) $('s-known').innerHTML = people = html;
+}
+$('s-known').onclick = (e) => { const b = e.target.closest('[data-to]'); if (!b) return; $('s-to').value = b.dataset.to; $('s-to').dispatchEvent(new Event('input')); $('s-amt').focus(); };
+$('s-to').addEventListener('input', () => { people = ''; for (const b of $('s-known').children) b.classList.toggle('on', b.dataset.to === clean('s-to')); });
+/** The balance runs to its new value, so that a change is seen. */
+let shownBal = null, balRun = 0;
+function drawBal(n) {
+  const from = shownBal; shownBal = n; cancelAnimationFrame(balRun);
+  if (from === null || from === n || matchMedia('(prefers-reduced-motion: reduce)').matches || document.hidden) { $('bal').textContent = fmt(n); return; }
+  const t0 = performance.now(), step = (t) => { const k = Math.min(1, (t - t0) / 600), e = 1 - (1 - k) ** 3; $('bal').textContent = fmt(Math.round(from + (n - from) * e)); if (k < 1) balRun = requestAnimationFrame(step); };
+  balRun = requestAnimationFrame(step);
+}
+const dayOf = (ms) => { const d = new Date(ms), n = new Date(), y = new Date(n - 864e5); return d.toDateString() === n.toDateString() ? 'Today' : d.toDateString() === y.toDateString() ? 'Yesterday' : d.toLocaleDateString('en-GB', {weekday: 'long', day: 'numeric', month: 'long', year: d.getFullYear() === n.getFullYear() ? undefined : 'numeric'}); };
 const WHAT = {stake: 'Staked', unstake: 'Taken out of stake', delegate: 'Delegated', undelegate: 'Taken back', claim_rewards: 'Earnings collected', deploy: 'Contract deployed', upgrade: 'Contract replaced', set_admin: 'Contract admin changed', unjail: 'Asked to validate again', set_commission: 'Commission changed'};
 async function activity() {
   let h; const me = keys.address;
   try { h = await api('/api/account/' + me + '/txs'); } catch { $('hist').innerHTML = '<div class="muted">This node does not keep a list of transactions.</div>'; return; }
   if (!keys) return;
+  drawKnown(h);
+  let day = '';
   $('hist').innerHTML = h.length ? h.slice(0, 25).map((t) => {
+    const d = dayOf(t.time), top = d !== day ? `<div class="day">${esc(d)}</div>` : ''; day = d;
     const k = t.kind, to = k.to || k.validator, from = t.from === me, self = from && to === me, pay = k.type === 'transfer';
     const other = from ? to : t.from, title = pay ? (self ? 'To yourself' : from ? 'Sent' : 'Received') : k.type === 'call' ? `Called ${k.method}` : WHAT[k.type] || k.type;
     const amt = k.amount && k.type !== 'set_commission' ? (pay && !self ? (from ? '−' : '+') : '') + fmt(k.amount) : '';
-    return `<div>${mark(other || me, 34, ['call', 'deploy', 'upgrade', 'set_admin'].includes(k.type))}<div class="grow"><a href="/#/tx/${esc(t.id)}">${esc(title)}</a><div class="sub">${other && !self ? `${from ? 'to' : 'from'} <span class="mono">${esc(short(other))}</span>` : `block ${fmt(t.height)}`}</div></div><div><div class="amt${pay && !from ? ' in' : ''}">${amt}</div><div class="sub" style="text-align:right">${esc(ago(t.time))}</div></div></div>`;
+    return `${top}<div>${mark(other || me, 38, ['call', 'deploy', 'upgrade', 'set_admin'].includes(k.type))}<div class="grow"><a href="/#/tx/${esc(t.id)}">${esc(title)}</a><div class="sub">${other && !self ? `${from ? 'to' : 'from'} <span class="mono">${esc(short(other))}</span>` : `block ${fmt(t.height)}`}</div></div><div><div class="amt${pay && !from ? ' in' : ''}">${amt}</div><div class="sub" style="text-align:right">${esc(ago(t.time))}</div></div></div>`;
   }).join('') : '<div class="muted">Nothing yet. Your payments will be listed here.</div>';
 }
 async function refresh(strict) {
@@ -269,19 +312,30 @@ async function refresh(strict) {
     const a = await api('/api/account/' + keys.address);
     if (!keys) return;
     acct = a;
-    $('bal').textContent = fmt(a.balance);
-    const given = sum(a.delegations), back = sum(a.unbonding);
-    $('locked').innerHTML = [a.stake && `${fmt(a.stake)} staked`, given && `${fmt(given)} delegated`, back && `${fmt(back)} on their way back`, a.pending && plural(a.pending, 'transaction') + ' waiting'].filter(Boolean).map((x) => `<div>${x}</div>`).join('');
+    drawBal(a.balance);
+    const given = sum(a.delegations), back = sum(a.unbonding), earned = a.delegations.reduce((x, d) => x + (d.unclaimed_rewards || 0), 0);
+    drawMine();
+    $('locked').innerHTML = [a.stake && `${fmt(a.stake)} staked`, given && `${fmt(given)} delegated`, earned && `${fmt(earned)} to collect`, back && `${fmt(back)} on their way back`, a.pending && plural(a.pending, 'transaction') + ' waiting'].filter(Boolean).map((x) => `<div>${x}</div>`).join('');
     if ($('m-top').textContent.startsWith('No answer')) say('m-top', '');
     if (!strict) activity();
   } catch (e) { if (strict) throw e; say('m-top', 'No answer from this node: ' + e.message, 'bad'); }
 }
+/** Active validators as cards: who, how much it keeps of the earnings, how much is staked, and what this wallet has there. */
 async function loadVals() {
   try {
-    const v = await api('/api/validators');
-    const l = v.validators.slice().sort((a, b) => b.stake - a.stake || (a.address < b.address ? -1 : 1));
-    $('d-val').innerHTML = l.map((x, i) => [x, i + 1]).filter(([x]) => x.status === 'active').map(([x, n]) => `<option value="${esc(x.address)}">Validator ${n}, keeps ${x.commission_bps / 100}%${x.pending_commission ? `, ${x.pending_commission.bps / 100}% from block ${fmt(x.pending_commission.from_height)}` : ''}, ${fmt(x.stake)} staked</option>`).join('');
+    const v = await api('/api/validators'), was = chosen();
+    const l = v.validators.slice().sort((a, b) => b.stake - a.stake || (a.address < b.address ? -1 : 1)).map((x, i) => [x, i + 1]).filter(([x]) => x.status === 'active');
+    $('d-val').innerHTML = l.map(([x, n], i) => `<label><input type="radio" name="d-val" value="${esc(x.address)}"${(was ? x.address === was : i === 0) ? ' checked' : ''}>${mark(x.address, 42)}
+      <span><b>Validator ${n}</b><small>${fmt(x.stake)} staked, keeps ${x.commission_bps / 100}% of the earnings${x.pending_commission ? `, ${x.pending_commission.bps / 100}% from block ${fmt(x.pending_commission.from_height)}` : ''}</small></span><span class="r" data-mine="${esc(x.address)}"></span></label>`).join('');
+    drawMine();
   } catch {}
+}
+function drawMine() {
+  for (const e of document.querySelectorAll('[data-mine]')) {
+    const d = acct && acct.delegations.find((x) => x.validator === e.dataset.mine);
+    e.classList.toggle('mine', !!d);
+    e.innerHTML = d ? `<b>${fmt(d.amount)}</b><small>${d.unclaimed_rewards ? `earned ${fmt(d.unclaimed_rewards)}` : 'yours'}</small>` : '';
+  }
 }
 async function enter() {
   keys = Q.keysFromSeed(seed); const a = keys.address;

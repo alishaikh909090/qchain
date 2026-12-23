@@ -1,20 +1,28 @@
 # Release notes
 
-## Unreleased: a new explorer and wallet (no protocol change)
+## Unreleased: a new explorer and wallet, and pages that always load (no protocol change)
 
-- **Explorer:** the newest blocks stand in a row as solid blocks: higher when they are fuller, amber when they carry transactions, and
-  on top one cell for each validator, lit when it signed. Payments are shown as from, amount, to; the validators' page
-  shows whose turn each block was; pages for phones; light and dark.
+- **Explorer:** each page starts with the thing it is about, drawn from the chain's own data. The first page shows the newest
+  blocks as a row of solid blocks (higher when fuller, amber when they carry transactions, on top one lit cell for each
+  validator that signed) and the outline of the next one with the number of transactions that wait for it. A
+  block's page shows it in its place in the chain; the arrow keys walk along. A payment shows both addresses, the amount and
+  its way to final; an address its worth and where its coins are; the validators' page who has how many votes and how many
+  a block needs. Long lists show 50 rows first.
 - **Wallet:** every transaction is shown before it is signed: amount, whole address, fee, what is left. It warns when
   nobody has used the address yet (addresses have no checksum, so a wrong letter loses the coins), says in which
-  block a payment became final, shows the address as a QR code, and locks itself after 15 minutes.
-- **For everyone:** usable by keyboard alone, every field labelled, colour contrast measured in light and dark (text at least 4.5, field borders
-  at least 3), large touch targets, less motion when the system asks for it.
+  block a payment became final, shows the address as a QR code, and locks itself after 15 minutes. Addresses paid before fill
+  in with one click; validators are chosen from cards that show what they keep, what you lent them and what you can collect.
+- **For everyone:** usable by keyboard alone, every field labelled, colour contrast calculated for the colours in use, light and dark
+  (text at least 4.5, field borders at least 3), large touch targets, less motion when the system asks for it.
 - **Stones:** each address has a cut stone drawn from its bytes, to recognise it by. It proves nothing.
 - **Safer pages:** both pages load nothing from other sites (the explorer used Google Fonts before), and a Content Security
   Policy allows scripts from the node only, none written into a page. The recovery words are no longer shown after typing
   the password into a visible browser prompt.
-- **Tests:** `tests/wallet_ui.py` (new) and `tests/wallet_contracts_e2e.py` in headless Chrome, a unit test for the pages' rules.
+- **F56 (Low, availability of the pages):** on a node that had just started, a browser's first visit could hang: `tiny_http` 0.12.0 left
+  two of six connections that came at the same moment without an answer until another one closed (10 of 10 tries). In
+  every version up to v0.23.0. Blocks, votes and coins are not touched by it. Fixed with a copy of the library that has one changed condition
+  (`vendor/README.md`), and a unit test that fails without the change.
+- **Tests:** `tests/explorer_ui.py` and `tests/wallet_ui.py` (new) and `tests/wallet_contracts_e2e.py` in headless Chrome, 162 unit tests.
 
 ## v0.23.0 — blocks and transactions cross a slow line once (no protocol change)
 

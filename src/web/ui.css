@@ -85,4 +85,6 @@ input[type=checkbox]{width:20px;min-height:20px;height:20px;accent-color:var(--l
 input[type=file]{padding:9px}
 input::placeholder,textarea::placeholder{color:var(--muted);opacity:.8}
 .foot{color:var(--muted);font-size:14px;padding:28px 0 36px;display:flex;gap:6px 24px;flex-wrap:wrap;justify-content:space-between}
+::view-transition-old(root),::view-transition-new(root){animation-duration:.18s}
+::view-transition-group(stone){animation-duration:.34s;animation-timing-function:cubic-bezier(.2,.8,.2,1)}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}

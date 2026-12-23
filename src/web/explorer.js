@@ -1,4 +1,4 @@
-const main = $('main');
+const main = $('page');
 const utc = (ms) => ms && ms > 1e12 ? new Date(ms).toUTCString().replace('GMT', 'UTC') : '';
 const TYPES = {transfer: 'Payment', stake: 'Stake', unstake: 'Unstake', unjail: 'Unjail', delegate: 'Delegation', undelegate: 'End of delegation', set_commission: 'New commission',
   evidence: 'Proof of double signing', proposal_evidence: 'Proof of a double proposal', claim_rewards: 'Rewards claimed', deploy: 'New contract', call: 'Contract call', upgrade: 'Contract upgrade', set_admin: 'New contract admin'};
@@ -9,6 +9,7 @@ const toOf = (k) => k.to || k.validator || k.offender || null;
 let names = {}; // validator address -> "Validator N"
 let status = null;
 let tip = null;
+let drawn = null; // the newest block in the picture
 
 const nameOf = (a, n, m) => names[a] || short(a, n, m);
 const link = (a, n, m) => `<a${names[a] ? '' : ' class="mono"'} href="#/address/${esc(a)}" title="${esc(a)}">${esc(nameOf(a, n, m))}</a>`;
@@ -30,7 +31,11 @@ async function refreshTop() {
     if (!tip) return;
     $('tip').innerHTML = `<a href="#/block/${tip.height}">Block ${fmt(tip.height)} is final</a>`;
     $('tip-sub').innerHTML = tip.height ? `${tip.votes} of ${s.validators} validators signed it ${esc(ago(tip.time))}, so it will not be reversed.` : 'This is the first block. The network has just started.';
-    if (!$('band').classList.contains('slim')) Chain.show($('scene'), blocks.filter((b) => b.height), s.validators);
+    if ($('band').classList.contains('home')) {
+      if (tip.height !== drawn) $('card').classList.add('hide');
+      drawn = tip.height;
+      Chain.show($('scene'), blocks.filter((b) => b.height), s.validators, s.avg_block_ms, s.mempool);
+    }
   } catch (e) {
     $('tip').textContent = 'This node does not answer';
     $('tip-sub').textContent = `${e.message}. The page tries again by itself.`;
@@ -45,15 +50,15 @@ async function loadNames() {
 }
 
 /* ---------- lists ---------- */
-const blockRows = (blocks) => blocks.map((b) => `<div>
+const blockRows = (blocks) => blocks.map((b) => `<div data-k="${b.height}">
     <span class="no">${blk(b.height)}</span>
     <div class="grow"><div>${b.txs ? plural(b.txs, 'transaction') : '<span class="muted">Empty</span>'}</div><div class="sub">by ${link(b.proposer)}</div></div>
-    <div class="amt sub">${esc(ago(b.time))}</div></div>`).join('');
+    <div class="amt">${b.votes ? cells(b.votes, status ? status.validators : b.votes) : ''}<div class="sub">${esc(ago(b.time))}</div></div></div>`).join('');
 function txRows(txs, me) {
   if (!txs.length) return `<div class="muted">No transactions yet. <a href="/wallet">Open the wallet</a> to send the first one.</div>`;
   return txs.map((t) => {
     const amt = amountOf(t.kind), to = toOf(t.kind);
-    return `<div>
+    return `<div data-k="${esc(t.id)}">
     <span class="pair">${mark(t.from, 30)}${to ? mark(to, 30, isContract(t.kind)) : ''}</span>
     <div class="grow"><div><a href="#/tx/${esc(t.id)}">${esc(typeName(t.kind))}</a></div><div class="sub">${link(t.from, 6, 4)}${to ? ' to ' + link(to, 6, 4) : ''}</div></div>
     <div class="amt">${amt !== null ? `<b>${sign(t, me)}${fmt(amt)}</b>` : ''}<div class="sub">${esc(ago(t.time))}</div></div></div>`;
@@ -63,24 +68,37 @@ function txRows(txs, me) {
 const sign = (t, me) => me && amountOf(t.kind) !== null ? (t.from === me ? (toOf(t.kind) === me ? '' : '−') : '+') : '';
 const phone = matchMedia('(max-width: 760px)');
 /** A table; on a phone the same as rows. */
-function txTable(list, me) {
+function txTable(list, me, inBlock) {
   if (phone.matches) return `<div class="rows">${txRows(list, me)}</div>`;
-  return `<div class="scroll"><table><thead><tr><th scope="col">Transaction</th><th scope="col">What</th><th scope="col">From</th><th scope="col">To</th><th scope="col" class="num">Coins</th><th scope="col" class="num opt">Block</th><th scope="col" class="num opt">When</th></tr></thead>
+  return `<div class="scroll"><table><thead><tr><th scope="col">Transaction</th><th scope="col">What</th><th scope="col">From</th><th scope="col">To</th><th scope="col" class="num">Coins</th>${inBlock ? '' : '<th scope="col" class="num opt">Block</th><th scope="col" class="num opt">When</th>'}</tr></thead>
   <tbody>${list.map((t) => {
     const amt = amountOf(t.kind), to = toOf(t.kind), here = '<span class="muted">this address</span>';
-    return `<tr><td>${txl(t.id, 8, 4)}</td><td>${esc(typeName(t.kind))}</td><td>${t.from === me ? here : who(t.from)}</td>
+    return `<tr data-k="${esc(t.id)}"><td>${txl(t.id, 8, 4)}</td><td>${esc(typeName(t.kind))}</td><td>${t.from === me ? here : who(t.from)}</td>
       <td>${to ? (to === me ? here : who(to, isContract(t.kind))) : '<span class="muted">–</span>'}</td>
-      <td class="num">${amt !== null ? sign(t, me) + fmt(amt) : '–'}</td><td class="num opt">${blk(t.height)}</td><td class="num muted opt">${esc(ago(t.time))}</td></tr>`;
+      <td class="num">${amt !== null ? sign(t, me) + fmt(amt) : '–'}</td>${inBlock ? '' : `<td class="num opt">${blk(t.height)}</td><td class="num muted opt">${esc(ago(t.time))}</td>`}</tr>`;
   }).join('')}</tbody></table></div>`;
 }
 const pager = (l) => `<div class="pager">${l.map(([text, href]) => `<a class="btn small" ${href ? `href="${href}"` : 'aria-disabled="true"'}>${text}</a>`).join('')}</div>`;
 const kv = (rows) => `<dl class="kv">${rows.filter(Boolean).map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>`;
 
+/** A long list: the first 50, and the rest when asked for. */
+const FIRST = 50;
+function longList(list, me, inBlock) {
+  if (list.length <= FIRST + 10) return txTable(list, me, inBlock);
+  later = () => { $('long').innerHTML = txTable(list, me, inBlock); };
+  return `<div id="long">${txTable(list.slice(0, FIRST), me, inBlock)}<div class="more"><button type="button" class="btn" id="all">Show all ${fmt(list.length)}</button></div></div>`;
+}
+let later = null;
+main.addEventListener('click', (e) => { if (e.target.id === 'all' && later) later(); });
+/** What stands on the band above a page of lists. */
+const head = (title, text, side = '') => `<div class="stage"><div class="grow"><h1>${title}</h1>${text ? `<p>${text}</p>` : ''}</div>${side}</div>`;
+
 /* ---------- pages ---------- */
+// each returns what stands on the band (`stage`) and what is below it (`html`)
 const pages = {
   async home() {
     const [s, blocks, txs, v] = await Promise.all([api('/api/status'), api('/api/blocks?limit=8'), api('/api/txs?limit=8'), api('/api/validators')]);
-    return `<dl class="facts">
+    return {html: `<dl class="facts">
       <div><dt>Time per block</dt><dd>${seconds(s.avg_block_ms)}<small>middle of the last 100</small></dd></div>
       <div><dt>Transactions</dt><dd>${fmt(s.total_txs)}<small>${fmt(s.mempool)} waiting now</small></dd></div>
       <div><dt>Validators</dt><dd>${fmt(s.validators)}<small>${v.validators.length} ever registered</small></dd></div>
@@ -90,7 +108,7 @@ const pages = {
     <div class="two">
       <section class="panel"><header><h2>Transactions</h2><a href="#/txs">See all</a></header><div class="rows">${txRows(txs)}</div></section>
       <section class="panel"><header><h2>Blocks</h2><a href="#/blocks">See all</a></header><div class="rows">${blockRows(blocks)}</div></section>
-    </div>`;
+    </div>`};
   },
 
   async blocks(q) {
@@ -98,26 +116,27 @@ const pages = {
     const list = await api('/api/blocks?limit=25' + (before ? '&before=' + encodeURIComponent(before) : ''));
     const bottom = list.length ? list[list.length - 1].height : 0;
     const newer = before && status && +before <= status.height ? `#/blocks?before=${Math.min(status.height + 1, +before + 25)}` : null;
-    return `<div class="title"><h1 class="grow">Blocks</h1>${pager([['Newest', '#/blocks'], ['Newer', newer], ['Older', bottom > 0 ? `#/blocks?before=${bottom}` : null]])}</div>
-    <section class="panel"><div class="scroll"><table>
-      <thead><tr><th scope="col">Block</th><th scope="col">When</th><th scope="col">Proposed by</th><th scope="col" class="num">Transactions</th><th scope="col" class="num opt">Size</th><th scope="col" class="num opt">Signed by</th></tr></thead>
-      <tbody>${list.map((b) => `<tr><td>${blk(b.height)}</td><td class="muted">${esc(ago(b.time))}</td><td>${b.height ? who(b.proposer) : '<span class="muted">first block</span>'}</td>
-        <td class="num">${fmt(b.txs)}</td><td class="num opt">${fmt(Math.ceil(b.bytes / 1024))} KB</td><td class="num opt">${b.votes || '–'}</td></tr>`).join('')}</tbody>
-    </table></div></section>`;
+    const most = Math.max(20, ...list.map((b) => b.txs)), all = status ? status.validators : 0;
+    return {stage: head('Blocks', '', pager([['Newest', '#/blocks'], ['Newer', newer], ['Older', bottom > 0 ? `#/blocks?before=${bottom}` : null]])), html: phone.matches ? `<section class="panel"><div class="rows">${blockRows(list)}</div></section>` : `<section class="panel"><div class="scroll"><table>
+      <thead><tr><th scope="col">Block</th><th scope="col">When</th><th scope="col">Proposed by</th><th scope="col">Transactions</th><th scope="col" class="num opt">Size</th><th scope="col" class="num opt">Signed by</th></tr></thead>
+      <tbody>${list.map((b) => `<tr data-k="${b.height}"><td>${blk(b.height)}</td><td class="muted">${esc(ago(b.time))}</td><td>${b.height ? who(b.proposer) : '<span class="muted">first block</span>'}</td>
+        <td><span class="count${b.txs ? '' : ' muted'}">${fmt(b.txs)}</span><span class="fill opt"><i style="width:${(100 * b.txs / most).toFixed(1)}%"></i></span></td><td class="num opt">${fmt(Math.ceil(b.bytes / 1024))} KB</td><td class="num opt">${b.votes ? cells(b.votes, Math.max(all, b.votes)) : '–'}</td></tr>`).join('')}</tbody>
+    </table></div></section>`};
   },
 
   async txs() {
     const list = await api('/api/txs?limit=100');
-    return `<div class="title"><h1 class="grow">Transactions</h1><span class="muted">the latest ${list.length}</span></div>
-    <section class="panel">${list.length ? txTable(list) : '<div class="rows">' + txRows(list) + '</div>'}</section>`;
+    return {stage: head('Transactions', list.length ? `The latest ${list.length}, newest first.` : ''), html: `<section class="panel">${list.length ? txTable(list) : '<div class="rows">' + txRows(list) + '</div>'}</section>`};
   },
 
   async validators() {
     const [v, recent] = await Promise.all([api('/api/validators'), api('/api/blocks?limit=30')]);
     const list = v.validators.slice().sort((a, b) => b.stake - a.stake || (a.address < b.address ? -1 : 1));
     const turns = recent.filter((b) => b.height).reverse();
-    return `<div class="title"><div class="grow"><h1>Validators</h1><p class="muted" style="margin-top:8px;max-width:64ch">They take turns proposing blocks. A block is final when validators with more than two thirds of the ${fmt(v.total_stake)} staked coins have signed it.</p></div></div>
-    <section class="panel"><div class="scroll"><table>
+    const share = list.filter((x) => x.power_pct > 0);
+    return {stage: `<div class="stage"><div class="grow"><h1>Validators</h1><p>They take turns proposing blocks. A block is final when validators with more than two thirds of the ${fmt(v.total_stake)} staked coins have signed it.</p></div>
+      ${share.length ? `<div class="votes"><div class="shares">${share.map((x) => `<a href="#/address/${esc(x.address)}" style="flex:${x.power_pct} 1 0" title="${esc(names[x.address] || x.address)}: ${x.power_pct.toFixed(1)}% of the votes"${x.power_pct < 7 ? ' class="thin"' : ''}>${mark(x.address, 28)}<span>${esc(names[x.address] || short(x.address))}</span></a>`).join('')}</div><div class="need">needed for a final block</div></div>` : ''}</div>`,
+    html: `<section class="panel"><div class="scroll"><table>
       <thead><tr><th scope="col">Validator</th><th scope="col">State</th><th scope="col">Share of votes</th><th scope="col" class="num">Staked</th><th scope="col" class="num opt">From others</th><th scope="col" class="num opt">Commission</th><th scope="col" class="opt">Whose turn it was, last ${turns.length} blocks</th><th scope="col" class="num">Missed</th></tr></thead>
       <tbody>${list.map((x) => `<tr><td>${who(x.address)}</td><td>${stateTag(x.status)}</td>
         <td><span class="who"><span class="meter"><i style="width:${Math.min(100, x.power_pct).toFixed(1)}%"></i></span>${x.power_pct.toFixed(1)}%</span></td>
@@ -129,39 +148,43 @@ const pages = {
       <tbody>${v.delegations.map((d) => `<tr><td>${who(d.delegator)}</td><td>${who(d.validator)}</td><td class="num">${fmt(d.amount)}</td></tr>`).join('')}</tbody></table></div></section>` : ''}
     ${v.unbonding && v.unbonding.length ? `<section class="panel"><header><h2>Coins on their way back</h2></header><div class="scroll"><table>
       <thead><tr><th scope="col">Owner</th><th scope="col" class="num">Coins</th><th scope="col" class="num">Free at block</th></tr></thead>
-      <tbody>${v.unbonding.map((u) => `<tr><td>${who(u.owner)}</td><td class="num">${fmt(u.amount)}</td><td class="num">${blk(u.release)}</td></tr>`).join('')}</tbody></table></div></section>` : ''}`;
+      <tbody>${v.unbonding.map((u) => `<tr><td>${who(u.owner)}</td><td class="num">${fmt(u.amount)}</td><td class="num">${blk(u.release)}</td></tr>`).join('')}</tbody></table></div></section>` : ''}`};
   },
 
   async block(q, h) {
-    const [b, s] = await Promise.all([api('/api/block/' + encodeURIComponent(h)), api('/api/status')]);
-    const n = +h, deep = s.height - n;
-    return `<div class="title"><div class="grow solo">${n ? blockSolid({txs: b.txs, votes: b.voters && b.voters.length ? b.voters.length : s.validators}, s.validators) : ''}<h1>Block ${fmt(n)}</h1></div>${pager([['Previous', n > 0 ? `#/block/${n - 1}` : null], ['Next', n < s.height ? `#/block/${n + 1}` : null]])}</div>
-    <section class="panel">${kv([
-      ['State', `${FINAL} ${deep ? `<span class="muted">${plural(deep, 'block')} on top of it</span>` : '<span class="muted">the newest block</span>'}`],
-      ['Time', b.time > 1e12 ? `${esc(utc(b.time))} <span class="muted">${esc(ago(b.time))}</span>` : 'The start of the chain'],
-      n && ['Proposed by', `${who(b.proposer)}${b.round ? ` <span class="muted">in round ${b.round}: ${plural(b.round, 'leader')} before did not get a block through</span>` : ''}`],
-      ['Signed by', b.voters && b.voters.length ? `<div class="signers">${b.voters.map((x) => who(x)).join('')}</div>` : '<span class="muted">the signatures come with the next block</span>'],
+    const n = +h, [b, s, near] = await Promise.all([api('/api/block/' + encodeURIComponent(h)), api('/api/status'), api('/api/blocks?limit=12&before=' + (n + 2)).catch(() => [])]);
+    const deep = s.height - n, signed = b.voters && b.voters.length;
+    const row = near.filter((x) => x.height && x.height <= s.height);
+    return {
+      stage: `<div class="stage tall"><div class="say"><h1>Block ${fmt(n)}</h1>
+        <p>${FINAL} ${deep ? `${plural(deep, 'block')} on top of it` : 'the newest block'}</p>
+        <dl class="lines">${n ? `<dt>Proposed by</dt><dd>${who(b.proposer)}</dd>` : ''}<dt>Time</dt><dd>${b.time > 1e12 ? esc(ago(b.time)) : 'the start of the chain'}</dd><dt>Carries</dt><dd>${b.txs ? plural(b.txs, 'transaction') : 'nothing'}, ${fmt(Math.ceil(b.bytes / 1024))} KB</dd></dl>
+        ${pager([['Block after', n < s.height ? `#/block/${n + 1}` : null], ['Block before', n > 0 ? `#/block/${n - 1}` : null]])}</div></div>`,
+      scene: row.some((x) => x.height === n) ? () => Chain.around($('scene'), row, s.validators, n) : null,
+      html: `<section class="panel"><header><h2>${b.txs ? plural(b.txs, 'transaction') : 'No transactions'}</h2></header>${b.txs ? longList(b.transactions.map((t) => ({...t, height: n, time: b.time})), null, true) : ''}</section>
+    <section class="panel"><header><h2>Details</h2></header>${kv([
+      ['Time', b.time > 1e12 ? esc(utc(b.time)) : 'The start of the chain'],
+      n && b.round && ['Round', `${b.round} <span class="muted">${plural(b.round, 'leader')} before did not get a block through</span>`],
+      ['Signed by', signed ? `<div class="signers">${b.voters.map((x) => who(x)).join('')}</div>` : '<span class="muted">the signatures come with the next block</span>'],
       ['Size', `${fmt(b.bytes)} bytes`],
       ['Hash', `<span class="mono">${esc(b.hash)}</span>${copyBtn(b.hash)}`],
       ['Block before', `<span class="mono">${n ? `<a href="#/block/${n - 1}">${esc(b.prev)}</a>` : esc(b.prev)}</span>`],
-      ['State root', `<span class="mono">${esc(b.state_root)}</span>`]])}</section>
-    <section class="panel"><header><h2>${b.txs ? plural(b.txs, 'transaction') : 'No transactions'}</h2></header>${b.txs ? txTable(b.transactions.map((t) => ({...t, height: n, time: b.time}))) : ''}</section>`;
+      ['State root', `<span class="mono">${esc(b.state_root)}</span>`]])}</section>`};
   },
 
   async tx(q, id) {
     const t = await api('/api/tx/' + encodeURIComponent(id));
     const k = t.kind, amt = amountOf(k), to = toOf(k);
-    const side = (label, a, sq) => `<div class="end">${mark(a, 62, sq)}<div><span>${label}</span>${link(a, 10, 8)}</div></div>`;
+    const side = (label, a, sq) => `<div class="end">${mark(a, 132, sq)}<div><span>${label}</span>${link(a, 10, 8)}</div></div>`;
     const label = k.type === 'delegate' || k.type === 'undelegate' || k.type === 'claim_rewards' ? 'Validator' : k.offender ? 'Offender' : isContract(k) ? 'Contract' : 'To';
-    return `<div class="title"><div class="grow"><h1>${esc(typeName(k))}</h1><p class="full mono">${esc(t.id)}${copyBtn(t.id)}</p></div></div>
-    <section class="panel">
+    return {stage: `<div class="stage"><div class="grow"><h1>${esc(typeName(k))}</h1><p class="full mono">${esc(t.id)}${copyBtn(t.id)}</p></div>
       <div class="flow">${side('From', t.from)}<div class="mid"><b>${amt !== null ? fmt(amt) : esc(k.type === 'call' ? k.method : TYPES[k.type] || k.type)}</b><span class="muted">${amt !== null ? (Number(amt) === 1 ? 'coin' : 'coins') : 'no coins moved'}</span><div class="arrow"></div></div>${to ? side(label, to, isContract(k)) : '<div class="end muted">no other address</div>'}</div>
       <ul class="steps">
         <li class="y"><b>Signed</b>ML-DSA-65, ${fmt(t.sig_bytes)} bytes</li>
         ${t.pending ? '<li><b>Waiting</b>for the next block</li><li><b>Not final yet</b></li>'
       : `<li class="y"><b>In block ${blk(t.height)}</b>${esc(utc(t.time))}</li><li class="y"><b>Final</b>${plural(t.confirmations, 'block')} deep, cannot be reversed</li>`}
-      </ul></section>
-    ${contractTx(t)}
+      </ul></div>`,
+    html: `${contractTx(t)}
     <section class="panel"><header><h2>Details</h2></header>${kv([
       ['From', `<span class="mono">${esc(t.from)}</span>${copyBtn(t.from)}`],
       to && [label, `<span class="mono">${esc(to)}</span>${copyBtn(to)}`],
@@ -170,7 +193,7 @@ const pages = {
       ['Fee', coins(t.fee)],
       ['Number of the sender\'s transaction', fmt(t.nonce)],
       t.bytes && ['Size', `${fmt(t.bytes)} bytes`],
-      t.carries_pubkey && ['Public key', 'This is the sender\'s first transaction, so it carries the public key.']])}</section>`;
+      t.carries_pubkey && ['Public key', 'This is the sender\'s first transaction, so it carries the public key.']])}</section>`};
   },
 
   async address(q, a) {
@@ -178,24 +201,25 @@ const pages = {
     const [acc, txs, con] = await Promise.all([api('/api/account/' + encodeURIComponent(a)), api('/api/account/' + encodeURIComponent(a) + '/txs'), api('/api/contract/' + encodeURIComponent(a)).catch(() => null)]);
     const given = acc.delegations.reduce((x, d) => x + d.amount, 0), back = acc.unbonding.reduce((x, u) => x + u.amount, 0);
     const isVal = !!acc.validator_status;
-    return `<div class="title">${mark(a, 96, !!con)}<div class="grow"><h1>${names[a] ? esc(names[a]) : con ? 'Contract' : 'Address'}</h1><p class="full mono">${esc(a)}${copyBtn(a)}</p></div></div>
-    <section class="panel">${kv([
-      ['Balance', `<span class="big">${coins(acc.balance)}</span>`],
-      acc.stake + given + back > 0 && ['With staked coins', coins(acc.balance + acc.stake + given + back)],
-      isVal && ['Validator', `${stateTag(acc.validator_status)} ${coins(acc.stake)} staked`],
-      acc.delegations.length && ['Delegated', acc.delegations.map((d) => `<div>${coins(d.amount)} to ${who(d.validator)}</div>`).join('')],
-      acc.unbonding.length && ['On their way back', acc.unbonding.map((u) => `<div>${coins(u.amount)}, free at block ${blk(u.release)}</div>`).join('')],
-      !con && ['Transactions sent', `${fmt(acc.nonce)}${acc.pending ? ` <span class="tag wait">${acc.pending} waiting</span>` : ''}`],
-      ['Public key', con ? 'None. Only the contract\'s own code can move its coins.' : acc.has_pubkey ? 'Known to the chain (ML-DSA-65)' : 'Not known yet. It comes with the first transaction sent.']])}</section>
+    const all = acc.balance + acc.stake + given + back;
+    const parts = [['Free to spend', acc.balance, 'var(--go)'], ['Own stake', acc.stake, '#1fa396'], ['Delegated', given, '#5aa9e6'], ['On their way back', back, '#a88bd8']].filter((x) => x[1]);
+    return {stage: `<div class="stage">${mark(a, 196, !!con)}<div class="grow"><h1>${names[a] ? esc(names[a]) : con ? 'Contract' : 'Address'} ${isVal ? stateTag(acc.validator_status) : ''}</h1><p class="full mono">${esc(a)}${copyBtn(a)}</p>
+      ${con && !all ? '<p>It holds no coins.</p>' : `<div class="worth">${fmt(all)} <span class="muted">${all === 1 ? 'coin' : 'coins'}</span></div>`}</div></div>`,
+    html: `${parts.length > 1 ? `<section class="panel"><header><h2>Where the coins are</h2></header><div class="what" aria-hidden="true">${parts.map(([, x, c]) => `<i style="flex:${x} 1 0;background:${c}"></i>`).join('')}</div><div class="parts">${parts.map(([k, x, c]) => `<div style="--c:${c}"><span>${k}</span><b>${fmt(x)}</b></div>`).join('')}</div>
+      ${acc.delegations.length || acc.unbonding.length ? kv([
+        acc.delegations.length && ['Delegated', acc.delegations.map((d) => `<div>${coins(d.amount)} to ${who(d.validator)}</div>`).join('')],
+        acc.unbonding.length && ['On their way back', acc.unbonding.map((u) => `<div>${coins(u.amount)}, free at block ${blk(u.release)}</div>`).join('')]]) : ''}</section>` : ''}
     ${con ? contractCard(con) : ''}
     <section class="panel"><header><h2>${txs.length ? (txs.length >= 100 ? 'Latest 100 transactions' : plural(txs.length, 'transaction')) : 'No transactions'}</h2></header>
-      ${txs.length ? txTable(txs, a) : ''}</section>`;
+      ${txs.length ? longList(txs, a) : ''}</section>
+    <section class="panel"><header><h2>Details</h2></header>${kv([
+      !con && ['Transactions sent', `${fmt(acc.nonce)}${acc.pending ? ` <span class="tag wait">${acc.pending} waiting</span>` : ''}`],
+      ['Public key', con ? 'None. Only the contract\'s own code can move its coins.' : acc.has_pubkey ? 'Known to the chain (ML-DSA-65)' : 'Not known yet. It comes with the first transaction sent.']])}</section>`};
   },
 
   async faucet() {
-    if (!status || !status.faucet) return `<div class="note">This node gives no test coins.</div>`;
-    return `<div class="title"><div class="grow"><h1>Free test coins</h1><p class="muted" style="margin-top:8px;max-width:64ch">${fmt(status.faucet.amount)} coins for trying things out. They have no value. No address yet? <a href="/wallet">Make one in the wallet</a>: the key is made in your browser and stays there.</p></div></div>
-    <section class="panel"><form class="ask" id="fa" style="grid-template-columns:1fr auto;border-top:0"><input id="fa-a" name="address" placeholder="Your address, 64 characters" spellcheck="false" autocomplete="off" aria-label="Your address"><button class="btn go">Send me ${fmt(status.faucet.amount)} coins</button></form><div class="answer" id="fa-out" role="status"></div></section>`;
+    if (!status || !status.faucet) return {stage: head('Free test coins', 'This node gives none.'), html: ''};
+    return {stage: head('Free test coins', `${fmt(status.faucet.amount)} coins for trying things out. They have no value. No address yet? <a href="/wallet">Make one in the wallet</a>: the key is made in your browser and stays there.`), html: `<section class="panel"><form class="ask" id="fa" style="grid-template-columns:1fr auto;border-top:0"><input id="fa-a" name="address" placeholder="Your address, 64 characters" spellcheck="false" autocomplete="off" aria-label="Your address"><button class="btn go">Send me ${fmt(status.faucet.amount)} coins</button></form><div class="answer" id="fa-out" role="status"></div></section>`};
   },
 };
 
@@ -248,31 +272,74 @@ function stateTag(s) {
 
 /* ---------- which page ---------- */
 let routeToken = 0, shown = null;
+let touched = null; // the mark beside the link that was followed: on the next page it grows into the big one
 async function route() {
   const token = ++routeToken;
   const raw = location.hash.replace(/^#\/?/, '');
   const [path, qs] = raw.split('?');
   const parts = path.split('/').filter(Boolean);
-  const name = parts[0] || 'home';
+  const name = parts[0] || 'home', moved = shown !== raw;
   const page = Object.hasOwn(pages, name) && pages[name];
-  document.querySelectorAll('#nav a[data-p]').forEach((a) => { const on = a.dataset.p === name; a.classList.toggle('on', on); if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
-  $('band').classList.toggle('slim', name !== 'home');
-  $('tip').setAttribute('aria-level', name === 'home' ? 1 : 2); // elsewhere the page has its own heading
-  if (name === 'home') refreshTop();
-  let html;
+  if (moved) later = null;
+  let got;
   try {
-    html = page ? await page(new URLSearchParams(qs || ''), parts[1]) : `<div class="note">There is no such page. <a href="#/">Go to the start</a>.</div>`;
+    got = page ? await page(new URLSearchParams(qs || ''), parts[1]) : {stage: head('There is no such page', '<a href="#/">Go to the start</a>'), html: ''};
   } catch (e) {
-    html = `<div class="note bad">${esc(e.message)}. <a href="#/">Go to the start</a>.</div>`;
+    got = {stage: head('Not found', `${esc(sentence(e.message))} <a href="#/">Go to the start</a>`), html: ''};
   }
   if (token !== routeToken) return;
-  main.innerHTML = html;
-  if (shown !== raw) window.scrollTo(0, 0);
+  const put = () => {
+    document.querySelectorAll('#nav a[data-p]').forEach((a) => { const on = a.dataset.p === name; a.classList.toggle('on', on); if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
+    const home = name === 'home', had = new Set(Array.from(main.querySelectorAll('[data-k]'), (x) => x.dataset.k));
+    $('band').classList.toggle('home', home);
+    $('tip').setAttribute('aria-level', home ? 1 : 2); // elsewhere the page has its own heading
+    if (moved) { $('card').classList.add('hide'); $('q').value = ''; }
+    $('stage').innerHTML = got.stage || '';
+    main.innerHTML = got.html;
+    if (got.scene) got.scene(); else if (!home) { Chain.leave(); $('scene').innerHTML = ''; }
+    if (moved) window.scrollTo(0, 0); else if (had.size) main.querySelectorAll('[data-k]').forEach((x) => { if (!had.has(x.dataset.k)) x.classList.add('new'); });
+    if (home && moved) refreshTop();
+    if (name === 'faucet') wireFaucet();
+  };
+  const soft = moved && shown !== null && document.startViewTransition && !document.hidden && !got.scene && !matchMedia('(prefers-reduced-motion: reduce)').matches;
   shown = raw;
-  const t = {blocks: 'Blocks', txs: 'Transactions', validators: 'Validators', faucet: 'Free test coins', block: 'Block ' + parts[1], tx: 'Transaction ' + short(parts[1]), address: 'Address ' + short(parts[1])}[name];
-  document.title = t ? `${t}, qchain` : 'qchain explorer';
-  if (name === 'faucet') wireFaucet();
+  if (soft) {
+    const from = touched; touched = null;
+    if (from && document.contains(from)) from.style.viewTransitionName = 'stone';
+    const t = document.startViewTransition(() => {
+      if (from) from.style.viewTransitionName = '';
+      put();
+      const big = from && (parts[0] === 'address' ? $('stage').querySelector('.stage>.mark') : null);
+      if (big) { big.style.viewTransitionName = 'stone'; t.finished.finally(() => { big.style.viewTransitionName = ''; }); }
+    });
+    t.ready.catch(() => {}); t.finished.catch(() => {});
+  } else put();
+  const title = {blocks: 'Blocks', txs: 'Transactions', validators: 'Validators', faucet: 'Free test coins', block: 'Block ' + parts[1], tx: 'Transaction ' + short(parts[1]), address: 'Address ' + short(parts[1])}[name];
+  document.title = title ? `${title}, qchain` : 'qchain explorer';
 }
+const sentence = (t) => { t = String(t); return t[0].toUpperCase() + t.slice(1) + (/[.!?]$/.test(t) ? '' : '.'); };
+document.addEventListener('click', (e) => { const a = e.target.closest('a[href^="#/address/"]'); touched = a && (a.querySelector('.mark') || a.parentElement.closest('.who, .end') && a.parentElement.closest('.who, .end').querySelector('.mark')); }, true);
+
+/* a block under the pointer says what it is */
+function card(e) {
+  const a = e.target.closest && e.target.closest('.scene a'), c = $('card'), b = a && Chain.block(+a.dataset.i);
+  if (!b) return c.classList.add('hide');
+  c.innerHTML = `<b>Block ${fmt(b.height)}</b><span>${b.txs ? plural(b.txs, 'transaction') : 'No transactions'}, ${fmt(Math.ceil(b.bytes / 1024))} KB</span><span class="muted">${b.votes} of ${status ? status.validators : b.votes} signed, ${esc(ago(b.time))}</span><span class="who">${mark(b.proposer, 24)}<span>${esc(nameOf(b.proposer))}</span></span>`;
+  c.classList.remove('hide');
+  const r = a.getBoundingClientRect(), box = $('band').getBoundingClientRect(), w = c.offsetWidth, h = c.offsetHeight;
+  const above = r.top - box.top - h - 12;
+  c.style.left = Math.max(12, Math.min(box.width - w - 12, r.left - box.left + r.width / 2 - w / 2)) + 'px';
+  c.style.top = (above > 8 ? above : Math.min(box.height - h - 8, r.bottom - box.top + 12)) + 'px';
+}
+if (matchMedia('(hover: hover)').matches) {
+  // only when the pointer itself moves: a block that passes under a resting pointer opens nothing
+  let on = null;
+  $('scene').addEventListener('pointermove', (e) => { const a = e.target.closest('a'), h = a && a.getAttribute('href'); if (h !== on || $('card').classList.contains('hide')) { on = h; card(e); } });
+}
+$('scene').addEventListener('pointerleave', () => $('card').classList.add('hide'));
+$('scene').addEventListener('focusin', card);
+$('scene').addEventListener('focusout', () => $('card').classList.add('hide'));
+
 function wireFaucet() {
   const f = $('fa'); if (!f) return;
   f.onsubmit = async (ev) => {
@@ -292,18 +359,27 @@ $('search').onsubmit = async (ev) => {
   try {
     const r = await api('/api/search/' + encodeURIComponent(q));
     location.hash = `#/${r.kind}/${r.id}`;
-    $('q').value = '';
+    $('q').blur();
   } catch (e) {
-    main.innerHTML = `<div class="note bad">Nothing found for “${esc(q)}”. Try a block number, a whole transaction id or a whole address.</div>`;
+    const n = document.createElement('div');
+    n.className = 'note bad'; n.id = 'none'; n.setAttribute('role', 'alert'); n.textContent = `Nothing found for “${q}”. Try a block number, a whole transaction id or a whole address.`;
+    if ($('none')) $('none').remove();
+    main.prepend(n); n.scrollIntoView({block: 'nearest'});
   }
 };
 document.addEventListener('keydown', (e) => {
   if (e.key === '/' && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) { e.preventDefault(); $('q').focus(); }
+  // on a block's page the arrow keys walk along the chain
+  const at = /^#\/block\/(\d+)$/.exec(location.hash), by = {ArrowLeft: 1, ArrowRight: -1}[e.key];
+  if (at && by && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) {
+    const n = +at[1] + by;
+    if (n >= 0 && status && n <= status.height) { e.preventDefault(); location.hash = '#/block/' + n; }
+  }
 });
 
 window.addEventListener('hashchange', route);
 phone.addEventListener('change', route);
-$('skip').onclick = (e) => { e.preventDefault(); main.focus(); main.scrollIntoView(); }; // the address after # names a page here
+$('skip').onclick = (e) => { e.preventDefault(); $('main').focus(); $('main').scrollIntoView(); }; // the address after # names a page here
 (async () => {
   await Promise.all([refreshTop(), loadNames()]);
   route();
@@ -314,8 +390,8 @@ $('skip').onclick = (e) => { e.preventDefault(); main.focus(); main.scrollIntoVi
     await refreshTop();
     if (++ticks % 10 === 0) loadNames();
     const name = (location.hash.replace(/^#\/?/, '').split(/[/?]/)[0]) || 'home';
-    const live = name === 'home' || (name === 'blocks' && !location.hash.includes('before')) || name === 'txs' || name === 'validators' || (name === 'tx' && $('main').textContent.includes('Not final yet'));
-    const busy = getSelection().toString() || document.activeElement.closest('main');
+    const live = name === 'home' || (name === 'blocks' && !location.hash.includes('before')) || name === 'txs' || name === 'validators' || (name === 'tx' && $('stage').textContent.includes('Not final yet')) || (name === 'block' && $('stage').textContent.includes('the newest block'));
+    const busy = getSelection().toString() || document.activeElement.closest('#page, #stage, #scene');
     if (live && tip && tip.height !== before && !busy) route();
   }, 2500);
 })();

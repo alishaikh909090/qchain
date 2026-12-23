@@ -79,6 +79,7 @@ Closes the long-range attack: old validators who unstaked could secretly sign a 
     windows\disk-test.bat             # Windows: how long a block waits for its state on this disk, then state-db-test
     sudo MBIT=4 python3 tests/slow_link.py     # two homes joined by a slow line (two network namespaces): load, longest wait for a block, bytes
     API=http://127.0.0.1:8080 python3 tests/wallet_ui.py   # the wallet page in headless Chrome against a running node with a faucet
+    API=http://127.0.0.1:8080 python3 tests/explorer_ui.py # the explorer, the same way; the chain needs a few payments and a contract call
     python3 tests/evil_relay.py                # a peer that changes blocks on the way (needs: cargo build --release --example evil_relay)
     windows\duo-test.bat              # two laptops anywhere in the world, two validators each, over a Cloudflare quick tunnel
     windows\state-db-test.bat         # Windows: --state-db on a new local test chain, with kills and a benchmark
