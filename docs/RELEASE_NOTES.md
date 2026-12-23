@@ -12,7 +12,8 @@
   protocol 2 the current one (it is 3), and more of that kind.
 - **Four test scripts had been broken for some time and nobody noticed,** because no list named them: `deploy/test-setup.sh`, `tests/wire-proof.sh` (which
   also reported success), `tests/proof_economics.py`, `tests/proof_anchor.py`. They still assumed unencrypted keys and a block every
-  second. The node was not at fault; all four pass again, the first and third with checks for today's rules. `fuzz/run-all.sh` now fails when a target fails.
+  second. The node was not at fault; all four pass again; `wire-proof.sh` now checks
+  what it records and `proof_economics.py` checks today's rules. `fuzz/run-all.sh` now fails when a target fails.
 - **So that it does not happen again:** `tests/run-all.sh` runs every check of a release and stops if a test script is missing from it, and `tests/docs.py`
   compares commands, options, files, constants and version numbers in the documents with the program.
 
