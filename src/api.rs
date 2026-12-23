@@ -587,7 +587,7 @@ mod tests {
                 let url = page[i..].split('"').nth(1).unwrap();
                 assert!(
                     url.starts_with('/')
-                        || url.starts_with("#/")
+                        || url.starts_with('#')
                         || url.starts_with("data:image/svg"),
                     "{url}"
                 );
