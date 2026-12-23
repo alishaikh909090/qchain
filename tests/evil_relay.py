@@ -3,6 +3,7 @@
 Validator 3 knows the others only through examples/evil_relay.rs, which sends it a changed copy of each block with
 transactions before the real one. The chain must go on, and validator 3 must store what everyone else stored and
 come back from its own disk.
+`list` needs v0.23: older versions do not take lists.
 usage: cargo build --release --example evil_relay && [B=<binary>] python3 tests/evil_relay.py"""
 import json, os, re, shutil, subprocess, sys, tempfile, time, urllib.request
 
@@ -91,7 +92,7 @@ def round_(what):
             bad.append(f"{what}: validator 3 refused {logs.count('REJECT proposal')} good blocks because of a changed copy")
         if re.search("panicked|SLASH", logs):
             bad.append(f"{what}: something bad in a log, see {D}")
-        print(f"{what}: {copies} changed copies, {top} blocks, highest round {rounds}; copies ignored by validator 3: {logs.count('IGNORE a copy')}")
+        print(f"{what}: {copies} changed copies, {top} blocks, highest round {rounds}; copies ignored by validator 3: {logs.count('IGNORE a')}")
     finally:
         for p in list(procs):
             stop(p)
@@ -101,7 +102,7 @@ def round_(what):
             print("see", D)
 
 
-for what in sys.argv[1:] or ["body", "pk"]:
+for what in sys.argv[1:] or ["body", "pk", "list"]:
     round_(what)
 print("EVIL RELAY: ALL PASS" if not bad else "EVIL RELAY: FAILED: " + "; ".join(bad))
 sys.exit(bool(bad))

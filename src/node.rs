@@ -60,6 +60,8 @@ pub const MIN_RELAY_FEE: u64 = 1;
 /// A pending transaction that this node has for this long goes into its block when validators with 2/3 of the
 /// stake it is connected to have it; before, when all of them do.
 const WAIT_FOR_ALL: Duration = Duration::from_secs(5);
+/// A validator that lacked one even then is not waited for during this time.
+const SLOW_FOR: Duration = Duration::from_secs(600);
 
 fn vote_id(v: &SignedVote) -> VoteId {
     (v.kind, v.round, v.validator, v.hash)
@@ -528,7 +530,7 @@ struct Node {
     /// pending transactions with their id (hashing a 5 KB tx costs ~20 us; ids are cached so a
     /// 10,000-entry mempool is not re-hashed after every block)
     mempool: Vec<(Hash, Tx)>,
-    mempool_ids: HashSet<Hash>,
+    mempool_ids: HashMap<Hash, usize>,
     /// pending transactions per sender (kept in step with `mempool`; avoids an O(mempool) scan per tx)
     pending_by: HashMap<Address, usize>,
     eng: Engine,
@@ -556,12 +558,14 @@ struct Node {
     relay: Relay,
     /// since when a pending transaction is here, and the peers that have it, by its id
     holders: HashMap<Hash, (Instant, Vec<u64>)>,
+    /// validators that leaders do not wait for, since when (`pick`)
+    slow: HashMap<Address, Instant>,
     /// ids of transactions in the newest blocks, oldest first: a peer may still announce them
     done: (HashSet<Hash>, VecDeque<Hash>),
     /// last time the peers were told of new transactions / the relay gave up on late ones
     announced: Instant,
     gave_up: Instant,
-    /// most transactions in the next block this node proposes (see `Node::pace`)
+    /// most transactions in the next block this node proposes (see `Node::set_pace`)
     pace: usize,
     /// when this node proposed at this height
     proposed_at: Option<Instant>,
@@ -591,6 +595,7 @@ fn msg_cost(m: &Msg) -> f64 {
         Msg::Txs(t, _) => t.len().max(1) as f64,
         Msg::HaveTxs(ids) => 1.0 + ids.len() as f64 / 100.0,
         Msg::GetTxs(ids) => 1.0 + ids.len() as f64 / 10.0,
+        Msg::Here(_) => 3.0,
         Msg::GetValidators => 5.0,
         _ => 1.0,
     }
@@ -729,9 +734,8 @@ impl Node {
             }
         }
     }
-    /// A proposal to every node but `except`: as a list to those that take it if `list` (then this node must
-    /// hold the block in `props`, to answer for its transactions), else whole. `again`: they have had it
-    /// before, so nothing is sent whole down a line that has not even taken the messages before.
+    /// A proposal to every node but the one it came from: as a list to those that take it if `list` (then this
+    /// node must hold the block in `props`, to answer for its transactions), else whole.
     fn broadcast_proposal(&mut self, b: &Block, offer: &Offer, list: bool) {
         let (round, pol_round, sig, except) = offer;
         let (round, pol_round) = (*round, *pol_round);
@@ -832,7 +836,7 @@ impl Node {
             tx = tx.without_pk();
         }
         let id = tx.id();
-        self.mempool_ids.insert(id);
+        self.mempool_ids.insert(id, self.mempool.len());
         self.mempool.push((id, tx.clone()));
         *self.pending_by.entry(who).or_default() += 1;
         self.spread(id, &tx, &[]);
@@ -881,30 +885,36 @@ impl Node {
     }
     /// Pending transactions a peer asks for, a few to a message.
     fn on_get_txs(&self, pid: u64, ids: Vec<Hash>) {
-        let mut want: HashSet<Hash> = ids.into_iter().take(crate::relay::IDS).collect();
-        let (mut some, mut bytes) = (vec![], 0);
-        for (id, t) in &self.mempool {
-            if want.is_empty() {
-                break;
-            }
-            if want.remove(id) {
-                bytes += crate::codec::to_vec(t).map_or(0, |b| b.len());
-                some.push(t.clone());
-                if bytes >= TXS_BYTES {
-                    self.send(pid, Msg::Txs(std::mem::take(&mut some), vec![]));
-                    bytes = 0;
-                }
+        let (mut some, mut gone, mut bytes) = (vec![], vec![], 0);
+        // each once, however often it was asked for
+        let ids: BTreeSet<Hash> = ids.into_iter().take(crate::relay::IDS).collect();
+        for id in ids {
+            let Some((_, t)) = self.mempool_ids.get(&id).map(|i| &self.mempool[*i]) else {
+                gone.push(id);
+                continue;
+            };
+            bytes += crate::codec::to_vec(t).map_or(0, |b| b.len());
+            some.push(t.clone());
+            if bytes >= TXS_BYTES {
+                self.send(pid, Msg::Txs(std::mem::take(&mut some), vec![]));
+                bytes = 0;
             }
         }
-        if !some.is_empty() || !want.is_empty() {
-            self.send(pid, Msg::Txs(some, want.into_iter().collect()));
+        if !some.is_empty() || !gone.is_empty() {
+            self.send(pid, Msg::Txs(some, gone));
         }
+    }
+    /// After anything was taken out of the mempool.
+    fn index_mempool(&mut self) {
+        let ids = self.mempool.iter().map(|(id, _)| *id);
+        self.mempool_ids = ids.zip(0..).collect();
     }
 
     /// At most `n` pending transactions for a block of this node, preferably those that the validators it is
     /// connected to have already (`choose`). Only validators count, by their stake: other peers can
-    /// connect freely, and must not be able to hold transactions back by keeping silent.
-    fn pick(&self, n: usize) -> Vec<Tx> {
+    /// connect freely, and must not be able to hold transactions back by keeping silent. A validator can, once
+    /// for `WAIT_FOR_ALL`; after that nobody waits for it for `SLOW_FOR`.
+    fn pick(&mut self, n: usize) -> Vec<Tx> {
         let near: HashMap<u64, Address> = (self.peers.iter())
             .filter(|(_, p)| p.node && p.compact)
             .map(|(pid, p)| (*pid, p.addr))
@@ -912,19 +922,24 @@ impl Node {
         let mut stake: HashMap<Address, u64> = self.chain.state.active_set().into_iter().collect();
         stake.retain(|a, _| near.values().any(|n| n == a));
         let all: u128 = stake.values().map(|s| *s as u128).sum();
-        let list: Vec<(u64, Address, bool)> = (self.mempool.iter())
-            .map(|(id, t)| {
-                let spread = self.holders.get(id).is_none_or(|(since, has)| {
-                    let has: HashSet<&Address> = has.iter().filter_map(|p| near.get(p)).collect();
-                    let has: u128 = (has.iter())
-                        .filter_map(|a| stake.get(*a))
-                        .map(|s| *s as u128)
-                        .sum();
-                    has == all || (has * 3 >= all * 2 && since.elapsed() > WAIT_FOR_ALL)
-                });
-                (t.body.nonce, t.sender(), spread)
-            })
-            .collect();
+        self.slow.retain(|_, at| at.elapsed() < SLOW_FOR);
+        let (mut list, mut late) = (vec![], HashSet::new());
+        for (id, t) in &self.mempool {
+            let spread = self.holders.get(id).is_none_or(|(since, has)| {
+                let has: HashSet<&Address> = has.iter().filter_map(|p| near.get(p)).collect();
+                let lack = || stake.iter().filter(|(a, _)| !has.contains(a));
+                let waited = since.elapsed() > WAIT_FOR_ALL;
+                if waited {
+                    late.extend(lack().map(|(a, _)| *a));
+                }
+                let without: u128 = lack().map(|(_, s)| *s as u128).sum();
+                without * 3 <= all && (waited || lack().all(|(a, _)| self.slow.contains_key(a)))
+            });
+            list.push((t.body.nonce, t.sender(), spread));
+        }
+        for a in late {
+            self.slow.entry(a).or_insert_with(Instant::now);
+        }
         (choose(&list, n).into_iter())
             .map(|i| self.mempool[i].1.clone())
             .collect()
@@ -1284,8 +1299,9 @@ impl Node {
                 Err(_) => {}
             }
         }
-        self.mempool_ids = self.mempool.iter().map(|(id, _)| *id).collect();
-        self.holders.retain(|id, _| self.mempool_ids.contains(id));
+        self.index_mempool();
+        self.holders
+            .retain(|id, _| self.mempool_ids.contains_key(id));
         self.recount_pending();
         self.late_votes = b.votes.iter().map(|v| (v.validator, v.clone())).collect();
         self.late_round = b.votes.first().map(|v| v.round).unwrap_or(0);
@@ -1543,6 +1559,11 @@ impl Node {
             return;
         };
         match w.p.finish() {
+            // the header does not cover which transactions carry a key: that may have been changed on the way
+            Ok(b) if !self.body_fits(&b) => self.log(format!(
+                "IGNORE a list for proposal {} that leaves out a public key",
+                short(&hash)
+            )),
             Ok(b) => {
                 for o in w.offers {
                     // the first one may have decided the height
@@ -1597,7 +1618,7 @@ impl Node {
                     p.fill(self.mempool.iter().map(|(id, t)| (id, t)), |a| {
                         self.chain.state.acct(a).pk
                     });
-                    p.finish().ok()
+                    p.finish().ok().filter(|b| self.body_fits(b))
                 }
                 None => return,
             };
@@ -1608,6 +1629,9 @@ impl Node {
             }
         }
         // fetch it whole, from one peer at a time
+        if self.behind.iter().any(|b| b.0 == pid) {
+            return;
+        }
         self.behind.push((pid, Instant::now()));
         if self.behind.len() == 1 {
             let from = self.next_height();
@@ -1886,22 +1910,31 @@ impl Node {
 
     /// Send a peer what it lacks of this height, or the final block it has not seen.
     fn on_here(&mut self, pid: u64, w: Here) {
+        let Some(p) = self.peers.get(&pid).filter(|p| p.node && p.compact) else {
+            return;
+        };
         let (h, now) = (self.next_height(), Instant::now());
+        // asked first: a message is built only when it goes out
+        let due = |i: &Item| p.told.due(i, now);
         let (mut out, tip) = (vec![], self.chain.tip());
-        if w.height < h && tip.header.height > 0 {
-            let c = Compact::of(tip);
-            out.push((Item::Final(tip.header.height), Msg::CompactCommit(c)));
+        if w.height < h {
+            let i = Item::Final(tip.header.height);
+            if tip.header.height > 0 && due(&i) {
+                out.push((i, Msg::CompactCommit(Compact::of(tip))));
+            }
         } else if w.height == h {
             let active = self.active_order();
             for v in self.to_repeat(self.eng.round().min(w.round)) {
-                if !w.has(&v, &active)
+                if due(&Item::Vote(v))
+                    && !w.has(&v, &active)
                     && let Some(sv) = self.stored_vote(&v)
                 {
                     out.push((Item::Vote(v), Msg::Vote(sv.clone())));
                 }
             }
             for r in self.rounds_to_repeat() {
-                if !w.proposals.contains(&r)
+                if due(&Item::Proposal(r))
+                    && !w.proposals.contains(&r)
                     && let Some((hash, pol, sig)) = self.round_props.get(&r)
                     && let Some(b) = self.props.get(hash)
                 {
@@ -1915,12 +1948,12 @@ impl Node {
                 }
             }
         }
-        let Some(p) = self.peers.get_mut(&pid).filter(|p| p.node && p.compact) else {
-            return;
-        };
-        out.retain(|(i, _)| p.told.due(i, now));
-        out.iter().for_each(|(i, _)| p.told.sent(*i, now));
-        out.into_iter().for_each(|(_, m)| self.send(pid, m));
+        for (i, m) in out {
+            self.send(pid, m);
+            if let Some(p) = self.peers.get_mut(&pid) {
+                p.told.sent(i, now);
+            }
+        }
     }
 
     fn tick(&mut self) {
@@ -2018,8 +2051,8 @@ impl Node {
                         let (b, dropped) = self.chain.propose(self.me, round, &pool, lc, now_ms());
                         for (id, e) in dropped {
                             self.log(format!("drop tx {}: {:?}", short(&id), e));
-                            self.mempool_ids.remove(&id);
                             self.mempool.retain(|(i, _)| *i != id);
+                            self.index_mempool();
                             self.recount_pending();
                         }
                         (b, None)
@@ -2080,7 +2113,7 @@ impl Node {
     fn admit_tx(&mut self, tx: Tx, from: Option<u64>) -> Result<String, String> {
         let id = tx.id();
         let mut sources = self.relay.arrived(&id, Instant::now());
-        if self.mempool_ids.contains(&id) {
+        if self.mempool_ids.contains_key(&id) {
             return Ok(format!("accepted (already pending) {}", short(&id)));
         }
         let sender = tx.sender();
@@ -2136,7 +2169,7 @@ impl Node {
             self.log(format!("REJECT tx {}: {}", short(&id), w));
             return Err(w);
         }
-        self.mempool_ids.insert(id);
+        self.mempool_ids.insert(id, self.mempool.len());
         self.mempool.push((id, tx.clone()));
         *self.pending_by.entry(sender).or_default() += 1;
         sources.extend(from);
@@ -2311,7 +2344,7 @@ impl Node {
                     p.compact = true;
                     // what is pending already, for a peer that just started or was cut off
                     let old = self.mempool.iter().map(|(id, _)| *id);
-                    p.news = old.take(crate::relay::IDS).collect();
+                    p.news = old.collect();
                 }
                 for a in list.into_iter().take(50) {
                     self.learn_peer(a);
@@ -2333,7 +2366,7 @@ impl Node {
             Msg::CompactCommit(c) => self.on_commit_list(c, pid),
             Msg::HaveTxs(ids) => {
                 let (pool, done) = (&self.mempool_ids, &self.done.0);
-                for id in ids.iter().filter(|i| pool.contains(*i)) {
+                for id in ids.iter().filter(|i| pool.contains_key(*i)) {
                     let l = &mut (self.holders.entry(*id))
                         .or_insert_with(|| (Instant::now(), vec![]))
                         .1;
@@ -2341,7 +2374,7 @@ impl Node {
                         l.push(pid);
                     }
                 }
-                let have = |i: &Hash| pool.contains(i) || done.contains(i);
+                let have = |i: &Hash| pool.contains_key(i) || done.contains(i);
                 self.relay.announced(pid, ids, have, Instant::now());
             }
             Msg::GetTxs(ids) => self.on_get_txs(pid, ids),
@@ -2589,7 +2622,7 @@ impl Node {
                     }
                     ok_json(v)
                 }
-                None if self.mempool_ids.contains(&id) => {
+                None if self.mempool_ids.contains_key(&id) => {
                     let t = &self.mempool.iter().find(|(i, _)| *i == id).unwrap().1;
                     let mut v = tx_json(t);
                     v["pending"] = serde_json::json!(true);
@@ -2611,7 +2644,9 @@ impl Node {
                     return err(404, "that block height does not exist yet");
                 }
                 match parse_addr(&q) {
-                    Some(x) if self.store.tx_loc(&x).is_some() || self.mempool_ids.contains(&x) => {
+                    Some(x)
+                        if self.store.tx_loc(&x).is_some() || self.mempool_ids.contains_key(&x) =>
+                    {
                         hit("tx", q)
                     }
                     Some(x) if self.store.height_of(&x).is_some() => {
@@ -2716,7 +2751,9 @@ impl Node {
             }
             ApiReq::Receipt(id) => match self.store.receipt(&id) {
                 Some((h, r)) => ok_json(crate::api::receipt_json(&r, h)),
-                None if self.mempool_ids.contains(&id) => err(404, "transaction is still pending"),
+                None if self.mempool_ids.contains_key(&id) => {
+                    err(404, "transaction is still pending")
+                }
                 None if !self.store.role.indexes() => err(
                     404,
                     "receipts are not kept on this node (--role validator); ask an RPC node",
@@ -3873,7 +3910,7 @@ pub fn run(dir: &Path, mut o: NodeOpts) {
         kick: RefCell::new(vec![]),
         known_peers: known,
         mempool: vec![],
-        mempool_ids: HashSet::new(),
+        mempool_ids: HashMap::new(),
         pending_by: HashMap::new(),
         eng: Engine::new(None, 0, vec![], [0; 32]).0,
         persisted: None,
@@ -3890,6 +3927,7 @@ pub fn run(dir: &Path, mut o: NodeOpts) {
         behind: vec![],
         relay: Relay::new(u64::from_le_bytes(me[..8].try_into().unwrap())),
         holders: HashMap::new(),
+        slow: HashMap::new(),
         done: Default::default(),
         announced: Instant::now(),
         gave_up: Instant::now(),

@@ -2,9 +2,11 @@
 //! hands on every message, but before each proposal or final block with transactions from A it sends B a
 //! changed copy: the header and all signatures are the real ones, one transaction is not.
 //!   cargo run --release --example evil_relay -- <A ip:port> <B ip:port> <chain id> <what>
-//! what: `body` (the amount paid, in proposals and final blocks) or `pk` (the sender's public
-//! key, in final blocks; the votes that decided them are held back)
+//! what: `body`: the amount paid, in proposals and final blocks. `pk`: the sender's public key, in final blocks; the
+//! votes that decided them are held back. `list`: takes and sends blocks as lists (`compact`), and changes what
+//! they say about the first transaction's public key.
 use qchain::chain::{Block, TxKind};
+use qchain::compact::Compact;
 use qchain::consensus::VoteKind;
 use qchain::crypto::Keypair;
 use qchain::p2p::{Msg, connect};
@@ -15,7 +17,8 @@ use std::time::Duration;
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let (chain_id, what) = (a[3].parse().unwrap(), a[4].clone());
-    assert!(what == "body" || what == "pk");
+    assert!(["body", "pk", "list"].contains(&what.as_str()));
+    let lists = what == "list";
     let open = |addr: &str| {
         let s = TcpStream::connect(addr).expect("connect");
         let (r, mut w, _) = connect(s, &Keypair::generate(), chain_id).expect("handshake");
@@ -27,6 +30,10 @@ fn main() {
             listen: None,
         };
         tx.send(hello).unwrap();
+        if lists {
+            tx.send(Msg::Peers(vec![qchain::compact::FEATURE.into()]))
+                .unwrap();
+        }
         (r, tx)
     };
     let (mut from_a, to_a) = open(&a[1]);
@@ -51,6 +58,7 @@ fn main() {
         let changed = match &mut c {
             Msg::Proposal { block, .. } => what == "body" && change(block, false),
             Msg::Commit(block) => change(block, what == "pk"),
+            Msg::CompactProposal { c, .. } | Msg::CompactCommit(c) => flip(c),
             _ => false,
         };
         if changed {
@@ -73,6 +81,11 @@ fn pass(m: Msg, to: &Sender<Msg>) {
     if !matches!(m, Msg::Hello { .. } | Msg::GetPeers | Msg::Peers(_)) {
         let _ = to.send(m);
     }
+}
+
+/// Says of a transaction that carries its sender's key that it does not, or the other way round.
+fn flip(c: &mut Compact) -> bool {
+    c.txs.first_mut().map(|t| t.1 = !t.1).is_some()
 }
 
 fn change(b: &mut Block, pk: bool) -> bool {
