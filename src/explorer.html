@@ -4,515 +4,124 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>qchain explorer</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%230a3238'/%3E%3Cpath fill='%23f3a712' d='M22 18h20l-10 14z'/%3E%3Cpath fill='%238fd3cf' d='M22 18 12 32h20zM32 32H12l10 14z'/%3E%3Cpath fill='%23e6f1ef' d='M42 18 32 32h20zM32 32 22 46h20zM32 32h20L42 46z'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/ui/ui.css">
+<script src="/ui/ui.js"></script>
 <style>
-:root{
-  --canvas:#eef0f5;--surface:#fff;--ink:#151a30;--muted:#5c6377;--line:#dadde6;--soft:#f5f6fa;
-  --link:#2747c9;--final:#0a7552;--final-tint:#e3f4ec;--pending:#9a5b00;--pending-tint:#fbf0dc;--bad:#b3261e;--bad-tint:#fbe6e4;
-  --band:#151a30;--band-ink:#e7e9f3;--band-muted:#a3a9c2;--band-line:#2a3050;--tile:#232a4a;--tile-fill:#3f6fe0;
-  --sans:"IBM Plex Sans",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
-  --mono:"IBM Plex Mono",ui-monospace,Consolas,Menlo,monospace;
-}
-@media (prefers-color-scheme:dark){
-  :root{--canvas:#0d1020;--surface:#151a2e;--ink:#e7e9f3;--muted:#969cb3;--line:#262c47;--soft:#1a2038;
-    --link:#93a6ff;--final:#46c493;--final-tint:#12301f;--pending:#e8b04b;--pending-tint:#33270f;--bad:#ff7a6e;--bad-tint:#3a1714;
-    --band:#090b17;--band-line:#1f2440;--tile:#1b2142}
-}
-*{box-sizing:border-box}
-html{-webkit-text-size-adjust:100%}
-body{margin:0;background:var(--canvas);color:var(--ink);font:15px/1.5 var(--sans)}
-a{color:var(--link);text-decoration:none}
-a:hover{text-decoration:underline}
-a:focus-visible,button:focus-visible,input:focus-visible{outline:2px solid var(--tile-fill);outline-offset:2px;border-radius:4px}
-.wrap{max-width:1200px;margin:0 auto;padding:0 20px}
-.mono{font-family:var(--mono);font-size:13.5px}
-.muted{color:var(--muted)}
-.num{text-align:right;font-variant-numeric:tabular-nums}
-
-/* header band */
+.search{display:flex;background:var(--surface);border-radius:10px;border:1px solid var(--line)}
+.search input{border:0;background:transparent;min-height:46px}
+.search button{border:0;background:var(--go);color:var(--go-ink);font:600 16px var(--sans);padding:0 20px;cursor:pointer;margin:4px;border-radius:7px}
 .band{background:var(--band);color:var(--band-ink)}
-.top{display:flex;align-items:center;gap:20px;padding:16px 0 12px;flex-wrap:wrap}
-.brand{display:flex;align-items:baseline;gap:10px;color:var(--band-ink)}
-.brand b{font-size:22px;font-weight:700;letter-spacing:-.02em}
-.brand:hover{text-decoration:none}
-.chip{font-size:12px;border:1px solid var(--band-line);color:var(--band-muted);padding:1px 8px;border-radius:999px}
-.search{flex:1;min-width:260px;display:flex;background:var(--surface);border-radius:10px;overflow:hidden;border:1px solid transparent}
-.search input{flex:1;min-width:0;border:0;background:transparent;color:var(--ink);font:14px var(--sans);padding:11px 14px}
-.search button{border:0;background:var(--tile-fill);color:#fff;font:600 14px var(--sans);padding:0 18px;cursor:pointer}
-nav{display:flex;gap:4px;flex-wrap:wrap;padding-bottom:10px}
-nav a{color:var(--band-muted);padding:6px 12px;border-radius:8px;font-size:14px}
-nav a:hover{color:var(--band-ink);background:var(--band-line);text-decoration:none}
-nav a.on{color:var(--band-ink);background:var(--band-line)}
-nav .wallet{margin-left:auto;color:var(--band-ink);border:1px solid var(--band-line)}
-
-/* chain strip: the latest blocks as a linked track */
-.strip{display:flex;gap:0;align-items:flex-end;overflow-x:auto;padding:14px 0 18px;scrollbar-width:thin;scrollbar-color:var(--band-line) transparent}
-.strip::-webkit-scrollbar{height:6px}.strip::-webkit-scrollbar-track{background:transparent}.strip::-webkit-scrollbar-thumb{background:var(--band-line);border-radius:3px}
-.blk{flex:0 0 auto;display:flex;align-items:flex-end}
-.blk+.blk::before{content:"";width:10px;height:2px;background:var(--band-line);margin-bottom:28px}
-.cube{position:relative;width:62px;height:58px;background:var(--tile);border-radius:6px;overflow:hidden;color:var(--band-ink);display:block;border-bottom:3px solid var(--final)}
-.cube:hover{text-decoration:none;outline:1px solid var(--band-muted)}
-.cube i{position:absolute;left:0;right:0;bottom:0;background:var(--tile-fill);opacity:.55}
-.cube span{position:relative;display:block;padding:5px 6px 0;font:500 12px var(--mono)}
-.cube small{position:relative;display:block;padding:0 6px;font-size:11px;color:var(--band-muted)}
-.blk.new{animation:arrive .6s ease-out}
-@keyframes arrive{from{transform:translateX(24px);opacity:0}to{transform:none;opacity:1}}
-@media (prefers-reduced-motion:reduce){.blk.new{animation:none}}
-.pulse{display:flex;gap:18px;flex-wrap:wrap;color:var(--band-muted);font-size:13px;padding-bottom:16px}
-.pulse b{color:var(--band-ink);font-weight:600}
-
-/* page */
-main{padding:22px 0 40px;display:grid;gap:20px}
-.stats{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));background:var(--surface);border:1px solid var(--line);border-radius:12px}
-@media (max-width:1100px){.stats{grid-template-columns:repeat(3,minmax(0,1fr))}.stat:nth-child(3n){border-right:0}.stat:nth-child(-n+3){border-bottom:1px solid var(--line)}}
-@media (max-width:700px){.stats{grid-template-columns:repeat(2,minmax(0,1fr))}.stat{border-right:1px solid var(--line)!important}.stat:nth-child(2n){border-right:0!important}}
-.stat{padding:14px 18px;border-right:1px solid var(--line)}
-.stat:last-child{border-right:0}
-.stat .k{font-size:13px;color:var(--muted)}
-.stat .v{font-size:20px;font-weight:600;font-variant-numeric:tabular-nums;margin-top:2px}
-.stat .s{font-size:12px;color:var(--muted)}
-@media (max-width:700px){.stat{border-bottom:1px solid var(--line)}.stat:nth-last-child(-n+2){border-bottom:0}}
-.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px}
-@media (max-width:960px){.two{grid-template-columns:1fr}}
-.card{background:var(--surface);border:1px solid var(--line);border-radius:12px;overflow:hidden}
-.card>h2{margin:0;font-size:15px;font-weight:600;padding:14px 18px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;gap:10px}
-.card>h2 a{font-size:13px;font-weight:500}
-.foot{padding:10px 18px;border-top:1px solid var(--line);text-align:center;font-size:13px;background:var(--soft)}
+.band .wrap{padding-top:34px;padding-bottom:22px}
+.lead{display:grid;grid-template-columns:minmax(0,1fr) minmax(300px,430px);gap:20px 48px;align-items:end}
+.lead h1{font-size:clamp(34px,5.4vw,60px)}
+.lead h1 a{color:inherit}
+.lead p{color:var(--band-muted);margin-top:12px;max-width:56ch}
+.lead p a,.lead p b{color:var(--band-ink);font-weight:500}
+.band .search{border-color:var(--band-line)}
+.slim .lead{align-items:center}.slim .lead h1{font-size:24px}.slim .lead p,.slim .track,.slim .track-key{display:none}.slim .wrap{padding-top:16px;padding-bottom:16px}
+@media (max-width:860px){.lead{grid-template-columns:1fr}.slim .lead h1{display:none}}
+/* the chain: a column per block, as high as it is full, with one seal for each validator that signed it */
+.track{display:flex;align-items:flex-end;margin-top:30px;overflow-x:auto;scrollbar-width:none;direction:rtl}
+.track>*{direction:ltr}
+.track::-webkit-scrollbar{display:none}
+.b{flex:1 0 34px;min-width:34px;color:var(--band-muted);text-align:center;font-size:12.5px;padding-top:6px;font-variant-numeric:tabular-nums}
+.b:hover{text-decoration:none;color:var(--band-ink)}
+.b i{display:block;height:78px;position:relative;border-bottom:2px solid var(--band-muted)}
+.b i u{position:absolute;left:4px;right:4px;bottom:0;background:var(--band-line);border-radius:4px 4px 0 0;min-height:7px}
+.b i u.has{background:var(--go)}
+.b:hover i u{filter:brightness(1.2)}
+.b s{display:flex;justify-content:center;gap:2px;padding:7px 0 5px;height:19px;text-decoration:none}
+.b s em{width:5px;height:5px;border-radius:50%;box-shadow:inset 0 0 0 1px #6fd0cd}
+.b s em.y{background:#6fd0cd}
+.b.new i u{animation:rise .5s ease-out}
+.b.new s em{animation:seal .3s ease-out .45s backwards}
+@keyframes rise{from{height:0}}
+@keyframes seal{from{transform:scale(3);opacity:0}}
+.track-key{display:flex;gap:6px 22px;flex-wrap:wrap;color:var(--band-muted);font-size:14px;margin-top:12px}
+.track-key span{display:inline-flex;align-items:center;gap:8px}
+.track-key i{width:12px;height:12px;border-radius:3px 3px 0 0;background:var(--go)}
+.track-key em{width:8px;height:8px;border-radius:50%;background:#6fd0cd}
+main{padding:28px 0 8px;display:grid;gap:24px}
+.facts{display:grid;grid-template-columns:repeat(5,auto);gap:16px 28px;justify-content:space-between}
+.facts dt{color:var(--muted)}
+.facts dd{font-size:26px;font-weight:600;letter-spacing:-.01em;font-variant-numeric:tabular-nums}
+.facts dd small{display:block;font-size:14px;font-weight:400;color:var(--muted);letter-spacing:0}
+@media (max-width:900px){.facts{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:24px;align-items:start}
+@media (max-width:900px){.two{grid-template-columns:minmax(0,1fr)}}
+.rows>*{display:flex;align-items:center;gap:14px;padding:13px 20px;border-top:1px solid var(--line);min-width:0}
+.rows .grow{flex:1;min-width:0}
+.rows .grow>div{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rows .sub{color:var(--muted);font-size:14.5px}
+.rows .amt{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.rows .amt b{font-weight:600}
+.no{min-width:62px;font-weight:600;font-variant-numeric:tabular-nums}
+.pair{display:flex}.pair .mark+.mark{margin-left:-9px;box-shadow:0 0 0 2px var(--surface)}
+.who{display:inline-flex;align-items:center;gap:9px;vertical-align:middle;max-width:100%}
 .scroll{overflow-x:auto;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
-.scroll::-webkit-scrollbar{height:6px}.scroll::-webkit-scrollbar-thumb{background:var(--line);border-radius:3px}
 table{width:100%;border-collapse:collapse}
-th,td{padding:10px 18px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap;vertical-align:middle}
-th{font-size:13px;font-weight:500;color:var(--muted);background:var(--soft)}
-tbody tr:last-child td{border-bottom:0}
-tbody tr:hover td{background:var(--soft)}
-.feed td{padding:12px 18px}
-@media (max-width:1100px){.feed td{padding:12px 12px}.feed td:first-child{display:none}}
-@media (max-width:600px){.feed td:first-child{display:none}.feed td{white-space:normal;padding:12px 14px}.feed a,.feed .badge,.feed td:nth-child(2) .muted{white-space:nowrap}}
-.icon{width:38px;height:38px;border-radius:8px;background:var(--soft);display:grid;place-items:center;font:600 12px var(--mono);color:var(--muted)}
-.two-line{display:flex;flex-direction:column;gap:1px}
-.badge{display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:500;padding:2px 9px;border-radius:6px;white-space:nowrap}
-.badge.final{color:var(--final);background:var(--final-tint)}
-.badge.pending{color:var(--pending);background:var(--pending-tint)}
-.badge.bad{color:var(--bad);background:var(--bad-tint)}
-.badge.plain{color:var(--muted);background:var(--soft);border:1px solid var(--line)}
-.dir{display:inline-block;font-size:11px;font-weight:600;line-height:1.5;padding:0 7px;border-radius:5px;border:1px solid}
-.dir.d-out{color:var(--pending);border-color:var(--pending)}
-.dir.d-in{color:var(--final);border-color:var(--final)}
-.dir.d-self{color:var(--muted);border-color:var(--line)}
-
-/* detail pages */
-.head{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
-.head h1{margin:0;font-size:22px;font-weight:600}
-.head .sub{color:var(--muted);font-size:14px;word-break:break-all}
-.pager{display:flex;gap:6px;margin-left:auto}
-.btn{display:inline-block;border:1px solid var(--line);background:var(--surface);color:var(--ink);border-radius:8px;padding:6px 12px;font:500 13px var(--sans);cursor:pointer}
-.btn:hover{text-decoration:none;border-color:var(--muted)}
-.btn[aria-disabled=true]{opacity:.4;pointer-events:none}
-.kv{display:grid;grid-template-columns:220px minmax(0,1fr)}
-.kv dt,.kv dd{margin:0;padding:12px 18px;border-bottom:1px solid var(--line)}
-.kv dt{color:var(--muted);font-size:14px}
-.kv dd{word-break:break-all}
-.kv dt:last-of-type,.kv dd:last-of-type{border-bottom:0}
-@media (max-width:700px){.kv{grid-template-columns:1fr}.kv dt{border-bottom:0;padding-bottom:0}}
-.big{font-size:26px;font-weight:600;font-variant-numeric:tabular-nums}
-.bar{height:6px;background:var(--line);border-radius:3px;min-width:70px;overflow:hidden}
-.bar i{display:block;height:100%;background:var(--tile-fill)}
-.voters{display:flex;flex-wrap:wrap;gap:6px}
-.empty{padding:28px 18px;color:var(--muted);text-align:center}
-.notice{background:var(--surface);border:1px solid var(--line);border-left:3px solid var(--bad);border-radius:10px;padding:14px 18px}
-.form{display:flex;gap:8px;padding:18px;flex-wrap:wrap}
-.form input{flex:1;min-width:240px;border:1px solid var(--line);background:var(--canvas);color:var(--ink);border-radius:8px;padding:10px 12px;font:13.5px var(--mono)}
-.form button{border:0;background:var(--tile-fill);color:#fff;border-radius:8px;padding:10px 16px;font:600 14px var(--sans);cursor:pointer}
-.out{padding:0 18px 18px;font-size:14px}
-footer{border-top:1px solid var(--line);padding:18px 0 30px;color:var(--muted);font-size:13px}
-footer .wrap{display:flex;gap:16px;flex-wrap:wrap;justify-content:space-between}
+th,td{padding:12px 14px;border-top:1px solid var(--line);text-align:left;white-space:nowrap}
+th:first-child,td:first-child{padding-left:20px}th:last-child,td:last-child{padding-right:20px}
+th{font-weight:400;color:var(--muted)}
+tbody tr:hover td{background:var(--sunk)}
+@media (max-width:760px){.opt{display:none}th,td{padding:12px 9px}}
+.title{display:flex;align-items:center;gap:14px 18px;flex-wrap:wrap}
+.title .grow{min-width:0;flex:1 1 320px}
+.title .full{color:var(--muted);overflow-wrap:anywhere;margin-top:6px}
+.pager{display:flex;gap:8px}
+/* a transaction: from, amount, to */
+.flow{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;gap:20px;padding:28px 24px}
+.flow .end{display:flex;align-items:center;gap:14px;min-width:0}
+.flow .end>div{min-width:0}
+.flow .end span{color:var(--muted);display:block}
+.flow .end a{font-size:18px;font-weight:500;overflow-wrap:anywhere}
+.flow .mid{text-align:center;min-width:180px}
+.flow .mid b{display:block;font-size:32px;font-weight:600;letter-spacing:-.02em;font-variant-numeric:tabular-nums;line-height:1.15}
+.arrow{height:12px;margin-top:8px;background:linear-gradient(var(--go),var(--go)) 0 5px/calc(100% - 9px) 2px no-repeat;position:relative}
+.arrow::after{content:"";position:absolute;right:0;top:0;border:6px solid transparent;border-left:10px solid var(--go);border-right:0}
+@media (max-width:760px){.flow{grid-template-columns:1fr;gap:16px;padding:20px}.flow .mid{text-align:left;padding-left:12px;border-left:2px solid var(--go);margin-left:21px;min-width:0}.arrow{display:none}}
+.steps{display:grid;grid-template-columns:repeat(3,1fr);border-top:1px solid var(--line)}
+.steps li{list-style:none;padding:14px 20px;color:var(--muted);border-left:1px solid var(--line)}
+.steps li:first-child{border-left:0}
+.steps{margin:0;padding:0}
+.steps b{display:block;color:var(--ink);font-weight:500}
+.steps .y b::before{content:"✓ ";color:var(--final)}
+@media (max-width:640px){.steps{grid-template-columns:1fr}.steps li{border-left:0;padding:8px 20px}}
+.big{font-size:32px;font-weight:600;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+.meter{height:8px;width:120px;background:var(--sunk);border-radius:4px;overflow:hidden;border:1px solid var(--line)}
+.meter i{display:block;height:100%;background:var(--link)}
+.signers{display:flex;flex-wrap:wrap;gap:8px 18px}
+.empty{padding:30px 20px;color:var(--muted);border-top:1px solid var(--line)}
+.ask{display:grid;grid-template-columns:1fr 1fr auto;gap:10px;padding:16px 20px 20px;border-top:1px solid var(--line)}
+@media (max-width:640px){.ask{grid-template-columns:1fr}}
+.answer{padding:0 20px 20px}.answer:empty{display:none}
 </style>
 </head>
 <body>
-<div class="band">
-  <div class="wrap">
-    <div class="top">
-      <a class="brand" href="#/"><b>qchain</b><span class="chip" id="chain-chip">testnet</span></a>
-      <form class="search" id="search" role="search">
-        <input id="q" placeholder="Search by block number, block hash, transaction id or address" aria-label="Search" autocomplete="off" spellcheck="false">
-        <button type="submit">Search</button>
-      </form>
-    </div>
-    <nav id="nav">
-      <a href="#/" data-p="home">Home</a>
-      <a href="#/blocks" data-p="blocks">Blocks</a>
-      <a href="#/txs" data-p="txs">Transactions</a>
-      <a href="#/validators" data-p="validators">Validators</a>
-      <a href="#/faucet" data-p="faucet" id="nav-faucet" hidden>Faucet</a>
-      <a href="/wallet" class="wallet">Open wallet</a>
-    </nav>
-    <div class="strip" id="strip" aria-label="Latest blocks"></div>
-    <div class="pulse" id="pulse" aria-live="polite"></div>
+<div class="wrap"><div class="top">
+  <a class="brand" href="#/"><span data-logo></span>qchain <small id="net">testnet</small></a>
+  <nav id="nav" aria-label="Pages">
+    <a href="#/blocks" data-p="blocks">Blocks</a>
+    <a href="#/txs" data-p="txs">Transactions</a>
+    <a href="#/validators" data-p="validators">Validators</a>
+    <a href="#/faucet" data-p="faucet" id="nav-faucet" hidden>Free test coins</a>
+  </nav>
+  <div class="end"><button class="icon-btn" id="theme" type="button" aria-label="Light or dark"></button><a class="btn" href="/wallet">Open wallet</a></div>
+</div></div>
+<div class="band" id="band"><div class="wrap">
+  <div class="lead">
+    <div><h1 id="tip">Reading the chain…</h1><p id="tip-sub"></p></div>
+    <form class="search" id="search" role="search">
+      <input id="q" placeholder="Block number, transaction or address" aria-label="Search the chain" autocomplete="off" spellcheck="false">
+      <button type="submit">Search</button>
+    </form>
   </div>
-</div>
-<div class="wrap"><main id="main"><div class="empty">Loading…</div></main></div>
-<footer><div class="wrap">
-  <span>Signatures: ML-DSA-65 (FIPS 204). Key exchange: ML-KEM-768 with X25519. Hashing: SHA3-256.</span>
-  <span>Testnet: coins have no value. Unaudited software.</span>
-</div></footer>
-
-<script>
-const $ = (id) => document.getElementById(id);
-const main = $('main');
-const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-async function api(u, o) {
-  const r = await fetch(u, o);
-  let d; try { d = await r.json(); } catch { d = {}; }
-  if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
-  return d;
-}
-const fmt = (n) => Number(n).toLocaleString('en-US');
-const short = (h, a = 8, b = 6) => h && h.length > a + b + 1 ? h.slice(0, a) + '…' + h.slice(-b) : (h || '');
-const now = () => Date.now();
-function ago(ms) {
-  if (!ms || ms < 1e12) return '';
-  const s = Math.max(0, Math.round((now() - ms) / 1000));
-  if (s < 60) return s + ' s ago';
-  if (s < 3600) return Math.floor(s / 60) + ' min ago';
-  if (s < 86400) return Math.floor(s / 3600) + ' h ago';
-  return Math.floor(s / 86400) + ' d ago';
-}
-const utc = (ms) => ms && ms > 1e12 ? new Date(ms).toUTCString().replace('GMT', 'UTC') : '';
-const addr = (a, label, n = 8, m = 6) => `<a${label ? '' : ' class="mono"'} href="#/address/${esc(a)}" title="${esc(a)}">${esc(label || short(a, n, m))}</a>`;
-const blk = (h) => `<a href="#/block/${h}">${fmt(h)}</a>`;
-const txl = (id, full, n = 10, m = 6) => `<a class="mono" href="#/tx/${esc(id)}" title="${esc(id)}">${esc(full ? id : short(id, n, m))}</a>`;
-const finalBadge = (extra) => `<span class="badge final" title="Signed by validators holding more than 2/3 of the stake; cannot be reversed">✓ Final${extra ? ', ' + extra : ''}</span>`;
-const TYPES = {transfer:'Transfer', stake:'Stake', unstake:'Unstake', unjail:'Unjail', delegate:'Delegate', undelegate:'Undelegate', set_commission:'Set commission', evidence:'Double-sign evidence', proposal_evidence:'Double-proposal evidence', claim_rewards:'Claim rewards', deploy:'Contract deploy', call:'Contract call', upgrade:'Contract upgrade', set_admin:'Contract admin change'};
-const typeName = (k) => TYPES[k.type] || k.type;
-const amountOf = (k) => k.amount !== undefined && k.type !== 'set_commission' ? k.amount : null;
-const toOf = (k) => k.to || k.offender || null;
-
-let names = {};          // validator address -> "Validator N"
-let status = null;
-let lastTip = null;
-
-/* ---------- top: chain strip + pulse ---------- */
-async function refreshTop() {
-  try {
-    const [s, blocks] = await Promise.all([api('/api/status'), api('/api/blocks?limit=30')]);
-    status = s;
-    $('chain-chip').textContent = 'Testnet, chain ' + s.chain_id;
-    $('nav-faucet').hidden = !s.faucet;
-    const max = Math.max(1, ...blocks.map((b) => b.txs));
-    const known = new Set([...$('strip').querySelectorAll('.blk')].map((e) => e.dataset.h));
-    $('strip').innerHTML = blocks.slice().reverse().map((b) => {
-      const pct = b.txs ? Math.max(8, Math.round(100 * b.txs / max)) : 0;
-      const isNew = known.size && !known.has(String(b.height));
-      return `<div class="blk${isNew ? ' new' : ''}" data-h="${b.height}"><a class="cube" href="#/block/${b.height}" title="Block ${fmt(b.height)}: ${b.txs} transactions, final">
-        <i style="height:${pct}%"></i><span>${fmt(b.height)}</span><small>${b.txs} tx</small></a></div>`;
-    }).join('');
-    $('strip').scrollLeft = $('strip').scrollWidth;
-    const tip = blocks[0];
-    lastTip = tip;
-    $('pulse').innerHTML = tip ? `<span>Latest block <b>#${fmt(tip.height)}</b> final ${esc(ago(tip.time))}</span>
-      <span>Block time <b>${s.avg_block_ms ? (s.avg_block_ms / 1000).toFixed(2) + ' s' : '–'}</b></span>
-      <span>Finality <b>1 block</b>, no reorgs</span>
-      <span>Validators online <b>${s.validators}</b></span>` : '';
-  } catch (e) {
-    $('pulse').innerHTML = `<span>Cannot reach this node: ${esc(e.message)}</span>`;
-  }
-}
-
-/* ---------- pages ---------- */
-async function loadNames() {
-  try {
-    const v = await api('/api/validators');
-    names = {};
-    v.validators.slice().sort((a, b) => b.stake - a.stake).forEach((x, i) => { names[x.address] = 'Validator ' + (i + 1); });
-  } catch {}
-}
-const who = (a, n, m) => names[a] ? addr(a, names[a]) : addr(a, null, n, m);
-
-function blockFeed(blocks) {
-  return blocks.map((b) => `<tr>
-    <td><div class="icon">Bk</div></td>
-    <td><div class="two-line">${blk(b.height)}<span class="muted">${esc(ago(b.time))}</span></div></td>
-    <td><div class="two-line"><span>Proposed by ${who(b.proposer)}</span><span class="muted">${b.txs} transaction${b.txs === 1 ? '' : 's'}, ${fmt(b.bytes)} bytes</span></div></td>
-    <td class="num">${finalBadge()}</td></tr>`).join('');
-}
-function txFeed(txs) {
-  if (!txs.length) return `<tr><td class="empty" colspan="4">No transactions yet. Send one from the wallet or the faucet.</td></tr>`;
-  return txs.map((t) => {
-    const amt = amountOf(t.kind), to = toOf(t.kind);
-    return `<tr>
-    <td><div class="icon">Tx</div></td>
-    <td><div class="two-line">${txl(t.id, false, 6, 4)}<span class="muted">${esc(ago(t.time))}</span></div></td>
-    <td><div class="two-line"><span>From ${who(t.from, 6, 4)}</span><span class="muted">${to ? 'To ' + who(to, 6, 4) : esc(typeName(t.kind))}</span></div></td>
-    <td class="num">${amt !== null ? '<b>' + fmt(amt) + '</b> <span class="muted">coins</span>' : '<span class="badge plain">' + esc(typeName(t.kind)) + '</span>'}</td></tr>`;
-  }).join('');
-}
-
-const pages = {
-  async home() {
-    const [s, blocks, txs, v] = await Promise.all([api('/api/status'), api('/api/blocks?limit=8'), api('/api/txs?limit=8'), api('/api/validators')]);
-    const supply = s.supply, staked = s.total_stake;
-    return `
-    <div class="stats">
-      <div class="stat"><div class="k">Block height</div><div class="v">${fmt(s.height)}</div><div class="s">every block final</div></div>
-      <div class="stat"><div class="k">Block time</div><div class="v">${s.avg_block_ms ? (s.avg_block_ms / 1000).toFixed(2) + ' s' : '–'}</div><div class="s">median of the last 100</div></div>
-      <div class="stat"><div class="k">Transactions</div><div class="v">${fmt(s.total_txs)}</div><div class="s">${fmt(s.mempool)} waiting</div></div>
-      <div class="stat"><div class="k">Active validators</div><div class="v">${fmt(s.validators)}</div><div class="s">${v.validators.length} registered</div></div>
-      <div class="stat"><div class="k">Staked</div><div class="v">${fmt(staked)}</div><div class="s">${supply ? (100 * staked / supply).toFixed(1) : 0}% of supply</div></div>
-      <div class="stat"><div class="k">Supply</div><div class="v">${fmt(supply)}</div><div class="s">${fmt(s.minted)} minted, ${fmt(s.burned)} burned</div></div>
-    </div>
-    <div class="two">
-      <section class="card"><h2>Latest blocks <a href="#/blocks">View all blocks</a></h2>
-        <div class="scroll"><table class="feed"><tbody>${blockFeed(blocks)}</tbody></table></div></section>
-      <section class="card"><h2>Latest transactions <a href="#/txs">View all transactions</a></h2>
-        <div class="scroll"><table class="feed"><tbody>${txFeed(txs)}</tbody></table></div></section>
-    </div>`;
-  },
-
-  async blocks(q) {
-    const before = q.get('before');
-    const list = await api('/api/blocks?limit=25' + (before ? '&before=' + before : ''));
-    const top = list[0] ? list[0].height : 0, bottom = list.length ? list[list.length - 1].height : 0;
-    const newer = before && status && +before <= status.height ? `#/blocks?before=${Math.min(status.height + 1, +before + 25)}` : null;
-    const older = bottom > 0 ? `#/blocks?before=${bottom}` : null;
-    return `<div class="head"><h1>Blocks</h1><span class="sub">${list.length ? `#${fmt(bottom)} to #${fmt(top)}` : ''}</span>
-      <div class="pager"><a class="btn" href="#/blocks">Latest</a><a class="btn" ${newer ? `href="${newer}"` : 'aria-disabled="true"'}>Newer</a><a class="btn" ${older ? `href="${older}"` : 'aria-disabled="true"'}>Older</a></div></div>
-    <section class="card"><div class="scroll"><table>
-      <thead><tr><th>Block</th><th>Age</th><th>Proposer</th><th class="num">Transactions</th><th class="num">Size</th><th class="num">Round</th><th>Status</th></tr></thead>
-      <tbody>${list.map((b) => `<tr><td>${blk(b.height)}</td><td class="muted">${esc(ago(b.time))}</td><td>${who(b.proposer)}</td>
-        <td class="num">${b.txs}</td><td class="num">${fmt(b.bytes)} B</td><td class="num">${b.round}</td><td>${finalBadge()}</td></tr>`).join('')}</tbody>
-    </table></div></section>`;
-  },
-
-  async txs() {
-    const list = await api('/api/txs?limit=100');
-    return `<div class="head"><h1>Transactions</h1><span class="sub">latest ${list.length}</span></div>
-    <section class="card"><div class="scroll"><table>${txTable(list)}</table></div></section>`;
-  },
-
-  async validators() {
-    const v = await api('/api/validators');
-    const list = v.validators.slice().sort((a, b) => b.stake - a.stake);
-    const win = v.recent_window || 0;
-    return `<div class="head"><h1>Validators</h1><span class="sub">${fmt(v.total_stake)} coins of active stake; a block needs signatures from more than 2/3 of it</span></div>
-    <section class="card"><div class="scroll"><table>
-      <thead><tr><th>Name</th><th>Address</th><th>Status</th><th class="num">Stake</th><th class="num">Delegated</th><th class="num">Commission</th><th>Voting power</th><th class="num">Blocks (last ${fmt(win)})</th><th class="num">Missed</th></tr></thead>
-      <tbody>${list.map((x) => `<tr><td>${esc(names[x.address] || '')}</td><td>${addr(x.address)}</td><td>${statusBadge(x.status)}</td>
-        <td class="num">${fmt(x.stake)}</td><td class="num">${x.delegated ? fmt(x.delegated) : '–'}</td><td class="num">${(x.commission_bps / 100).toFixed(0)}%</td>
-        <td><div style="display:flex;align-items:center;gap:8px"><div class="bar"><i style="width:${x.power_pct.toFixed(1)}%"></i></div><span class="muted">${x.power_pct.toFixed(1)}%</span></div></td>
-        <td class="num">${fmt(x.proposed_recent || 0)}</td><td class="num">${x.missed}</td></tr>`).join('')}</tbody>
-    </table></div></section>
-    ${v.delegations && v.delegations.length ? `<section class="card"><h2>Delegations</h2><div class="scroll"><table>
-      <thead><tr><th>Delegator</th><th>Validator</th><th class="num">Amount</th></tr></thead>
-      <tbody>${v.delegations.map((d) => `<tr><td>${addr(d.delegator)}</td><td>${who(d.validator)}</td><td class="num">${fmt(d.amount)}</td></tr>`).join('')}</tbody></table></div></section>` : ''}
-    ${v.unbonding && v.unbonding.length ? `<section class="card"><h2>Unbonding</h2><div class="scroll"><table>
-      <thead><tr><th>Owner</th><th class="num">Amount</th><th class="num">Released at block</th></tr></thead>
-      <tbody>${v.unbonding.map((u) => `<tr><td>${addr(u.owner)}</td><td class="num">${fmt(u.amount)}</td><td class="num">${blk(u.release)}</td></tr>`).join('')}</tbody></table></div></section>` : ''}`;
-  },
-
-  async block(q, h) {
-    const [b, s] = await Promise.all([api('/api/block/' + h), api('/api/status')]);
-    const n = +h;
-    return `<div class="head"><h1>Block #${fmt(n)}</h1>
-      <div class="pager"><a class="btn" ${n > 0 ? `href="#/block/${n - 1}"` : 'aria-disabled="true"'}>Previous block</a><a class="btn" ${n < s.height ? `href="#/block/${n + 1}"` : 'aria-disabled="true"'}>Next block</a></div></div>
-    <section class="card"><dl class="kv">
-      <dt>Status</dt><dd>${finalBadge(fmt(s.height - n + 1) + ' block' + (s.height - n ? 's' : '') + ' deep')}</dd>
-      <dt>Timestamp</dt><dd>${b.time > 1e12 ? esc(ago(b.time)) + ' <span class="muted">(' + esc(utc(b.time)) + ')</span>' : '<span class="muted">genesis</span>'}</dd>
-      <dt>Proposed by</dt><dd>${n ? who(b.proposer) + ' <span class="muted">in round ' + b.round + '</span>' : '<span class="muted">genesis</span>'}</dd>
-      <dt>Transactions</dt><dd>${b.txs} transaction${b.txs === 1 ? '' : 's'}</dd>
-      <dt>Finality signatures</dt><dd>${b.voters && b.voters.length ? `<div class="voters">${b.voters.map((x) => who(x)).join('')}</div><div class="muted" style="margin-top:6px">ML-DSA-65 precommits from more than 2/3 of the stake</div>` : '<span class="muted">carried by the next block</span>'}</dd>
-      <dt>Size</dt><dd>${fmt(b.bytes)} bytes</dd>
-      <dt>Block hash</dt><dd class="mono">${esc(b.hash)}</dd>
-      <dt>Parent hash</dt><dd class="mono">${n ? `<a href="#/block/${n - 1}">${esc(b.prev)}</a>` : esc(b.prev)}</dd>
-      <dt>State root</dt><dd class="mono">${esc(b.state_root)}</dd>
-    </dl></section>
-    <section class="card"><h2>Transactions in this block</h2><div class="scroll"><table>${txTable(b.transactions.map((t) => ({...t, height: n, time: b.time})))}</table></div></section>`;
-  },
-
-  async tx(q, id) {
-    const t = await api('/api/tx/' + id);
-    const k = t.kind, amt = amountOf(k), to = toOf(k);
-    const st = t.pending ? '<span class="badge pending">Pending: waiting to be included in a block</span>'
-      : finalBadge(fmt(t.confirmations) + ' block' + (t.confirmations === 1 ? '' : 's') + ' deep');
-    return `<div class="head"><h1>Transaction</h1><span class="sub mono">${esc(t.id)}</span></div>
-    <section class="card"><dl class="kv">
-      <dt>Status</dt><dd>${st}</dd>
-      ${t.pending ? '' : `<dt>Block</dt><dd>${blk(t.height)} <span class="muted">position ${t.index}</span></dd>
-      <dt>Timestamp</dt><dd>${esc(ago(t.time))} <span class="muted">(${esc(utc(t.time))})</span></dd>`}
-      <dt>Type</dt><dd>${esc(typeName(k))}</dd>
-      <dt>From</dt><dd>${who(t.from)} <span class="muted mono">${esc(t.from)}</span></dd>
-      ${to ? `<dt>${k.type === 'delegate' || k.type === 'undelegate' ? 'Validator' : k.offender ? 'Offender' : 'To'}</dt><dd>${who(to)} <span class="muted mono">${esc(to)}</span></dd>` : ''}
-      ${amt !== null ? `<dt>Amount</dt><dd class="big">${fmt(amt)} <span class="muted" style="font-size:15px">coins</span></dd>` : ''}
-      ${k.type === 'set_commission' ? `<dt>New commission</dt><dd>${(k.amount / 100).toFixed(2)}%</dd>` : ''}
-      ${k.height !== undefined ? `<dt>Offence at block</dt><dd>${blk(k.height)}${k.round !== undefined ? ' round ' + k.round : ''}</dd>` : ''}
-      <dt>Fee</dt><dd>${fmt(t.fee)} coin${t.fee === 1 ? '' : 's'}</dd>
-      <dt>Nonce</dt><dd>${t.nonce}</dd>
-      <dt>Signature</dt><dd>ML-DSA-65, ${fmt(t.sig_bytes)} bytes${t.carries_pubkey ? ' <span class="muted">(this transaction also reveals the sender\'s public key)</span>' : ''}</dd>
-      ${t.bytes ? `<dt>Size</dt><dd>${fmt(t.bytes)} bytes</dd>` : ''}
-    </dl></section>${contractTx(t)}`;
-  },
-
-  async address(q, a) {
-    const [acc, txs, con] = await Promise.all([api('/api/account/' + a), api('/api/account/' + a + '/txs'), api('/api/contract/' + a).catch(() => null)]);
-    const delegated = acc.delegations.reduce((x, d) => x + d.amount, 0), unb = acc.unbonding.reduce((x, u) => x + u.amount, 0);
-    const total = acc.balance + acc.stake + delegated + unb;
-    return `<div class="head"><h1>${names[a] ? esc(names[a]) : con ? 'Contract' : 'Address'}</h1><span class="sub mono">${esc(a)}</span></div>
-    <div class="two">
-      <section class="card"><h2>Overview</h2><dl class="kv">
-        <dt>Balance</dt><dd class="big">${fmt(acc.balance)} <span class="muted" style="font-size:15px">coins</span></dd>
-        <dt>Total incl. staked</dt><dd>${fmt(total)} coins</dd>
-        <dt>Transactions sent</dt><dd>${fmt(acc.nonce)}${acc.pending ? ` <span class="badge pending">${acc.pending} pending</span>` : ''}</dd>
-        <dt>Public key</dt><dd>${con ? '<span class="muted">none: a contract has no key; only its code can move its coins</span>' : acc.has_pubkey ? 'revealed on chain (ML-DSA-65)' : '<span class="muted">not revealed yet: it appears with the first outgoing transaction</span>'}</dd>
-      </dl></section>
-      <section class="card"><h2>Staking</h2><dl class="kv">
-        <dt>Validator</dt><dd>${acc.validator_status ? statusBadge(acc.validator_status) + ` <span class="muted">stake ${fmt(acc.stake)}</span>` : '<span class="muted">not a validator</span>'}</dd>
-        <dt>Delegations</dt><dd>${acc.delegations.length ? acc.delegations.map((d) => `${fmt(d.amount)} to ${who(d.validator)}`).join('<br>') : '<span class="muted">none</span>'}</dd>
-        <dt>Unbonding</dt><dd>${acc.unbonding.length ? acc.unbonding.map((u) => `${fmt(u.amount)} released at block ${blk(u.release)}`).join('<br>') : '<span class="muted">none</span>'}</dd>
-      </dl></section>
-    </div>${con ? contractCard(con) : ''}
-    <section class="card"><h2>Transactions <span class="muted" style="font-weight:400;font-size:13px">${txs.length >= 100 ? 'latest 100' : txs.length}</span></h2>
-      <div class="scroll"><table>${txTable(txs, a)}</table></div></section>`;
-  },
-
-  async faucet() {
-    if (!status || !status.faucet) return `<div class="notice">This node does not run a faucet.</div>`;
-    return `<div class="head"><h1>Testnet faucet</h1><span class="sub">${fmt(status.faucet.amount)} test coins per request. They have no value.</span></div>
-    <section class="card"><form class="form" id="fa"><input id="fa-a" placeholder="Your address (64 hex characters)" spellcheck="false" aria-label="Your address"><button>Get ${fmt(status.faucet.amount)} test coins</button></form><div class="out" id="fa-out"></div></section>
-    <p class="muted">No address yet? <a href="/wallet">Create one in the wallet</a>. The key is made in your browser and never leaves it.</p>`;
-  },
-};
-
-/* ---------- contracts (protocol 3) ---------- */
-const showBytes = (h, text) => !h ? '<span class="muted">nothing</span>'
-  : `<span class="mono">0x${esc(h)}</span>${h.length === 16 ? ` <span class="muted">= ${fmt(Number(BigInt.asUintN(64, BigInt('0x' + h.match(/../g).reverse().join('')))))} as a number</span>` : ''}${text ? ` <span class="muted">= "${esc(text)}"</span>` : ''}`;
-function contractTx(t) {
-  const k = t.kind;
-  if (k.type === 'set_admin') return `<section class="card"><h2>Contract</h2><dl class="kv"><dt>Contract</dt><dd>${addr(k.to, null, 12, 8)}</dd><dt>New admin</dt><dd>${k.admin ? who(k.admin) : '<b>nobody</b>: the code can never change again'}</dd></dl></section>`;
-  if (k.type !== 'deploy' && k.type !== 'call' && k.type !== 'upgrade') return '';
-  const r = t.receipt;
-  const result = !r ? (t.pending ? '<span class="badge pending">Not run yet</span>' : '<span class="muted">receipt not kept by this node</span>')
-    : r.ok ? '<span class="badge final">Succeeded</span>' : `<span class="badge bad">Failed</span> ${esc(r.error)} <span class="muted">(nothing changed except the fee)</span>`;
-  return `<section class="card"><h2>Contract</h2><dl class="kv">
-    <dt>Result</dt><dd>${result}</dd>
-    ${k.type === 'call' ? `<dt>Method</dt><dd class="mono">${esc(k.method)}</dd>` : `<dt>${k.type === 'upgrade' ? 'New code' : 'Code'}</dt><dd>${fmt(k.code_bytes)} bytes of WebAssembly <span class="muted mono">sha3 ${esc(k.code_hash)}</span></dd>`}
-    ${k.type === 'deploy' ? `<dt>Upgrades</dt><dd>${k.admin ? 'allowed, by ' + who(k.admin) : 'none: the code can never change'}</dd>` : ''}
-    ${r && r.contract ? `<dt>${k.type === 'upgrade' ? 'Upgraded contract' : 'Created contract'}</dt><dd>${addr(r.contract, null, 12, 8)}</dd>` : ''}
-    <dt>Input</dt><dd>${showBytes(k.input)}</dd>
-    <dt>Gas</dt><dd>${r ? fmt(r.gas_used) + ' used of ' : ''}${fmt(k.gas)} bought</dd>
-    ${r && r.ok ? `<dt>Returned</dt><dd>${showBytes(r.return, r.return_text)}</dd>` : ''}
-    ${r && r.events.length ? `<dt>Events</dt><dd>${r.events.map((e) => `<div><b>${esc(e.topic_text || e.topic)}</b> from ${who(e.contract)} <span class="mono muted">0x${esc(e.data)}</span></div>`).join('')}</dd>` : ''}
-  </dl></section>`;
-}
-function contractCard(c) {
-  setTimeout(() => {
-    const f = document.getElementById('cv');
-    if (!f) return;
-    f.onsubmit = async (e) => {
-      e.preventDefault();
-      const out = document.getElementById('cv-out');
-      try {
-        const r = await api('/api/view', {method: 'POST', body: JSON.stringify({contract: c.address, method: document.getElementById('cv-m').value.trim(), input: document.getElementById('cv-i').value.trim().replace(/^0x/, '')})});
-        out.innerHTML = r.ok ? 'Result: ' + showBytes(r.return, r.return_text) + ` <span class="muted">(${fmt(r.gas_used)} gas, free)</span>` : `<span class="bad">Failed: ${esc(r.error)}</span>`;
-      } catch (err) { out.innerHTML = `<span class="bad">${esc(err.message)}</span>`; }
-    };
-  }, 0);
-  return `<section class="card"><h2>Contract</h2><dl class="kv">
-    <dt>Deployed by</dt><dd>${who(c.deployer)} at block ${blk(c.deployed_at)}</dd>
-    <dt>Code</dt><dd>${fmt(c.code_bytes)} bytes of WebAssembly <span class="muted mono">sha3 ${esc(c.code_hash)}</span>${c.upgraded_at ? ` <span class="muted">(replaced at block ${blk(c.upgraded_at)})</span>` : ''}</dd>
-    <dt>Upgrades</dt><dd>${c.admin ? 'its code can be replaced by ' + who(c.admin) : '<b>immutable</b>: nobody can change its code'}</dd>
-    <dt>Storage</dt><dd>${c.storage_listed === false ? 'not listed by this node (--low-memory)' : `${fmt(c.storage_entries)} ${c.storage_entries === 1 ? 'entry' : 'entries'}, ${fmt(c.storage_bytes)} bytes`}</dd>
-    ${c.storage.length ? `<dt>Entries</dt><dd>${c.storage.slice(0, 20).map((x) => `<div class="mono" style="font-size:12px">${esc(x.key_text || x.key)} = ${esc(x.value)}</div>`).join('')}${c.storage_entries > 20 ? '<div class="muted">…</div>' : ''}</dd>` : ''}
-  </dl>
-  <form class="form" id="cv" style="margin-top:12px"><input id="cv-m" placeholder="Method to read (e.g. name, count)" spellcheck="false" aria-label="Method"><input id="cv-i" placeholder="Input as hex (optional)" spellcheck="false" aria-label="Input"><button>Read (free)</button></form>
-  <div class="out" id="cv-out"></div></section>`;
-}
-
-function statusBadge(s) {
-  if (s === 'active') return '<span class="badge final">Active</span>';
-  if (s === 'JAILED') return '<span class="badge pending">Jailed</span>';
-  if (s && s.startsWith('SLASHED')) return '<span class="badge bad">Slashed</span>';
-  return `<span class="badge plain">${esc(s)}</span>`;
-}
-
-function txTable(list, me) {
-  if (!list.length) return `<tbody><tr><td class="empty">No transactions.</td></tr></tbody>`;
-  return `<thead><tr><th>Transaction</th><th>Type</th><th>Block</th><th>Age</th><th>From</th>${me ? '<th></th>' : ''}<th>To</th><th class="num">Amount</th><th class="num">Fee</th></tr></thead>
-  <tbody>${list.map((t) => {
-    const amt = amountOf(t.kind), to = toOf(t.kind);
-    const d = me ? (t.from === me && to === me ? 'self' : t.from === me ? 'out' : 'in') : null;
-    return `<tr><td>${txl(t.id)}</td><td><span class="badge plain">${esc(typeName(t.kind))}</span></td><td>${blk(t.height)}</td><td class="muted">${esc(ago(t.time))}</td>
-      <td>${t.from === me ? '<span class="muted">this address</span>' : who(t.from)}</td>${me ? `<td><span class="dir d-${d}">${d === 'out' ? 'Out' : d === 'in' ? 'In' : 'Self'}</span></td>` : ''}
-      <td>${to ? (to === me ? '<span class="muted">this address</span>' : who(to)) : '<span class="muted">–</span>'}</td>
-      <td class="num">${amt !== null ? fmt(amt) : '–'}</td><td class="num muted">${fmt(t.fee)}</td></tr>`;
-  }).join('')}</tbody>`;
-}
-
-/* ---------- router ---------- */
-let routeToken = 0;
-async function route() {
-  const token = ++routeToken;
-  const raw = location.hash.replace(/^#\/?/, '');
-  const [path, qs] = raw.split('?');
-  const parts = path.split('/').filter(Boolean);
-  const name = parts[0] || 'home';
-  const page = pages[name];
-  document.querySelectorAll('#nav a[data-p]').forEach((a) => a.classList.toggle('on', a.dataset.p === name));
-  if (!page) { main.innerHTML = `<div class="notice">That page does not exist. <a href="#/">Go to the home page</a>.</div>`; return; }
-  try {
-    const html = await page(new URLSearchParams(qs || ''), parts[1]);
-    if (token !== routeToken) return;
-    main.innerHTML = html;
-    const t = { home: 'qchain explorer', blocks: 'Blocks', txs: 'Transactions', validators: 'Validators', faucet: 'Faucet' }[name]
-      || (name === 'block' ? 'Block #' + parts[1] : name === 'tx' ? 'Transaction ' + short(parts[1]) : 'Address ' + short(parts[1]));
-    document.title = t === 'qchain explorer' ? t : t + ' | qchain explorer';
-    if (name === 'faucet') wireFaucet();
-  } catch (e) {
-    if (token !== routeToken) return;
-    main.innerHTML = `<div class="notice">${esc(e.message)}. <a href="#/">Go to the home page</a>.</div>`;
-  }
-}
-
-function wireFaucet() {
-  const f = $('fa'); if (!f) return;
-  f.onsubmit = async (ev) => {
-    ev.preventDefault();
-    const a = $('fa-a').value.trim().toLowerCase();
-    $('fa-out').textContent = 'Sending…';
-    try {
-      const r = await api('/api/faucet', { method: 'POST', body: JSON.stringify({ address: a }) });
-      $('fa-out').innerHTML = `Sent ${fmt(r.amount)} test coins. Final in about a second: ${addr(a, 'view the address')}`;
-    } catch (e) { $('fa-out').textContent = e.message; }
-  };
-}
-
-$('search').onsubmit = async (ev) => {
-  ev.preventDefault();
-  const q = $('q').value.trim();
-  if (!q) return;
-  try {
-    const r = await api('/api/search/' + encodeURIComponent(q));
-    location.hash = `#/${r.kind}/${r.id}`;
-    $('q').value = '';
-  } catch (e) {
-    main.innerHTML = `<div class="notice">Nothing found for “${esc(q)}”. ${esc(e.message)}.</div>`;
-  }
-};
-
-window.addEventListener('hashchange', route);
-(async () => {
-  await Promise.all([refreshTop(), loadNames()]);
-  route();
-  let ticks = 0;
-  setInterval(async () => {
-    const before = lastTip && lastTip.height;
-    await refreshTop();
-    if (++ticks % 10 === 0) loadNames();
-    const name = (location.hash.replace(/^#\/?/, '').split(/[/?]/)[0]) || 'home';
-    const live = name === 'home' || (name === 'blocks' && !location.hash.includes('before')) || name === 'txs' || name === 'validators';
-    if (live && lastTip && lastTip.height !== before && !document.activeElement.closest('form')) route();
-  }, 2500);
-})();
-</script>
+  <div class="track" id="track" aria-label="Latest blocks"></div>
+  <div class="track-key"><span><i></i>transactions in the block</span><span><em></em>one seal for each validator that signed it</span></div>
+</div></div>
+<div class="wrap"><main id="main" aria-live="off"></main>
+<div class="foot"><span>Signed with ML-DSA-65, encrypted with ML-KEM-768 and X25519, hashed with SHA3-256.</span><span>A test network. Its coins have no value, and the software has not been audited.</span></div></div>
+<script src="/ui/explorer.js"></script>
 </body>
 </html>

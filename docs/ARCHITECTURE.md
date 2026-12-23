@@ -14,7 +14,7 @@
 | `src/node.rs` | Node: the adapter around the engine (signing, persistence, timers, gossip), mempool, sync, peer management, storage, HTTP API bridge |
 | `src/p2p.rs` | PQ handshake, encrypted framed transport, wire messages (`Msg`) |
 | `src/anchor.rs` | Bitcoin checkpoint payload, raw-tx parser, `checkpoints.txt` loader |
-| `src/api.rs`, `explorer.html`, `wallet.html`, `wallet.js` | HTTP API, block explorer, browser wallet (`wallet-src/` is its JS source) |
+| `src/api.rs`, `explorer.html`, `wallet.html`, `wallet.js`, `src/web/` | HTTP API, block explorer, browser wallet. `wallet.js` is the wallet's cryptography, built from `wallet-src/`; `src/web/` has the pages' scripts, style and typefaces (Spline Sans, SIL Open Font License) |
 | `src/client.rs` | Wallet/ops CLI, hostile-client demos (`attack`, `equivocate`, `flood`) |
 | `src/demo.rs` | Offline scenario suite (`qchain selftest`) and the integration-style `cargo test` cases |
 | `src/contract_tests.rs` | Contracts end to end through blocks, hostile WebAssembly, limits, pinned gas costs |

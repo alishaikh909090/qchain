@@ -1,0 +1,334 @@
+const Q = window.QW, FEE = 1, LOCK_AFTER = 15 * 60 * 1000;
+let seed = null, keys = null, chainId = null, acct = null, timer = null, pending = null, lastUse = Date.now();
+
+/** The node's own messages are lower case and have no full stop. */
+const REASONS = {DelegationTooSmall: 'A delegation needs at least 1,000 coins', NoDelegation: 'You have not delegated so much to this validator', NotValidator: 'This address is not a validator', InsufficientStake: 'You have not staked so much',
+  InsufficientFunds: 'Not enough coins', Tombstoned: 'This validator was punished for cheating and cannot come back', SelfDelegation: 'A validator cannot delegate to itself', NotAdmin: 'Only the contract\'s admin can do this', TooLarge: 'The contract, the values or the method name are too long', BadMethod: 'This method cannot be called', GasLimit: 'That is more gas than one transaction may use', FeeTooLow: 'The fee does not pay for so much gas'};
+const sentence = (t) => { t = String(t).trim(); t = REASONS[t] || t; return t ? t[0].toUpperCase() + t.slice(1) + (/[.!?…]$/.test(t) ? '' : '.') : t; };
+const say = (id, text, kind = '') => { const m = $(id); m.className = 'msg box ' + kind; m.textContent = text; };
+const show = (v) => { for (const x of ['welcome', 'create', 'import', 'unlock', 'main']) $('v-' + x).classList.toggle('hide', x !== v); $('b-lock').classList.toggle('hide', v !== 'main'); };
+const vault = () => { try { return JSON.parse(store.get('qchain.vault')); } catch { return null; } };
+const sum = (l) => l.reduce((s, d) => s + d.amount, 0);
+const isAddr = (a) => /^[0-9a-f]{64}$/.test(a);
+const clean = (id) => $(id).value.trim().toLowerCase();
+const wordCells = (s) => s.split(' ').map((w) => `<span>${esc(w)}</span>`).join('');
+
+function route() {
+  const v = vault();
+  if (!v) { $('insecure').classList.toggle('hide', !!(window.crypto && crypto.subtle)); return show('welcome'); }
+  if (!seed) { $('u-addr').textContent = v.address; $('u-mark').innerHTML = mark(v.address, 32); show('unlock'); $('upw').focus(); return; }
+  show('main');
+}
+function lock() {
+  seed = keys = acct = null; clearInterval(timer);
+  $('phrase').innerHTML = ''; $('phrase').classList.add('hide'); $('hist').innerHTML = ''; say('m-act', ''); say('m-top', '');
+  for (const d of document.querySelectorAll('dialog[open]')) d.close('no');
+  route();
+}
+
+/* ---------- making, bringing back, opening ---------- */
+document.querySelectorAll('[data-go]').forEach((b) => { b.onclick = () => { pending = null; $('words').innerHTML = ''; show(b.dataset.go); }; });
+$('b-new').onclick = () => { pending = Q.newSeed(); $('words').innerHTML = wordCells(Q.seedToWords(pending)); $('saved').checked = false; $('pw1').value = $('pw2').value = ''; say('m-create', '', 'bad'); show('create'); scrollTo(0, 0); };
+$('b-import').onclick = () => { $('imp').value = $('ipw1').value = ''; say('m-import', '', 'bad'); show('import'); $('imp').focus(); };
+async function finish(s, pw, where) {
+  if (pw.length < 8) return say(where, 'The password needs at least 8 characters.', 'bad');
+  say(where, 'Locking the key with your password…');
+  store.set('qchain.vault', JSON.stringify(await Q.sealSeed(s, pw)));
+  seed = s; $('words').innerHTML = ''; $('imp').value = ''; $('pw1').value = $('pw2').value = $('ipw1').value = '';
+  await enter();
+}
+$('b-create').onclick = async () => {
+  if (!$('saved').checked) return say('m-create', 'First write down the 24 words and tick the box.', 'bad');
+  if ($('pw1').value !== $('pw2').value) return say('m-create', 'The two passwords are not the same.', 'bad');
+  try { await finish(pending, $('pw1').value, 'm-create'); pending = null; } catch (e) { say('m-create', sentence(e.message), 'bad'); }
+};
+$('b-doimport').onclick = async () => { try { await finish(Q.wordsToSeed($('imp').value), $('ipw1').value, 'm-import'); } catch (e) { say('m-import', sentence(e.message), 'bad'); } };
+$('b-unlock').onclick = async () => {
+  try { say('m-unlock', 'Opening…'); seed = await Q.openSeed(vault(), $('upw').value); $('upw').value = ''; say('m-unlock', ''); await enter(); } catch (e) { seed = null; say('m-unlock', e.message === 'wrong password' ? 'That is not the password.' : sentence(e.message), 'bad'); }
+};
+$('upw').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('b-unlock').click(); });
+const remove = () => { if (confirm('Remove this wallet from this browser? Only your 24 words can bring it back.')) { store.del('qchain.vault'); lock(); } };
+$('b-forget').onclick = $('b-remove').onclick = remove;
+$('b-lock').onclick = lock;
+for (const e of ['pointerdown', 'keydown']) document.addEventListener(e, () => { lastUse = Date.now(); }, true);
+setInterval(() => { if (seed && Date.now() - lastUse > LOCK_AFTER) lock(); }, 5000);
+
+function askPassword(title) {
+  const d = $('pd');
+  $('pd-title').textContent = title; $('pd-pw').value = ''; d.returnValue = 'no'; d.showModal(); $('pd-pw').focus();
+  return new Promise((ok) => { d.onclose = () => { const pw = $('pd-pw').value; $('pd-pw').value = ''; ok(d.returnValue === 'yes' ? pw : null); }; });
+}
+$('pd-no').onclick = () => $('pd').close('no');
+$('b-phrase').onclick = async () => {
+  if (!$('phrase').classList.contains('hide')) { $('phrase').innerHTML = ''; $('phrase').classList.add('hide'); $('b-phrase').textContent = 'Show my 24 words'; return; }
+  const pw = await askPassword('Show the 24 words'); if (pw === null) return;
+  try {
+    const s = await Q.openSeed(vault(), pw);
+    $('phrase').innerHTML = wordCells(Q.seedToWords(s)); $('phrase').classList.remove('hide'); $('b-phrase').textContent = 'Hide the words'; say('m-act', 'Make sure nobody sees your screen.');
+  } catch { say('m-act', 'That is not the password.', 'bad'); }
+};
+
+/* ---------- tabs ---------- */
+const TABS = ['send', 'receive', 'deleg', 'stake', 'contract', 'safety'];
+function tab(t) {
+  document.querySelectorAll('#tabs button').forEach((x) => x.classList.toggle('on', x.dataset.t === t));
+  for (const x of TABS) $('t-' + x).classList.toggle('hide', x !== t);
+  if (t !== 'safety') { $('phrase').innerHTML = ''; $('phrase').classList.add('hide'); $('b-phrase').textContent = 'Show my 24 words'; }
+  say('m-act', '');
+}
+document.querySelectorAll('#tabs button').forEach((b) => { b.onclick = () => tab(b.dataset.t); });
+document.querySelectorAll('[data-tab]').forEach((b) => { b.onclick = () => { tab(b.dataset.tab); $('tabs').scrollIntoView({block: 'nearest'}); }; });
+
+/* ---------- sending ---------- */
+const whole = (s, zero) => {
+  const n = Number(String(s).replace(/[, ]/g, '') || (zero ? 0 : NaN));
+  if (!Number.isSafeInteger(n) || n < 0 || (n === 0 && !zero)) throw new Error('Enter a whole number of coins.');
+  return n;
+};
+/** Shows what is about to be signed. Nothing is signed before this is answered with yes. */
+function review(title, rows, warn, yes) {
+  $('cf-title').textContent = title;
+  $('cf-rows').innerHTML = rows.filter(Boolean).map(([k, v, big]) => `<dt>${esc(k)}</dt><dd${big ? ' class="total"' : ''}>${v}</dd>`).join('');
+  $('cf-warn').textContent = warn || ''; $('cf-warn').classList.toggle('hide', !warn);
+  $('cf-yes').textContent = yes || 'Sign and send';
+  const d = $('cf'); d.returnValue = 'no'; d.showModal(); $('cf-yes').focus();
+  return new Promise((ok) => { d.onclose = () => ok(d.returnValue === 'yes'); });
+}
+const party = (a, sq) => `<span class="to-line" style="justify-content:flex-end;color:inherit;font-size:16px">${mark(a, 24, sq)}<span class="mono break">${esc(a)}</span></span>`;
+async function send(kind, label, rows, {fee = FEE, spends = 0, warn, yes} = {}) {
+  try {
+    say('m-act', 'Asking the network…');
+    await refresh(true);
+    if (spends + fee > acct.balance) throw new Error(`Not enough coins: this needs ${fmt(spends + fee)}, you have ${fmt(acct.balance)}.`);
+    say('m-act', '');
+    if (!await review(label, [...rows, ['Network fee', plural(fee, 'coin')], ['You have after it', plural(acct.balance - spends - fee, 'coin')]], warn, yes) || !seed) return;
+    say('m-act', 'Signing…');
+    await new Promise((r) => setTimeout(r, 30)); // lets the page draw before the signature takes the processor
+    const nonce = acct.nonce + acct.pending;
+    const tx = Q.buildTx(seed, kind, {fee, nonce, chainId, includePk: !acct.has_pubkey});
+    await api('/api/tx', {method: 'POST', body: JSON.stringify({tx: tx.hex})});
+    say('m-act', 'Sent. Waiting for a block…');
+    return {id: tx.id, nonce};
+  } catch (e) { say('m-act', sentence(e.message), 'bad'); }
+}
+/** Wait until the transaction is in a final block, then say so. */
+async function settle(t, done) {
+  if (!t) return false;
+  for (let i = 0; i < 60; i++) {
+    await new Promise((r) => setTimeout(r, 700));
+    try {
+      const x = await api('/api/tx/' + t.id);
+      if (!x.pending) { say('m-act', `${done} Final in block ${fmt(x.height)}.`, 'ok'); refresh(); return true; }
+    } catch (e) { if (i > 5 && /storage role|index|not kept/i.test(e.message)) break; }
+  }
+  say('m-act', 'Sent, but no block has it yet. Look at your activity in a moment.'); refresh();
+  return false;
+}
+const act = (f) => async () => { try { await f(); } catch (e) { say('m-act', sentence(e.message), 'bad'); } };
+
+let looked = 0;
+$('s-to').oninput = async () => {
+  const a = clean('s-to'), n = ++looked;
+  if (!a) { $('s-who').textContent = ''; return; }
+  if (!isAddr(a)) { $('s-who').textContent = /^[0-9a-f]*$/.test(a) && a.length < 64 ? `${64 - a.length} characters are missing.` : 'An address has 64 characters, 0 to 9 and a to f.'; return; }
+  $('s-who').innerHTML = mark(a, 24) + '<span>Looking it up…</span>';
+  const known = await isKnown(a);
+  if (n === looked) $('s-who').innerHTML = mark(a, 24) + `<span>${a === keys.address ? 'This is your own address.' : known ? 'This address is in use on the chain.' : 'Nobody has used this address yet. Check it letter by letter.'}</span>`;
+};
+async function isKnown(a) {
+  try { const x = await api('/api/account/' + a); return x.balance > 0 || x.nonce > 0 || x.has_pubkey || x.stake > 0; } catch { return true; }
+}
+const left = () => {
+  try { const a = whole($('s-amt').value); const r = acct.balance - a - FEE; $('s-left').textContent = r < 0 ? `That is more than you have. With the fee it needs ${fmt(a + FEE)}.` : `The network takes 1 coin. You keep ${fmt(r)}.`; } catch { $('s-left').textContent = 'The network takes 1 coin for each transaction.'; }
+};
+$('s-amt').oninput = left;
+$('b-max').onclick = () => { if (acct) { $('s-amt').value = fmt(Math.max(0, acct.balance - FEE)); left(); } };
+$('b-send').onclick = act(async () => {
+  const to = clean('s-to');
+  if (!isAddr(to)) throw new Error('The address needs 64 characters, 0 to 9 and a to f.');
+  const a = whole($('s-amt').value), known = await isKnown(to);
+  const t = await send({type: 'transfer', to, amount: a}, `Send ${plural(a, 'coin')}?`, [['Amount', fmt(a), true], ['To', party(to)]],
+    {spends: a, warn: known ? '' : 'Nobody has used this address yet. If a letter is wrong, the coins are lost for good.', yes: 'Send it'});
+  if (await settle(t, `You sent ${plural(a, 'coin')}.`)) { $('s-to').value = $('s-amt').value = ''; $('s-who').textContent = ''; left(); }
+});
+const simple = (button, input, type, title, done, spends, warn) => {
+  $(button).onclick = act(async () => {
+    const a = whole($(input).value), v = $('d-val').value, d = type.endsWith('delegate');
+    if (d && !v) throw new Error('There is no validator to choose.');
+    const t = await send({type, amount: a, ...(d ? {validator: v} : {})}, title(plural(a, 'coin')), [['Amount', fmt(a), true], d && ['Validator', party(v)]], {spends: spends ? a : 0, warn});
+    if (await settle(t, done(plural(a, 'coin')))) $(input).value = '';
+  });
+};
+simple('b-stake', 'k-amt', 'stake', (c) => `Stake ${c}?`, (c) => `${c} staked.`, true, 'If a node with this key signs two different blocks, the whole stake is lost.');
+simple('b-unstake', 'k-amt', 'unstake', (c) => `Take out ${c}?`, (c) => `${c} come back after 20 blocks.`, false);
+simple('b-deleg', 'd-amt', 'delegate', (c) => `Delegate ${c}?`, (c) => `${c} delegated.`, true);
+simple('b-undeleg', 'd-amt', 'undelegate', (c) => `Take back ${c}?`, (c) => `${c} come back after 20 blocks.`, false);
+$('b-claim').onclick = act(async () => {
+  const v = $('d-val').value; if (!v) throw new Error('There is no validator to choose.');
+  settle(await send({type: 'claim', validator: v}, 'Collect your earnings?', [['From validator', party(v)]]), 'Earnings collected.');
+});
+$('b-faucet').onclick = async () => {
+  try {
+    say('m-top', 'Asking for coins…');
+    const r = await api('/api/faucet', {method: 'POST', body: JSON.stringify({address: keys.address})});
+    say('m-top', `${fmt(r.amount)} test coins are on their way.`, 'ok');
+    const before = acct ? acct.balance : 0;
+    for (let i = 0; i < 40 && keys; i++) {
+      await new Promise((x) => setTimeout(x, 800)); await refresh();
+      if (acct && acct.balance > before) { say('m-top', `${fmt(r.amount)} test coins have arrived.`, 'ok'); break; }
+    }
+  } catch (e) { say('m-top', sentence(e.message), 'bad'); }
+};
+
+/* ---------- contracts ---------- */
+const answer = (h, t) => !h ? 'nothing' : (h.length === 16 ? BigInt.asUintN(64, BigInt('0x' + h.match(/../g).reverse().join(''))).toLocaleString('en-US') + ' ' : '') + (t ? `“${t}” ` : '') + `(0x${h})`;
+const cAddr = () => { const a = clean('c-addr'); if (!isAddr(a)) throw new Error('The contract address needs 64 characters, 0 to 9 and a to f.'); return a; };
+const cArgs = () => Q.encodeArgs($('c-args').value.split('\n'));
+const cGas = () => { const g = Number($('c-gas').value.replace(/[, ]/g, '')); if (!Number.isSafeInteger(g) || g <= 0 || g > Q.MAX_TX_GAS) throw new Error('Gas must be a number from 1 to ' + fmt(Q.MAX_TX_GAS) + '.'); return g; };
+const toHex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+async function wasm(id) {
+  const f = $(id).files[0]; if (!f) throw new Error('Choose a .wasm file first.');
+  const code = new Uint8Array(await f.arrayBuffer());
+  if (code.length > 65536) throw new Error('The file is too big: a contract may have 64 KB.');
+  return [f.name, code];
+}
+async function receipt(t, label) {
+  if (!t) return;
+  for (let i = 0; i < 45; i++) {
+    await new Promise((r) => setTimeout(r, 800));
+    let r; try { r = await api('/api/receipt/' + t.id); } catch { continue; }
+    if (!r.ok) say('m-act', `${label} failed: ${r.error}. Only the fee was paid.`, 'bad');
+    else say('m-act', `${label} succeeded.${r.contract ? ` Contract address: ${r.contract}.` : ''}${r.return ? ` Answer: ${answer(r.return, r.return_text)}.` : ''}${r.events.length ? ` Events: ${r.events.map((e) => e.topic_text || e.topic).join(', ')}.` : ''}`, 'ok');
+    return refresh();
+  }
+  say('m-act', label + ': no result yet. Look at your activity in a moment.');
+}
+const gasRow = (g) => ['Gas', fmt(g)];
+$('b-view').onclick = act(async () => {
+  const r = await api('/api/view', {method: 'POST', body: JSON.stringify({contract: cAddr(), method: $('c-meth').value.trim(), input: toHex(cArgs()), caller: keys.address})});
+  say('m-act', r.ok ? 'Answer: ' + answer(r.return, r.return_text) : 'Failed: ' + r.error, r.ok ? 'ok' : 'bad');
+});
+$('b-call').onclick = act(async () => {
+  const c = cAddr(), method = $('c-meth').value.trim(), g = cGas(), a = whole($('c-amt').value, true), input = cArgs();
+  if (!method) throw new Error('Which method? Contracts name them, for example transfer.');
+  receipt(await send({type: 'call', contract: c, method, input, amount: a, gas: g}, `Call ${method}?`, [a && ['Coins sent along', fmt(a), true], ['Contract', party(c, true)], $('c-args').value.trim() && ['Values', `<span class="mono">${esc($('c-args').value.trim())}</span>`], gasRow(g)], {fee: Q.gasFee(g), spends: a}), `Call of ${method}`);
+});
+$('b-deploy').onclick = act(async () => {
+  const [name, code] = await wasm('c-wasm'), g = cGas(), mine = $('c-upg').checked;
+  const t = await send({type: 'deploy', code, input: cArgs(), gas: g, admin: mine ? keys.address : null}, 'Put this contract on the chain?', [['File', esc(name)], ['Size', fmt(code.length) + ' bytes'], ['Code can change', mine ? 'yes, by you' : 'never'], gasRow(g)], {fee: Q.gasFee(g)});
+  if (t) { $('c-addr').value = Q.contractAddress(keys.address, t.nonce); receipt(t, 'Deploy of ' + name); }
+});
+async function mustBeAdmin(c) {
+  const i = await api('/api/contract/' + c);
+  if (i.admin !== keys.address) throw new Error(i.admin ? `Not possible: only its admin can do this, and that is ${short(i.admin)}.` : 'Not possible: this contract is immutable, it has no admin.');
+}
+$('b-upgrade').onclick = act(async () => {
+  const c = cAddr(), [name, code] = await wasm('u-wasm'), g = cGas(); await mustBeAdmin(c);
+  receipt(await send({type: 'upgrade', contract: c, code, input: cArgs(), gas: g}, 'Replace the code?', [['Contract', party(c, true)], ['New file', esc(name)], ['Size', fmt(code.length) + ' bytes'], gasRow(g)], {fee: Q.gasFee(g)}), 'Upgrade to ' + name);
+});
+$('b-setadmin').onclick = act(async () => {
+  const c = cAddr(), a = clean('u-admin'); if (!isAddr(a)) throw new Error('The new admin\'s address needs 64 characters, 0 to 9 and a to f.');
+  await mustBeAdmin(c);
+  settle(await send({type: 'set_admin', contract: c, admin: a}, 'Hand over this contract?', [['Contract', party(c, true)], ['New admin', party(a)]], {warn: 'After this you can no longer change the contract. Only the new admin can.'}), 'The contract has a new admin.');
+});
+$('b-dropadmin').onclick = act(async () => {
+  const c = cAddr(); await mustBeAdmin(c);
+  settle(await send({type: 'set_admin', contract: c, admin: null}, 'Freeze the code for good?', [['Contract', party(c, true)]], {warn: 'Nobody, you included, will ever be able to change this contract again.', yes: 'Freeze it'}), 'The code can never change again.');
+});
+
+/* ---------- the account ---------- */
+const WHAT = {stake: 'Staked', unstake: 'Taken out of stake', delegate: 'Delegated', undelegate: 'Taken back', claim_rewards: 'Earnings collected', deploy: 'Contract deployed', upgrade: 'Contract replaced', set_admin: 'Contract admin changed', unjail: 'Asked to validate again', set_commission: 'Commission changed'};
+async function activity() {
+  let h; const me = keys.address;
+  try { h = await api('/api/account/' + me + '/txs'); } catch { $('hist').innerHTML = '<div class="muted">This node does not keep a list of transactions.</div>'; return; }
+  if (!keys) return;
+  $('hist').innerHTML = h.length ? h.slice(0, 25).map((t) => {
+    const k = t.kind, to = k.to || k.validator, from = t.from === me, self = from && to === me, pay = k.type === 'transfer';
+    const other = from ? to : t.from, title = pay ? (self ? 'To yourself' : from ? 'Sent' : 'Received') : k.type === 'call' ? `Called ${k.method}` : WHAT[k.type] || k.type;
+    const amt = k.amount && k.type !== 'set_commission' ? (pay && !self ? (from ? '−' : '+') : '') + fmt(k.amount) : '';
+    return `<div>${mark(other || me, 34, ['call', 'deploy', 'upgrade', 'set_admin'].includes(k.type))}<div class="grow"><a href="/#/tx/${esc(t.id)}">${esc(title)}</a><div class="sub">${other && !self ? `${from ? 'to' : 'from'} <span class="mono">${esc(short(other))}</span>` : `block ${fmt(t.height)}`}</div></div><div><div class="amt${pay && !from ? ' in' : ''}">${amt}</div><div class="sub" style="text-align:right">${esc(ago(t.time))}</div></div></div>`;
+  }).join('') : '<div class="muted">Nothing yet. Your payments will be listed here.</div>';
+}
+async function refresh(strict) {
+  if (!keys) return;
+  try {
+    const a = await api('/api/account/' + keys.address);
+    if (!keys) return;
+    acct = a;
+    $('bal').textContent = fmt(a.balance);
+    const given = sum(a.delegations), back = sum(a.unbonding);
+    $('locked').innerHTML = [a.stake && `${fmt(a.stake)} staked`, given && `${fmt(given)} delegated`, back && `${fmt(back)} on their way back`, a.pending && plural(a.pending, 'transaction') + ' waiting'].filter(Boolean).map((x) => `<div>${x}</div>`).join('');
+    if ($('m-top').textContent.startsWith('No answer')) say('m-top', '');
+    if (!strict) activity();
+  } catch (e) { if (strict) throw e; say('m-top', 'No answer from this node: ' + e.message, 'bad'); }
+}
+async function loadVals() {
+  try {
+    const v = await api('/api/validators');
+    const l = v.validators.slice().sort((a, b) => b.stake - a.stake || (a.address < b.address ? -1 : 1));
+    $('d-val').innerHTML = l.map((x, i) => [x, i + 1]).filter(([x]) => x.status === 'active').map(([x, n]) => `<option value="${esc(x.address)}">Validator ${n}, keeps ${x.commission_bps / 100}%${x.pending_commission ? `, ${x.pending_commission.bps / 100}% from block ${fmt(x.pending_commission.from_height)}` : ''}, ${fmt(x.stake)} staked</option>`).join('');
+  } catch {}
+}
+async function enter() {
+  keys = Q.keysFromSeed(seed); const a = keys.address, l = lattice(a);
+  $('field').innerHTML = `<svg class="field" viewBox="0 0 64 64" aria-hidden="true"><path fill="${l.colors[1]}" opacity=".5" d="${l.one}"/><path fill="${l.colors[2]}" opacity=".35" d="${l.two}"/><path d="${l.dots}" stroke="#e6f1ef" stroke-width="1.2" stroke-linecap="round" opacity=".55"/></svg>`;
+  $('me-mark').innerHTML = mark(a, 40); $('addr-short').textContent = short(a, 10, 8); $('me-copy').innerHTML = copyBtn(a, 'Copy address');
+  $('addr').textContent = a; $('addr-copy').innerHTML = `<button type="button" class="btn" data-copy="${a}">Copy address</button>`; $('qr').innerHTML = qrSvg(a);
+  $('more').href = '/#/address/' + a; say('m-top', ''); tab('send');
+  const s = await api('/api/status'); chainId = s.chain_id;
+  $('b-faucet').classList.toggle('hide', !s.faucet); if (s.faucet) $('b-faucet').textContent = `Get ${fmt(s.faucet.amount)} free test coins`;
+  show('main'); lastUse = Date.now();
+  await Promise.all([refresh(), loadVals()]);
+  clearInterval(timer); timer = setInterval(() => { if (!document.hidden) refresh(); }, 4000);
+}
+
+/* ---------- QR code: version 5, error correction M, bytes. Exactly what a 64-character address needs. ---------- */
+function qrModules(text) {
+  const N = 37, data = new TextEncoder().encode(text);
+  if (data.length > 84) throw new Error('too long for this QR code');
+  // 86 bytes of data in two blocks of 43, 24 bytes of error correction for each
+  let bits = '0100' + data.length.toString(2).padStart(8, '0') + Array.from(data, (b) => b.toString(2).padStart(8, '0')).join('') + '0000';
+  bits = bits.slice(0, 688); bits = bits.padEnd(Math.ceil(bits.length / 8) * 8, '0');
+  const bytes = bits.match(/.{8}/g).map((b) => parseInt(b, 2));
+  for (let i = 0; bytes.length < 86; i++) bytes.push(i % 2 ? 17 : 236);
+  const exp = [], log = [];
+  for (let i = 0, x = 1; i < 255; i++) { exp[i] = x; log[x] = i; x <<= 1; if (x > 255) x ^= 285; }
+  const mul = (a, b) => a && b ? exp[(log[a] + log[b]) % 255] : 0;
+  let gen = [1];
+  for (let i = 0; i < 24; i++) { const g = Array(gen.length + 1).fill(0); gen.forEach((c, j) => { g[j] ^= c; g[j + 1] ^= mul(c, exp[i]); }); gen = g; }
+  const ecc = (d) => { const r = [...d, ...Array(24).fill(0)]; for (let i = 0; i < d.length; i++) { const f = r[i]; if (f) gen.forEach((c, j) => { r[i + j] ^= mul(c, f); }); } return r.slice(d.length); };
+  const blocks = [bytes.slice(0, 43), bytes.slice(43)], checks = blocks.map(ecc), out = [];
+  for (let i = 0; i < 43; i++) blocks.forEach((b) => out.push(b[i]));
+  for (let i = 0; i < 24; i++) checks.forEach((b) => out.push(b[i]));
+  const m = Array.from({length: N}, () => Array(N).fill(null)), set = (y, x, v) => { if (y >= 0 && x >= 0 && y < N && x < N) m[y][x] = v ? 1 : 0; };
+  for (const [cy, cx] of [[3, 3], [3, N - 4], [N - 4, 3]]) for (let y = -4; y <= 4; y++) for (let x = -4; x <= 4; x++) { const d = Math.max(Math.abs(y), Math.abs(x)); set(cy + y, cx + x, d !== 2 && d !== 4); }
+  for (let y = -2; y <= 2; y++) for (let x = -2; x <= 2; x++) set(30 + y, 30 + x, Math.max(Math.abs(y), Math.abs(x)) !== 1);
+  for (let i = 8; i < N - 8; i++) { set(6, i, i % 2 === 0); set(i, 6, i % 2 === 0); }
+  // format: level M (00), mask 0
+  let f = 0; for (let i = 0, d = f << 10; i < 1; i++) { for (let b = 14; b >= 10; b--) if (d >> b & 1) d ^= 1335 << (b - 10); f = d; }
+  f ^= 21522;
+  const bit = (i) => f >> i & 1;
+  for (let i = 0; i < 6; i++) set(i, 8, bit(i));
+  set(7, 8, bit(6)); set(8, 8, bit(7)); set(8, 7, bit(8));
+  for (let i = 9; i < 15; i++) set(8, 14 - i, bit(i));
+  for (let i = 0; i < 8; i++) set(8, N - 1 - i, bit(i));
+  for (let i = 8; i < 15; i++) set(N - 15 + i, 8, bit(i));
+  set(N - 8, 8, 1);
+  let i = 0;
+  for (let x = N - 1, up = true; x > 0; x -= 2, up = !up) {
+    if (x === 6) x--;
+    for (let k = 0; k < N; k++) for (const c of [x, x - 1]) {
+      const y = up ? N - 1 - k : k;
+      if (m[y][c] !== null) continue;
+      const v = i < out.length * 8 ? out[i >> 3] >> (7 - (i & 7)) & 1 : 0; i++;
+      m[y][c] = v ^ ((y + c) % 2 === 0 ? 1 : 0);
+    }
+  }
+  return m;
+}
+function qrSvg(text) {
+  const m = qrModules(text); let d = '';
+  m.forEach((r, y) => r.forEach((v, x) => { if (v) d += `M${x} ${y}h1v1h-1z`; }));
+  return `<svg viewBox="0 0 37 37" shape-rendering="crispEdges" role="img" aria-label="QR code of your address"><path fill="#0a2a2f" d="${d}"/></svg>`;
+}
+route();

@@ -25,7 +25,29 @@ use std::time::{Duration, Instant};
 
 const EXPLORER: &str = include_str!("explorer.html");
 const WALLET: &str = include_str!("wallet.html");
-const WALLET_JS: &str = include_str!("wallet.js");
+/// Style, scripts and typefaces of the two pages, all from this node: a page that holds keys loads nothing
+/// from another site. The typefaces' names carry a number, as browsers keep them for a year.
+const FILES: [(&str, &str, &[u8]); 7] = [
+    ("/wallet.js", JS, include_bytes!("wallet.js")),
+    ("/ui/ui.css", CSS, include_bytes!("web/ui.css")),
+    ("/ui/ui.js", JS, include_bytes!("web/ui.js")),
+    ("/ui/explorer.js", JS, include_bytes!("web/explorer.js")),
+    (
+        "/ui/wallet-page.js",
+        JS,
+        include_bytes!("web/wallet-page.js"),
+    ),
+    ("/ui/sans-1.woff2", WOFF2, include_bytes!("web/sans.woff2")),
+    ("/ui/mono-1.woff2", WOFF2, include_bytes!("web/mono.woff2")),
+];
+const JS: &str = "text/javascript; charset=utf-8";
+const CSS: &str = "text/css; charset=utf-8";
+const WOFF2: &str = "font/woff2";
+/// What the pages may do: run scripts of this node only and no script written into a page, talk to this node only,
+/// send no forms elsewhere, and not be shown inside another site. Text from the chain (contract names,
+/// events) reaches these pages, so a mistake in escaping it must not become a way to a visitor's keys.
+const PAGE_RULES: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; \
+    img-src 'self' data:; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'";
 
 pub enum ApiReq {
     Status,
@@ -467,11 +489,11 @@ fn handle(mut rq: tiny_http::Request, limit: &RateLimit, ev: &Sender<Ev>) -> Res
             ctype: "text/html; charset=utf-8",
             body: WALLET.as_bytes().to_vec(),
         }
-    } else if url == "/wallet.js" {
+    } else if let Some((_, ctype, body)) = FILES.iter().find(|f| f.0 == url) {
         ApiReply {
             status: 200,
-            ctype: "text/javascript; charset=utf-8",
-            body: WALLET_JS.as_bytes().to_vec(),
+            ctype,
+            body: body.to_vec(),
         }
     } else {
         let mut body = String::new();
@@ -493,18 +515,20 @@ fn handle(mut rq: tiny_http::Request, limit: &RateLimit, ev: &Sender<Ev>) -> Res
             }
         }
     };
+    let keep = match reply.ctype {
+        WOFF2 => "public, max-age=31536000, immutable",
+        // pages and data change with every block and every upgrade: always revalidate
+        _ => "no-cache",
+    };
     let mut resp = tiny_http::Response::from_data(reply.body)
         .with_status_code(reply.status)
         .with_header(tiny_http::Header::from_bytes("Content-Type", reply.ctype).unwrap())
-        // pages and data change with every block and every upgrade: always revalidate
-        .with_header(tiny_http::Header::from_bytes("Cache-Control", "no-cache").unwrap())
+        .with_header(tiny_http::Header::from_bytes("Cache-Control", keep).unwrap())
         // the wallet page holds keys: no framing by other sites (clickjacking), no MIME sniffing
         .with_header(tiny_http::Header::from_bytes("X-Frame-Options", "DENY").unwrap())
-        .with_header(
-            tiny_http::Header::from_bytes("Content-Security-Policy", "frame-ancestors 'none'")
-                .unwrap(),
-        )
-        .with_header(tiny_http::Header::from_bytes("X-Content-Type-Options", "nosniff").unwrap());
+        .with_header(tiny_http::Header::from_bytes("Content-Security-Policy", PAGE_RULES).unwrap())
+        .with_header(tiny_http::Header::from_bytes("X-Content-Type-Options", "nosniff").unwrap())
+        .with_header(tiny_http::Header::from_bytes("Referrer-Policy", "no-referrer").unwrap());
     if is_get {
         // public read API: any site may read it. Writes (transactions, faucet) are same-origin only,
         // so a web page a visitor happens to open cannot spend the faucet in their name.
@@ -538,6 +562,47 @@ mod tests {
             "loopback exempt"
         );
         assert!(!l.allow(None), "no peer address: refused");
+    }
+
+    /// The pages load nothing from other sites and have no script written into them: with `PAGE_RULES` a browser
+    /// would refuse either, and the page would not work.
+    #[test]
+    fn pages_keep_their_own_rules() {
+        assert!(!PAGE_RULES.contains("script-src 'self' 'unsafe") && !PAGE_RULES.contains("eval"));
+        for page in [EXPLORER, WALLET] {
+            for tag in page.split("<script").skip(1) {
+                assert!(
+                    tag.starts_with(" src=\"/") && tag.contains("\"></script>"),
+                    "{tag}"
+                );
+            }
+            for on in ["onclick=", "onload=", "onerror=", "javascript:", "@import"] {
+                assert!(!page.contains(on), "{on}");
+            }
+            for (i, _) in page
+                .match_indices("src=\"")
+                .chain(page.match_indices("href=\""))
+            {
+                let url = page[i..].split('"').nth(1).unwrap();
+                assert!(
+                    url.starts_with('/')
+                        || url.starts_with("#/")
+                        || url.starts_with("data:image/svg"),
+                    "{url}"
+                );
+                if let Some(f) = url.strip_prefix("/ui/") {
+                    assert!(
+                        FILES.iter().any(|x| x.0 == format!("/ui/{f}")),
+                        "{url} is not served"
+                    );
+                }
+            }
+        }
+        let css = std::str::from_utf8(FILES[1].2).unwrap();
+        for (i, _) in css.match_indices("url(") {
+            let url = css[i + 4..].split(')').next().unwrap();
+            assert!(FILES.iter().any(|x| x.0 == url), "{url} is not served");
+        }
     }
 
     #[test]

@@ -50,6 +50,15 @@ def wait(cond, secs=30):
     return False
 
 
+def until(pg, js, secs):
+    """Playwright's wait_for_function needs eval, which the page's own rules (CSP) forbid."""
+    end = time.time() + secs
+    while not pg.evaluate(js):
+        if time.time() > end:
+            raise TimeoutError(js)
+        pg.wait_for_timeout(100)
+
+
 subprocess.run(["cargo", "build", "--release", "-q"], cwd=ROOT, check=True)
 shutil.rmtree(D, ignore_errors=True)
 subprocess.run([B, "init", "--plaintext", "--dir", D, "--validators", "4", "--wallets", "faucet"],
@@ -85,12 +94,15 @@ try:
         pg.click("#tabs button[data-t=contract]")
         pg.evaluate("document.querySelectorAll('#t-contract details').forEach(d=>d.open=true)")
 
-        def act(button, expect, secs=40):
+        def act(button, expect, secs=40, sign=True):
+            """Press, look at what is to be signed, sign, wait for the answer."""
             pg.evaluate("(m=>{m.textContent='';m.className='msg'})(document.getElementById('m-act'))")
             pg.click(button)
-            pg.wait_for_function(f"document.getElementById('m-act').textContent.includes({json.dumps(expect)})"
-                                 f"||document.getElementById('m-act').className.includes('bad')",
-                                 timeout=secs * 1000)
+            if sign:
+                pg.wait_for_selector("#cf[open]", timeout=secs * 1000)
+                pg.click("#cf-yes")
+            until(pg, f"document.getElementById('m-act').textContent.includes({json.dumps(expect)})"
+                      f"||document.getElementById('m-act').className.includes('bad')", secs)
             return pg.inner_text("#m-act")
 
         # 1. deploy an upgradeable counter
@@ -126,12 +138,11 @@ try:
         # 5. hand the admin role to another address
         pg.fill("#c-args", "")
         pg.fill("#u-admin", other)
-        pg.click("#b-setadmin")
-        pg.wait_for_timeout(2000)
+        act("#b-setadmin", "new admin")
         ok(wait(lambda: get(f"/api/contract/{c1}")["admin"] == other), "admin handed over to another address")
 
         # 6. the wallet now refuses to upgrade it (no longer admin)
-        t = act("#b-upgrade", "only its admin", 10)
+        t = act("#b-upgrade", "only its admin", 10, sign=False)
         ok("only its admin" in t, "wallet refuses upgrade after hand-over")
 
         # 7. a second contract: give up the admin role for good
@@ -140,11 +151,10 @@ try:
         act("#b-deploy", "succeeded")
         c2 = pg.input_value("#c-addr")
         ok(c2 != c1 and get(f"/api/contract/{c2}")["admin"] == me, "second contract deployed as admin")
-        pg.click("#b-dropadmin")
-        pg.wait_for_timeout(4000)  # lets Playwright process the page's events (the confirm dialog)
+        act("#b-dropadmin", "never change")
         gone = wait(lambda: get(f"/api/contract/{c2}")["admin"] is None)
         ok(gone, "admin given up: contract is immutable" + ("" if gone else " (wallet said: " + pg.inner_text("#m-act") + ")"))
-        t = act("#b-upgrade", "immutable", 10)
+        t = act("#b-upgrade", "immutable", 10, sign=False)
         ok("immutable" in t, "wallet says the contract is immutable")
 
         ok(not errors, "no JavaScript errors on the page" + (": " + "; ".join(errors) if errors else ""))

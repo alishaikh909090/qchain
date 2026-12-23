@@ -1,5 +1,18 @@
 # Release notes
 
+## Unreleased: a new explorer and wallet (no protocol change)
+
+- **Explorer:** the newest final block and the chain behind it at a glance, with a seal for each validator that signed; payments
+  shown as from, amount, to; pages for phones; light and dark.
+- **Wallet:** every transaction is shown before it is signed: amount, whole address, fee, what is left. It warns when
+  nobody has used the address yet (addresses have no checksum, so a wrong letter loses the coins), says in which
+  block a payment became final, shows the address as a QR code, and locks itself after 15 minutes.
+- **Marks:** each address has a small lattice drawn from its bytes, to recognise it by. It proves nothing.
+- **Safer pages:** both pages load nothing from other sites (the explorer used Google Fonts before), and a Content Security
+  Policy allows scripts from the node only, none written into a page. The recovery words are no longer shown after typing
+  the password into a visible browser prompt.
+- **Tests:** `tests/wallet_ui.py` (new) and `tests/wallet_contracts_e2e.py` in headless Chrome, a unit test for the pages' rules.
+
 ## v0.23.0 — blocks and transactions cross a slow line once (no protocol change)
 
 Not audited. Consensus rules and block encoding are unchanged, no migration. New nodes use new messages

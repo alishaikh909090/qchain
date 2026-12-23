@@ -1,0 +1,321 @@
+const main = $('main');
+const utc = (ms) => ms && ms > 1e12 ? new Date(ms).toUTCString().replace('GMT', 'UTC') : '';
+const TYPES = {transfer: 'Payment', stake: 'Stake', unstake: 'Unstake', unjail: 'Unjail', delegate: 'Delegation', undelegate: 'End of delegation', set_commission: 'New commission',
+  evidence: 'Proof of double signing', proposal_evidence: 'Proof of a double proposal', claim_rewards: 'Rewards claimed', deploy: 'New contract', call: 'Contract call', upgrade: 'Contract upgrade', set_admin: 'New contract admin'};
+const typeName = (k) => k.type === 'call' && k.method ? `Call of ${k.method}` : TYPES[k.type] || k.type;
+const amountOf = (k) => k.amount !== undefined && k.type !== 'set_commission' && !(k.type === 'call' && !k.amount) ? k.amount : null;
+const toOf = (k) => k.to || k.validator || k.offender || null;
+
+let names = {}; // validator address -> "Validator N"
+let status = null;
+let tip = null;
+
+const nameOf = (a, n, m) => names[a] || short(a, n, m);
+const link = (a, n, m) => `<a${names[a] ? '' : ' class="mono"'} href="#/address/${esc(a)}" title="${esc(a)}">${esc(nameOf(a, n, m))}</a>`;
+const isContract = (k) => ['deploy', 'call', 'upgrade', 'set_admin'].includes(k.type);
+const who = (a, sq) => `<span class="who">${mark(a, 24, sq)}${link(a)}</span>`;
+const blk = (h) => `<a href="#/block/${h}">${fmt(h)}</a>`;
+const txl = (id, n = 10, m = 6) => `<a class="mono" href="#/tx/${esc(id)}" title="${esc(id)}">${esc(short(id, n, m))}</a>`;
+const coins = (n) => `${fmt(n)} <span class="muted">${Number(n) === 1 ? 'coin' : 'coins'}</span>`;
+const seconds = (ms) => ms ? (ms / 1000).toFixed(1) + ' s' : '–';
+const FINAL = '<span class="tag final" title="Signed by validators with more than two thirds of the stake. It cannot be reversed.">Final</span>';
+
+/* ---------- the band: the newest block and the chain behind it ---------- */
+async function refreshTop() {
+  try {
+    const [s, blocks] = await Promise.all([api('/api/status'), api('/api/blocks?limit=30')]);
+    status = s; tip = blocks[0];
+    $('net').textContent = 'testnet ' + s.chain_id;
+    $('nav-faucet').hidden = !s.faucet;
+    if (!tip) return;
+    $('tip').innerHTML = `<a href="#/block/${tip.height}">Block ${fmt(tip.height)} is final</a>`;
+    $('tip-sub').innerHTML = tip.height ? `${tip.votes} of ${s.validators} validators signed it ${esc(ago(tip.time))}, so it will not be reversed.` : 'This is the first block. The network has just started.';
+    const most = Math.max(1, ...blocks.map((b) => b.txs)), all = s.validators;
+    const old = new Set([...document.querySelectorAll('.b')].map((e) => e.dataset.h));
+    // right to left, so that the newest block is in view on a narrow screen
+    $('track').innerHTML = blocks.map((b) => {
+      const seals = all <= 5 ? Array.from({length: all}, (_, i) => `<em${i < b.votes ? ' class="y"' : ''}></em>`).join('') : `<em class="y"></em>`;
+      return `<a class="b${old.size && !old.has(String(b.height)) ? ' new' : ''}" data-h="${b.height}" href="#/block/${b.height}" title="Block ${fmt(b.height)}: ${plural(b.txs, 'transaction')}, signed by ${b.votes} of ${all} validators">
+        <i><u${b.txs ? ' class="has"' : ''} style="height:${b.txs ? Math.max(14, Math.round(100 * Math.sqrt(b.txs / most))) : 0}%"></u></i><s>${b.height ? seals : ''}</s>${b.height}</a>`;
+    }).join('');
+  } catch (e) {
+    $('tip').textContent = 'This node does not answer';
+    $('tip-sub').textContent = `${e.message}. The page tries again by itself.`;
+  }
+}
+async function loadNames() {
+  try {
+    const v = await api('/api/validators');
+    names = {};
+    v.validators.slice().sort((a, b) => b.stake - a.stake || (a.address < b.address ? -1 : 1)).forEach((x, i) => { names[x.address] = 'Validator ' + (i + 1); });
+  } catch {}
+}
+
+/* ---------- lists ---------- */
+const blockRows = (blocks) => blocks.map((b) => `<div>
+    <span class="no">${blk(b.height)}</span>
+    <div class="grow"><div>${b.txs ? plural(b.txs, 'transaction') : '<span class="muted">Empty</span>'}</div><div class="sub">by ${link(b.proposer)}</div></div>
+    <div class="amt sub">${esc(ago(b.time))}</div></div>`).join('');
+function txRows(txs, me) {
+  if (!txs.length) return `<div class="muted">No transactions yet. <a href="/wallet">Open the wallet</a> to send the first one.</div>`;
+  return txs.map((t) => {
+    const amt = amountOf(t.kind), to = toOf(t.kind);
+    return `<div>
+    <span class="pair">${mark(t.from, 30)}${to ? mark(to, 30, isContract(t.kind)) : ''}</span>
+    <div class="grow"><div><a href="#/tx/${esc(t.id)}">${esc(typeName(t.kind))}</a></div><div class="sub">${link(t.from, 6, 4)}${to ? ' to ' + link(to, 6, 4) : ''}</div></div>
+    <div class="amt">${amt !== null ? `<b>${sign(t, me)}${fmt(amt)}</b>` : ''}<div class="sub">${esc(ago(t.time))}</div></div></div>`;
+  }).join('');
+}
+/** − for what an address paid, + for what it got */
+const sign = (t, me) => me && amountOf(t.kind) !== null ? (t.from === me ? (toOf(t.kind) === me ? '' : '−') : '+') : '';
+/** A table; on a phone the same as rows. */
+function txTable(list, me) {
+  return `<div class="scroll wide"><table><thead><tr><th>Transaction</th><th>What</th><th>From</th><th>To</th><th class="num">Coins</th><th class="num opt">Block</th><th class="num opt">When</th></tr></thead>
+  <tbody>${list.map((t) => {
+    const amt = amountOf(t.kind), to = toOf(t.kind), here = '<span class="muted">this address</span>';
+    return `<tr><td>${txl(t.id, 8, 4)}</td><td>${esc(typeName(t.kind))}</td><td>${t.from === me ? here : who(t.from)}</td>
+      <td>${to ? (to === me ? here : who(to, isContract(t.kind))) : '<span class="muted">–</span>'}</td>
+      <td class="num">${amt !== null ? sign(t, me) + fmt(amt) : '–'}</td><td class="num opt">${blk(t.height)}</td><td class="num muted opt">${esc(ago(t.time))}</td></tr>`;
+  }).join('')}</tbody></table></div><div class="rows narrow">${txRows(list, me)}</div>`;
+}
+const pager = (l) => `<div class="pager">${l.map(([text, href]) => `<a class="btn small" ${href ? `href="${href}"` : 'aria-disabled="true"'}>${text}</a>`).join('')}</div>`;
+const kv = (rows) => `<dl class="kv">${rows.filter(Boolean).map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>`;
+
+/* ---------- pages ---------- */
+const pages = {
+  async home() {
+    const [s, blocks, txs, v] = await Promise.all([api('/api/status'), api('/api/blocks?limit=8'), api('/api/txs?limit=8'), api('/api/validators')]);
+    return `<dl class="facts">
+      <div><dt>Time per block</dt><dd>${seconds(s.avg_block_ms)}<small>middle of the last 100</small></dd></div>
+      <div><dt>Transactions</dt><dd>${fmt(s.total_txs)}<small>${fmt(s.mempool)} waiting now</small></dd></div>
+      <div><dt>Validators</dt><dd>${fmt(s.validators)}<small>${v.validators.length} ever registered</small></dd></div>
+      <div><dt>Coins staked</dt><dd>${fmt(s.total_stake)}<small>${s.supply ? (100 * s.total_stake / s.supply).toFixed(1) : 0}% of all coins</small></dd></div>
+      <div><dt>All coins</dt><dd>${fmt(s.supply)}<small>${fmt(s.minted)} earned by validators</small></dd></div>
+    </dl>
+    <div class="two">
+      <section class="panel"><header><h2>Transactions</h2><a href="#/txs">See all</a></header><div class="rows">${txRows(txs)}</div></section>
+      <section class="panel"><header><h2>Blocks</h2><a href="#/blocks">See all</a></header><div class="rows">${blockRows(blocks)}</div></section>
+    </div>`;
+  },
+
+  async blocks(q) {
+    const before = q.get('before');
+    const list = await api('/api/blocks?limit=25' + (before ? '&before=' + encodeURIComponent(before) : ''));
+    const bottom = list.length ? list[list.length - 1].height : 0;
+    const newer = before && status && +before <= status.height ? `#/blocks?before=${Math.min(status.height + 1, +before + 25)}` : null;
+    return `<div class="title"><h1 class="grow">Blocks</h1>${pager([['Newest', '#/blocks'], ['Newer', newer], ['Older', bottom > 0 ? `#/blocks?before=${bottom}` : null]])}</div>
+    <section class="panel"><div class="scroll"><table>
+      <thead><tr><th>Block</th><th>When</th><th>Proposed by</th><th class="num">Transactions</th><th class="num opt">Size</th><th class="num opt">Signed by</th></tr></thead>
+      <tbody>${list.map((b) => `<tr><td>${blk(b.height)}</td><td class="muted">${esc(ago(b.time))}</td><td>${b.height ? who(b.proposer) : '<span class="muted">first block</span>'}</td>
+        <td class="num">${fmt(b.txs)}</td><td class="num opt">${fmt(Math.ceil(b.bytes / 1024))} KB</td><td class="num opt">${b.votes || '–'}</td></tr>`).join('')}</tbody>
+    </table></div></section>`;
+  },
+
+  async txs() {
+    const list = await api('/api/txs?limit=100');
+    return `<div class="title"><h1 class="grow">Transactions</h1><span class="muted">the latest ${list.length}</span></div>
+    <section class="panel">${list.length ? txTable(list) : '<div class="rows">' + txRows(list) + '</div>'}</section>`;
+  },
+
+  async validators() {
+    const v = await api('/api/validators');
+    const list = v.validators.slice().sort((a, b) => b.stake - a.stake || (a.address < b.address ? -1 : 1));
+    return `<div class="title"><div class="grow"><h1>Validators</h1><p class="muted" style="margin-top:8px;max-width:64ch">They take turns proposing blocks. A block is final when validators with more than two thirds of the ${fmt(v.total_stake)} staked coins have signed it.</p></div></div>
+    <section class="panel"><div class="scroll"><table>
+      <thead><tr><th>Validator</th><th>State</th><th>Share of votes</th><th class="num">Staked</th><th class="num opt">From others</th><th class="num opt">Commission</th><th class="num opt">Proposed, last ${fmt(v.recent_window || 0)}</th><th class="num">Missed</th></tr></thead>
+      <tbody>${list.map((x) => `<tr><td>${who(x.address)}</td><td>${stateTag(x.status)}</td>
+        <td><span class="who"><span class="meter"><i style="width:${Math.min(100, x.power_pct).toFixed(1)}%"></i></span>${x.power_pct.toFixed(1)}%</span></td>
+        <td class="num">${fmt(x.stake)}</td><td class="num opt">${x.delegated ? fmt(x.delegated) : '–'}</td><td class="num opt">${(x.commission_bps / 100).toFixed(0)}%</td>
+        <td class="num opt">${fmt(x.proposed_recent || 0)}</td><td class="num">${fmt(x.missed)}</td></tr>`).join('')}</tbody>
+    </table></div></section>
+    ${v.delegations && v.delegations.length ? `<section class="panel"><header><h2>Delegations</h2></header><div class="scroll"><table>
+      <thead><tr><th>From</th><th>To validator</th><th class="num">Coins</th></tr></thead>
+      <tbody>${v.delegations.map((d) => `<tr><td>${who(d.delegator)}</td><td>${who(d.validator)}</td><td class="num">${fmt(d.amount)}</td></tr>`).join('')}</tbody></table></div></section>` : ''}
+    ${v.unbonding && v.unbonding.length ? `<section class="panel"><header><h2>Coins on their way back</h2></header><div class="scroll"><table>
+      <thead><tr><th>Owner</th><th class="num">Coins</th><th class="num">Free at block</th></tr></thead>
+      <tbody>${v.unbonding.map((u) => `<tr><td>${who(u.owner)}</td><td class="num">${fmt(u.amount)}</td><td class="num">${blk(u.release)}</td></tr>`).join('')}</tbody></table></div></section>` : ''}`;
+  },
+
+  async block(q, h) {
+    const [b, s] = await Promise.all([api('/api/block/' + encodeURIComponent(h)), api('/api/status')]);
+    const n = +h, deep = s.height - n;
+    return `<div class="title"><div class="grow"><h1>Block ${fmt(n)}</h1></div>${pager([['Previous', n > 0 ? `#/block/${n - 1}` : null], ['Next', n < s.height ? `#/block/${n + 1}` : null]])}</div>
+    <section class="panel">${kv([
+      ['State', `${FINAL} ${deep ? `<span class="muted">${plural(deep, 'block')} on top of it</span>` : '<span class="muted">the newest block</span>'}`],
+      ['Time', b.time > 1e12 ? `${esc(utc(b.time))} <span class="muted">${esc(ago(b.time))}</span>` : 'The start of the chain'],
+      n && ['Proposed by', `${who(b.proposer)}${b.round ? ` <span class="muted">in round ${b.round}: ${plural(b.round, 'leader')} before did not get a block through</span>` : ''}`],
+      ['Signed by', b.voters && b.voters.length ? `<div class="signers">${b.voters.map((x) => who(x)).join('')}</div>` : '<span class="muted">the signatures come with the next block</span>'],
+      ['Size', `${fmt(b.bytes)} bytes`],
+      ['Hash', `<span class="mono">${esc(b.hash)}</span>${copyBtn(b.hash)}`],
+      ['Block before', `<span class="mono">${n ? `<a href="#/block/${n - 1}">${esc(b.prev)}</a>` : esc(b.prev)}</span>`],
+      ['State root', `<span class="mono">${esc(b.state_root)}</span>`]])}</section>
+    <section class="panel"><header><h2>${b.txs ? plural(b.txs, 'transaction') : 'No transactions'}</h2></header>${b.txs ? txTable(b.transactions.map((t) => ({...t, height: n, time: b.time}))) : ''}</section>`;
+  },
+
+  async tx(q, id) {
+    const t = await api('/api/tx/' + encodeURIComponent(id));
+    const k = t.kind, amt = amountOf(k), to = toOf(k);
+    const side = (label, a, sq) => `<div class="end">${mark(a, 44, sq)}<div><span>${label}</span>${link(a, 10, 8)}</div></div>`;
+    const label = k.type === 'delegate' || k.type === 'undelegate' || k.type === 'claim_rewards' ? 'Validator' : k.offender ? 'Offender' : isContract(k) ? 'Contract' : 'To';
+    return `<div class="title"><div class="grow"><h1>${esc(typeName(k))}</h1><p class="full mono">${esc(t.id)}${copyBtn(t.id)}</p></div></div>
+    <section class="panel">
+      <div class="flow">${side('From', t.from)}<div class="mid"><b>${amt !== null ? fmt(amt) : esc(k.type === 'call' ? k.method : TYPES[k.type] || k.type)}</b><span class="muted">${amt !== null ? (Number(amt) === 1 ? 'coin' : 'coins') : 'no coins moved'}</span><div class="arrow"></div></div>${to ? side(label, to, isContract(k)) : '<div class="end muted">no other address</div>'}</div>
+      <ul class="steps">
+        <li class="y"><b>Signed</b>ML-DSA-65, ${fmt(t.sig_bytes)} bytes</li>
+        ${t.pending ? '<li><b>Waiting</b>for the next block</li><li><b>Not final yet</b></li>'
+      : `<li class="y"><b>In block ${blk(t.height)}</b>${esc(utc(t.time))}</li><li class="y"><b>Final</b>${plural(t.confirmations, 'block')} deep, cannot be reversed</li>`}
+      </ul></section>
+    ${contractTx(t)}
+    <section class="panel"><header><h2>Details</h2></header>${kv([
+      ['From', `<span class="mono">${esc(t.from)}</span>${copyBtn(t.from)}`],
+      to && [label, `<span class="mono">${esc(to)}</span>${copyBtn(to)}`],
+      k.type === 'set_commission' && ['New commission', `${(k.amount / 100).toFixed(2)}%`],
+      k.height !== undefined && ['Offence in block', `${blk(k.height)}${k.round !== undefined ? ` <span class="muted">round ${k.round}</span>` : ''}`],
+      ['Fee', coins(t.fee)],
+      ['Number of the sender\'s transaction', fmt(t.nonce)],
+      t.bytes && ['Size', `${fmt(t.bytes)} bytes`],
+      t.carries_pubkey && ['Public key', 'This is the sender\'s first transaction, so it carries the public key.']])}</section>`;
+  },
+
+  async address(q, a) {
+    a = String(a).toLowerCase();
+    const [acc, txs, con] = await Promise.all([api('/api/account/' + encodeURIComponent(a)), api('/api/account/' + encodeURIComponent(a) + '/txs'), api('/api/contract/' + encodeURIComponent(a)).catch(() => null)]);
+    const given = acc.delegations.reduce((x, d) => x + d.amount, 0), back = acc.unbonding.reduce((x, u) => x + u.amount, 0);
+    const isVal = !!acc.validator_status;
+    return `<div class="title">${mark(a, 76, !!con)}<div class="grow"><h1>${names[a] ? esc(names[a]) : con ? 'Contract' : 'Address'}</h1><p class="full mono">${esc(a)}${copyBtn(a)}</p></div></div>
+    <section class="panel">${kv([
+      ['Balance', `<span class="big">${coins(acc.balance)}</span>`],
+      acc.stake + given + back > 0 && ['With staked coins', coins(acc.balance + acc.stake + given + back)],
+      isVal && ['Validator', `${stateTag(acc.validator_status)} ${coins(acc.stake)} staked`],
+      acc.delegations.length && ['Delegated', acc.delegations.map((d) => `<div>${coins(d.amount)} to ${who(d.validator)}</div>`).join('')],
+      acc.unbonding.length && ['On their way back', acc.unbonding.map((u) => `<div>${coins(u.amount)}, free at block ${blk(u.release)}</div>`).join('')],
+      !con && ['Transactions sent', `${fmt(acc.nonce)}${acc.pending ? ` <span class="tag wait">${acc.pending} waiting</span>` : ''}`],
+      ['Public key', con ? 'None. Only the contract\'s own code can move its coins.' : acc.has_pubkey ? 'Known to the chain (ML-DSA-65)' : 'Not known yet. It comes with the first transaction sent.']])}</section>
+    ${con ? contractCard(con) : ''}
+    <section class="panel"><header><h2>${txs.length ? (txs.length >= 100 ? 'Latest 100 transactions' : plural(txs.length, 'transaction')) : 'No transactions'}</h2></header>
+      ${txs.length ? txTable(txs, a) : ''}</section>`;
+  },
+
+  async faucet() {
+    if (!status || !status.faucet) return `<div class="note">This node gives no test coins.</div>`;
+    return `<div class="title"><div class="grow"><h1>Free test coins</h1><p class="muted" style="margin-top:8px;max-width:64ch">${fmt(status.faucet.amount)} coins for trying things out. They have no value. No address yet? <a href="/wallet">Make one in the wallet</a>: the key is made in your browser and stays there.</p></div></div>
+    <section class="panel"><form class="ask" id="fa" style="grid-template-columns:1fr auto;border-top:0"><input id="fa-a" placeholder="Your address" spellcheck="false" autocomplete="off" aria-label="Your address"><button class="btn go">Send me ${fmt(status.faucet.amount)} coins</button></form><div class="answer" id="fa-out" role="status"></div></section>`;
+  },
+};
+
+/* ---------- contracts ---------- */
+const showBytes = (h, text) => !h ? '<span class="muted">nothing</span>'
+  : `${h.length === 16 ? `${fmt(BigInt.asUintN(64, BigInt('0x' + h.match(/../g).reverse().join(''))).toString())} ` : ''}${text ? `“${esc(text)}” ` : ''}<span class="mono muted">0x${esc(h)}</span>`;
+function contractTx(t) {
+  const k = t.kind;
+  if (k.type === 'set_admin') return `<section class="panel"><header><h2>Contract</h2></header>${kv([['New admin', k.admin ? who(k.admin) : 'Nobody. The code can never change again.']])}</section>`;
+  if (!['deploy', 'call', 'upgrade'].includes(k.type)) return '';
+  const r = t.receipt;
+  const result = !r ? (t.pending ? '<span class="tag wait">Not run yet</span>' : '<span class="muted">This node did not keep the receipt.</span>')
+    : r.ok ? '<span class="tag final">Succeeded</span>' : `<span class="tag bad">Failed</span> ${esc(r.error)}. <span class="muted">Nothing changed; only the fee was paid.</span>`;
+  return `<section class="panel"><header><h2>What the contract did</h2></header>${kv([
+    ['Result', result],
+    k.type === 'call' ? ['Method', `<span class="mono">${esc(k.method)}</span>`] : [k.type === 'upgrade' ? 'New code' : 'Code', `${fmt(k.code_bytes)} bytes of WebAssembly <span class="muted mono">${esc(k.code_hash)}</span>`],
+    k.type === 'deploy' && ['Upgrades', k.admin ? 'Allowed, by ' + who(k.admin) : 'None. The code can never change.'],
+    ['Input', showBytes(k.input)],
+    r && r.ok && ['Answer', showBytes(r.return, r.return_text)],
+    r && r.events.length && ['Events', r.events.map((e) => `<div>${esc(e.topic_text || e.topic)} <span class="mono muted">0x${esc(e.data)}</span></div>`).join('')],
+    ['Gas', `${r ? fmt(r.gas_used) + ' used of ' : ''}${fmt(k.gas)} paid for`]])}</section>`;
+}
+function contractCard(c) {
+  setTimeout(() => {
+    const f = $('cv');
+    if (!f) return;
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      const out = $('cv-out');
+      try {
+        const r = await api('/api/view', {method: 'POST', body: JSON.stringify({contract: c.address, method: $('cv-m').value.trim(), input: $('cv-i').value.trim().replace(/^0x/, '')})});
+        out.innerHTML = r.ok ? `Answer: ${showBytes(r.return, r.return_text)}` : `<span class="tag bad">Failed</span> ${esc(r.error)}`;
+      } catch (err) { out.innerHTML = `<span class="tag bad">Failed</span> ${esc(err.message)}`; }
+    };
+  }, 0);
+  return `<section class="panel"><header><h2>Contract</h2></header>${kv([
+    ['Made by', `${who(c.deployer)} in block ${blk(c.deployed_at)}`],
+    ['Who can change the code', c.admin ? who(c.admin) : 'Nobody'],
+    ['Code', `${fmt(c.code_bytes)} bytes of WebAssembly${c.upgraded_at ? `, replaced in block ${blk(c.upgraded_at)}` : ''} <span class="muted mono">${esc(c.code_hash)}</span>`],
+    ['Storage', c.storage_listed === false ? 'Not listed by this node' : `${plural(c.storage_entries, 'entry', 'entries')}, ${fmt(c.storage_bytes)} bytes${c.storage.slice(0, 20).map((x) => `<div class="mono">${esc(x.key_text || x.key)} = ${esc(x.value)}</div>`).join('')}${c.storage_entries > 20 ? `<div class="muted">and ${fmt(c.storage_entries - 20)} more</div>` : ''}`]])}
+  <form class="ask" id="cv"><input id="cv-m" placeholder="Method, for example name" spellcheck="false" autocomplete="off" aria-label="Method"><input id="cv-i" placeholder="Input as hex, if it needs one" spellcheck="false" autocomplete="off" aria-label="Input"><button class="btn">Read for free</button></form>
+  <div class="answer" id="cv-out" role="status"></div></section>`;
+}
+function stateTag(s) {
+  if (s === 'active') return '<span class="tag final">Active</span>';
+  if (s === 'JAILED') return '<span class="tag wait" title="It was away too long and must ask to come back">Jailed</span>';
+  if (s && s.startsWith('SLASHED')) return '<span class="tag bad" title="It signed two different things and lost its stake">Slashed</span>';
+  return `<span class="tag plain">${esc(s)}</span>`;
+}
+
+/* ---------- which page ---------- */
+let routeToken = 0, shown = null;
+async function route() {
+  const token = ++routeToken;
+  const raw = location.hash.replace(/^#\/?/, '');
+  const [path, qs] = raw.split('?');
+  const parts = path.split('/').filter(Boolean);
+  const name = parts[0] || 'home';
+  const page = Object.hasOwn(pages, name) && pages[name];
+  document.querySelectorAll('#nav a[data-p]').forEach((a) => a.classList.toggle('on', a.dataset.p === name));
+  $('band').classList.toggle('slim', name !== 'home');
+  let html;
+  try {
+    html = page ? await page(new URLSearchParams(qs || ''), parts[1]) : `<div class="note">There is no such page. <a href="#/">Go to the start</a>.</div>`;
+  } catch (e) {
+    html = `<div class="note bad">${esc(e.message)}. <a href="#/">Go to the start</a>.</div>`;
+  }
+  if (token !== routeToken) return;
+  main.innerHTML = html;
+  if (shown !== raw) window.scrollTo(0, 0);
+  shown = raw;
+  const t = {blocks: 'Blocks', txs: 'Transactions', validators: 'Validators', faucet: 'Free test coins', block: 'Block ' + parts[1], tx: 'Transaction ' + short(parts[1]), address: 'Address ' + short(parts[1])}[name];
+  document.title = t ? `${t}, qchain` : 'qchain explorer';
+  if (name === 'faucet') wireFaucet();
+}
+function wireFaucet() {
+  const f = $('fa'); if (!f) return;
+  f.onsubmit = async (ev) => {
+    ev.preventDefault();
+    const a = $('fa-a').value.trim().toLowerCase();
+    $('fa-out').textContent = 'Sending…';
+    try {
+      const r = await api('/api/faucet', {method: 'POST', body: JSON.stringify({address: a})});
+      $('fa-out').innerHTML = `Sent ${coins(r.amount)}. They are final in a few seconds: <a href="#/address/${esc(a)}">see the address</a>.`;
+    } catch (e) { $('fa-out').innerHTML = `<span class="tag bad">Not sent</span> ${esc(e.message)}`; }
+  };
+}
+$('search').onsubmit = async (ev) => {
+  ev.preventDefault();
+  const q = $('q').value.trim().replace(/^#/, '');
+  if (!q) return;
+  try {
+    const r = await api('/api/search/' + encodeURIComponent(q));
+    location.hash = `#/${r.kind}/${r.id}`;
+    $('q').value = '';
+  } catch (e) {
+    main.innerHTML = `<div class="note bad">Nothing found for “${esc(q)}”. Try a block number, a whole transaction id or a whole address.</div>`;
+  }
+};
+document.addEventListener('keydown', (e) => {
+  if (e.key === '/' && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) { e.preventDefault(); $('q').focus(); }
+});
+
+window.addEventListener('hashchange', route);
+(async () => {
+  await Promise.all([refreshTop(), loadNames()]);
+  route();
+  let ticks = 0;
+  setInterval(async () => {
+    if (document.hidden) return;
+    const before = tip && tip.height;
+    await refreshTop();
+    if (++ticks % 10 === 0) loadNames();
+    const name = (location.hash.replace(/^#\/?/, '').split(/[/?]/)[0]) || 'home';
+    const live = name === 'home' || (name === 'blocks' && !location.hash.includes('before')) || name === 'txs' || name === 'validators' || (name === 'tx' && $('main').textContent.includes('Not final yet'));
+    const busy = getSelection().toString() || document.activeElement.closest('main');
+    if (live && tip && tip.height !== before && !busy) route();
+  }, 2500);
+})();
