@@ -173,6 +173,13 @@ enum Cmd {
         /// with --low-memory: most MiB of checked state records kept in memory
         #[arg(long, env = "QCHAIN_STATE_CACHE_MB", default_value_t = qchain::statedb::STATE_CACHE_MB as u64, value_parser = clap::value_parser!(u64).range(4..=65536))]
         state_cache_mb: u64,
+        /// read all stored blocks this often, while the node runs, to find what has gone bad on disk; a bad
+        /// block is taken from another node again (hours between the starts of two passes; 0 = never)
+        #[arg(long, env = "QCHAIN_SCRUB_HOURS", default_value_t = 168.0)]
+        scrub_hours: f64,
+        /// how fast to read for --scrub-hours, in MB per second
+        #[arg(long, env = "QCHAIN_SCRUB_MB_S", default_value_t = 4.0)]
+        scrub_mb_s: f64,
     },
     /// Offline tools for a stopped node's directory (docs/STORAGE.md)
     Db {
@@ -558,6 +565,8 @@ fn main() {
             state_db,
             low_memory,
             state_cache_mb,
+            scrub_hours,
+            scrub_mb_s,
         } => {
             qchain::store::Store::set_db_cache_mb(db_cache_mb as usize);
             qchain::statedb::NodeCache::set_mb(state_cache_mb as usize);
@@ -579,6 +588,11 @@ fn main() {
                     role: role.as_deref().and_then(qchain::store::Role::parse),
                     state_db: state_db || low_memory,
                     low_memory,
+                    // at most 100 years: more does not fit a Duration's arithmetic
+                    scrub: (scrub_hours > 0.0 && scrub_mb_s > 0.0).then(|| {
+                        let s = (scrub_hours * 3600.0).min(3.2e9);
+                        (std::time::Duration::from_secs_f64(s), scrub_mb_s)
+                    }),
                 },
             )
         }

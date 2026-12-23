@@ -875,6 +875,59 @@ impl Store {
         Ok(())
     }
 
+    /// Have the system read this record from the disk next time, not from its memory (Linux; elsewhere nothing). For
+    /// checking the disk; also right for data still to be written, which then stays in memory.
+    pub fn forget_cached(&self, loc: &Loc) {
+        #[cfg(target_os = "linux")]
+        if let Ok(f) = File::open(segment_path(&self.dir, loc.seg)) {
+            use std::os::fd::AsRawFd;
+            // SAFETY: a plain system call on an open file; it only drops clean pages from the cache
+            unsafe {
+                libc::posix_fadvise(
+                    f.as_raw_fd(),
+                    loc.off as libc::off_t,
+                    loc.len as libc::off_t,
+                    libc::POSIX_FADV_DONTNEED,
+                );
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = loc;
+    }
+
+    /// Put `b` (checked by `scrub::replacement`) in the place of its damaged record. The bytes found there go
+    /// to `keep` first. The record has the length of the old one, so nothing else in the log moves.
+    pub fn mend(&self, b: &Block, keep: &Path) -> std::io::Result<()> {
+        let h = b.header.height;
+        let loc = self.loc(h).ok_or_else(|| io_err("no location"))?;
+        let rec = record(b);
+        if rec.len() != loc.len as usize || b.header.hash() != loc.hash {
+            return Err(io_err("not the block that was here"));
+        }
+        // the segment itself can be missing or short; then its other blocks are bad too and come one by one
+        let p = segment_path(&self.dir, loc.seg);
+        let mut f = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&p)?;
+        let mut old = vec![];
+        f.seek(SeekFrom::Start(loc.off))?;
+        // a sector that cannot be read at all is what this is for: go on without it
+        let _ = (&mut f).take(loc.len as u64).read_to_end(&mut old);
+        if let Some(d) = keep.parent() {
+            fs::create_dir_all(d)?;
+        }
+        File::create(keep).and_then(|mut k| k.write_all(&old).and_then(|_| k.sync_all()))?;
+        f.seek(SeekFrom::Start(loc.off))?;
+        f.write_all(&rec)?;
+        f.sync_all()?;
+        drop(f);
+        self.forget_cached(&loc);
+        self.read_block(h).map(|_| ())
+    }
+
     /// Append one record (block `h` without its votes) to the log and sync it.
     pub fn append(&self, b: &Block) -> std::io::Result<Loc> {
         let rec = record(b);
@@ -893,9 +946,12 @@ impl Store {
                 Some(_) => seg,
             };
             fs::create_dir_all(self.dir.join("blocks"))?;
+            // not in append mode: a record goes to the place the database will have for it, also if the file
+            // has lost its end meanwhile (the scrub then finds and mends what is missing, scrub.rs)
             let file = OpenOptions::new()
                 .create(true)
-                .append(true)
+                .truncate(false)
+                .write(true)
                 .open(segment_path(&self.dir, seg))?;
             let size = file.metadata()?.len();
             if size == 0 {
@@ -905,6 +961,7 @@ impl Store {
         }
         let w = g.as_mut().unwrap();
         let off = w.size;
+        w.file.seek(SeekFrom::Start(off))?;
         crate::failpoint::hit("mid_record", || {
             let _ = w.file.write_all(&rec[..rec.len() / 2]);
             let _ = w.file.sync_data();

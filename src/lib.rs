@@ -28,6 +28,7 @@ pub mod node;
 pub mod outbox;
 pub mod p2p;
 pub mod relay;
+pub mod scrub;
 pub mod smt;
 pub mod space;
 pub mod spv;

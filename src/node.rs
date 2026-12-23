@@ -577,6 +577,11 @@ struct Node {
     late_round: u32,
     unjail_sent: u64,
     was_active: bool,
+    /// damaged blocks found on disk (scrub.rs), when a peer was last asked for one, and whom
+    scrub: Option<crate::scrub::Shared>,
+    asked_for_bad: (Instant, usize),
+    /// addresses whose public keys the genesis has
+    genesis_keys: HashSet<Address>,
     /// restored from a backup and not signing yet
     hold: Option<crate::backup::Hold>,
     faucet: Option<Keypair>,
@@ -1143,6 +1148,63 @@ impl Node {
                     self.finalize(round, hash);
                     return;
                 }
+            }
+        }
+    }
+
+    /// Ask one peer after the other for the blocks that have gone bad on disk (scrub.rs).
+    fn ask_for_bad_blocks(&mut self) {
+        const EVERY: Duration = Duration::from_secs(5);
+        let Some(s) = &self.scrub else { return };
+        if self.asked_for_bad.0.elapsed() < EVERY {
+            return;
+        }
+        self.asked_for_bad.0 = Instant::now();
+        let Some(from) = s.lock().unwrap().damaged.keys().next().copied() else {
+            return;
+        };
+        let mut ids: Vec<u64> = (self.peers.iter())
+            .filter(|(_, p)| p.node)
+            .map(|(pid, _)| *pid)
+            .collect();
+        ids.sort_unstable();
+        if !ids.is_empty() {
+            self.asked_for_bad.1 = self.asked_for_bad.1.wrapping_add(1);
+            let pid = ids[self.asked_for_bad.1 % ids.len()];
+            self.send(pid, Msg::GetBlocks { from });
+        }
+    }
+
+    /// Put blocks from a peer in the place of damaged ones, if they are what was there.
+    fn mend(&mut self, v: &[Block]) {
+        let Some(s) = self.scrub.clone() else { return };
+        for b in v {
+            let h = b.header.height;
+            if !s.lock().unwrap().damaged.contains_key(&h) {
+                continue;
+            }
+            let Some(loc) = self.store.loc(h) else {
+                continue;
+            };
+            let Some(b) = crate::scrub::replacement(b.clone(), &loc, &self.genesis_keys) else {
+                self.log(format!(
+                    "IGNORE a copy of block {h} that is not the one stored here"
+                ));
+                continue;
+            };
+            let keep = (self.data.join("quarantine")).join(format!("block-{h}-{}.bad", now_ms()));
+            match self.store.mend(&b, &keep) {
+                Ok(()) => {
+                    let mut f = s.lock().unwrap();
+                    f.damaged.remove(&h);
+                    f.repaired += 1;
+                    drop(f);
+                    self.log(format!(
+                        "stored block {h} is right again: written from another node's copy. What was there is in {}",
+                        keep.display()
+                    ));
+                }
+                Err(e) => self.log(format!("stored block {h} could not be written again: {e}")),
             }
         }
     }
@@ -2047,6 +2109,7 @@ impl Node {
             self.drive(acts);
         }
         self.check_peers();
+        self.ask_for_bad_blocks();
         self.ask_again();
         self.announce();
         if self.next_height() != h {
@@ -2447,6 +2510,7 @@ impl Node {
                 }
             }
             Msg::Blocks(mut v) => {
+                self.mend(&v);
                 let full = v.len() > SYNC_BATCH;
                 // restore certificates from the following block; the last one stays stripped unless it is a tip with votes
                 for i in 0..v.len().saturating_sub(1) {
@@ -2605,6 +2669,17 @@ impl Node {
                         "waited_ms": ms(m.times.waited),
                     })),
                     "restored_waiting": self.hold.is_some(),
+                    "stored_blocks": self.scrub.as_ref().map(|s| {
+                        let s = s.lock().unwrap();
+                        serde_json::json!({
+                            "checking": s.at,
+                            "passes": s.passes,
+                            "last_check_ms": s.last_done_ms,
+                            "damaged": s.damaged.len(),
+                            "first_damaged": s.damaged.keys().next(),
+                            "repaired": s.repaired,
+                        })
+                    }),
                     "disk_free_mb": self.space.free.map(|b| b >> 20),
                     "avg_block_ms": avg_block_ms,
                     "faucet": self.faucet.as_ref().map(|f| serde_json::json!({
@@ -3741,6 +3816,8 @@ pub struct NodeOpts {
     pub state_db: bool,
     /// keep accounts, contract storage and code on disk only (treebase.rs); needs `state_db`
     pub low_memory: bool,
+    /// read all stored blocks this often to find damage (scrub.rs), at this many MB per second; none = never
+    pub scrub: Option<(Duration, f64)>,
 }
 
 pub fn run(dir: &Path, mut o: NodeOpts) {
@@ -3939,6 +4016,9 @@ pub fn run(dir: &Path, mut o: NodeOpts) {
         .collect();
     let chain_tip_round = chain.tip().votes.first().map(|v| v.round).unwrap_or(0);
     let space = crate::space::Watch::new(&data);
+    let scrub = (o.scrub).map(|(every, mb_s)| {
+        crate::scrub::start(o.key.clone(), data.clone(), store.clone(), every, mb_s)
+    });
     let mut n = Node {
         name: o.key.clone(),
         me,
@@ -3990,6 +4070,11 @@ pub fn run(dir: &Path, mut o: NodeOpts) {
         late_round: chain_tip_round,
         unjail_sent: 0,
         was_active: is_val && hold.is_none(),
+        scrub,
+        asked_for_bad: (Instant::now(), 0),
+        genesis_keys: (g.validators.iter())
+            .map(|(pk, _)| crate::crypto::address_of(pk))
+            .collect(),
         hold,
         faucet,
         faucet_given: HashMap::new(),
