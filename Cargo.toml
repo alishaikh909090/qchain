@@ -36,7 +36,7 @@ x25519-dalek = { version = "3", features = ["static_secrets"] }
 libc = "0.2"
 
 [features]
-# crash injection for tests/storage_crash.py (src/failpoint.rs); never in release builds
+# crash injection for tests/storage_crash.sh (src/failpoint.rs); never in release builds
 failpoints = []
 
 [profile.release]

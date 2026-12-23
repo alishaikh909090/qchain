@@ -12,8 +12,8 @@ production readiness. This file lists what the design assumes and what is known 
    per round so some round eventually succeeds. During asynchrony the chain may stall but not fork.
 3. ML-DSA-65, ML-KEM-768, SHA3-256 and ChaCha20-Poly1305 are secure, and the libraries (`fips204`,
    `fips203`, `sha3`, `chacha20poly1305`, `x25519-dalek`) implement them correctly. These libraries and this
-   code have not been audited, and they do get advisories: `fips204` 0.5.0 had RUSTSEC-2026-0682 (fixed by
-   0.5.1 in v0.19.2). Run `cargo audit` before every release.
+   code have not been audited, and they do get advisories: `fips204` 0.5.0 had RUSTSEC-2026-0682 (fixed
+   in v0.19.2; now 0.5.2). Run `cargo audit` before every release.
 4. **A validator never runs two instances with one key, and is never restored from an older copy of its data
    directory.** Either looks like double-signing and is slashed (100%). `qchain db restore` from a backup is the safe
    way back: the node signs nothing until a block made after the restore is final (STORAGE.md, "Backup and restore"). That
@@ -40,8 +40,10 @@ after it heals; an isolated validator catches up; a crashed validator rejoins; a
 nobody is slashed and the stored chains are byte-identical. The free-read flood and the sync-size problem
 found in the v0.19.2 review were reproduced live and re-run after their fixes (AUDIT_PREP.md F26–F32).
 
-Not demonstrated: behaviour with more than a handful of validators, on a real wide-area network (every
-test so far ran all validators on one machine), over days or weeks, or against an adversary who adapts to
+Two tests ran over the real internet, four validators on two laptops in two homes, 16 and 18 minutes long (docs/BENCHMARKS.md). Everything
+stayed in agreement; each test found a weakness in speed that no test on one machine had shown (slow lines, clocks that differ).
+
+Not demonstrated: behaviour with more than a handful of validators, on a network of many places, over days or weeks, or against an adversary who adapts to
 the implementation. A passing test shows that one scenario behaved; it does not show the system is secure. A simulation proves the properties of the
 *model*; the adapter (`node.rs`) is covered by the live tests, not by a formal proof.
 
@@ -72,15 +74,15 @@ Consensus
   influence it (grinding is limited to the choice of which valid block to propose); it is not a VRF/beacon.
 
 Cryptography
-- Key files can be encrypted at rest (Argon2id 64 MiB/3 passes + ChaCha20-Poly1305; `--encrypt`, `encrypt-key`),
-  but plain files are still accepted (the node prints a warning). The decrypted seed stays in process memory and
+- Key files are encrypted at rest unless `--plaintext` is given (Argon2id 64 MiB/3 passes + ChaCha20-Poly1305; `encrypt-key`
+  converts an old one), but plain files are still accepted (the node prints a warning). The decrypted seed stays in process memory and
   is not zeroized. A weak passphrase can still be guessed offline from a stolen file; 12 characters is the minimum.
 - Signatures are 3.3 KB; certificates of N validators are N x 3.3 KB (see `COMPRESSION.md`).
 - X25519 is classical; the hybrid is only as strong as ML-KEM against a quantum attacker, by design.
 - Handshake identities are not tied to the validator set: any key may connect; authorization is by signed
   consensus messages, not by connection.
-- The transport has no protocol-version negotiation; v0.13 changed the handshake signing contexts and wire
-  messages, so v0.13 nodes cannot talk to v0.12 nodes.
+- The transport has no version negotiation. New messages go only to peers that announced them (v0.23), so nodes from v0.19 on
+  work together; a change of the handshake itself would split the network.
 - The browser wallet is a JS implementation; its key is exposed to any code running in that page's origin.
   The page is served by the node it talks to, so that node's operator (or anyone on a plain-HTTP path) can
   serve JavaScript that steals keys: use HTTPS and a node you trust. The encrypted vault is stored per origin,
@@ -93,12 +95,12 @@ Economics
   reward index instead.
 - Slashing percentages are testnet placeholders and have not been analysed game-theoretically.
 
-Smart contracts (protocol 3, v0.18)
+Smart contracts (protocol 3)
 - Contract results are consensus: the interpreter (wasmi 2.0.6, pinned) and its fuel costs are part of the
   protocol, so changing them needs every validator to upgrade together.
-- The gas table is benchmarked on one 2-core machine (worst case about 2 ns per gas); not on other
-  hardware, and not reviewed from outside.
-- The state root is incremental (Merkle trees, v0.18.1) and copies of the state share structure (v0.18.2),
+- The gas table is benchmarked on a 2-core cloud machine (worst case about 2 ns per gas) and one laptop (calls about 4: too cheap, O11); not on other
+  hardware, and not reviewed from outside. Reads are far too cheap for a state on disk (O26).
+- The state root is incremental (Merkle trees) and copies of the state share structure,
   so block cost follows what changed. The persistent-map library (`imbl`) is part of the consensus code.
 - Contracts can call contracts (no re-entrancy, depth 8). Contracts deployed with an admin can be
   upgraded by that admin (users must trust the admin; the explorer shows it); without one they never
@@ -122,34 +124,35 @@ Networking
 - Peer discovery is gossip-based and unauthenticated; an eclipse attack (all of a node's peers attacker-controlled)
   can delay a node and feed it a stale but valid chain until it meets an honest peer. Use several seeds.
 - IP-based rate limits/bans are per identity; an attacker with many identities can still open up to the inbound cap.
-  Limits count IPv4 per address and IPv6 per /64 (v0.19.2).
-- Read-only contract calls run on two worker threads, not the consensus thread (v0.19.2); when both are busy
+  Limits count IPv4 per address and IPv6 per /64.
+- Read-only contract calls run on two worker threads, not the consensus thread; when both are busy
   the node answers "busy". Other API requests still run on the consensus thread, at most four at a time.
 - A link that drops packets is detected by a heartbeat (ping after 5 s quiet, drop after 15 s silent) and
-  redialed (v0.19.2); recovery after a partition therefore takes seconds, not TCP's retransmission backoff.
+  redialed; recovery after a partition therefore takes seconds, not TCP's retransmission backoff.
 - The transport authenticates whoever answers, not a pinned key: an on-path attacker can read or delay gossip
   (all of it is public) but cannot forge consensus messages.
 - The mempool keeps one transaction per (sender, nonce) but does not order or evict by fee, so many funded
   accounts can still fill it.
 
 Storage and long runs
-- Old blocks are served from disk, with at most `--block-cache-mb` (64 MiB) of blocks in memory (v0.20).
+- Old blocks are served from disk, with at most `--block-cache-mb` (64 MiB) of blocks in memory.
   The database has its own cache, `--db-cache-mb` (64 MiB), so steady-state memory is about both plus
-  network queues (v0.21.1). A restart resumes from a state snapshot checked against two stored block
-  headers (v0.20).
-- Crash safety is tested by killing the process, at 5 injected points, and by power cuts *simulated* on a
+  network queues. A restart resumes from a state snapshot checked against two stored block
+  headers.
+- Crash safety is tested by killing the process, by crashes injected at every step of a commit, and by power cuts *simulated* on a
   custom FUSE filesystem on Linux that drops every write and directory entry not made durable
   (docs/POWER_LOSS.md). That is not a hardware power-loss validation: no real power was cut, no real
-  disk was tested (including disks that acknowledge a flush they have not done), and nothing ran on
-  Windows/NTFS (O24).
+  disk was tested (including disks that acknowledge a flush they have not done), and on Windows/NTFS only
+  kills were tested, not power cuts (O24).
 - A damaged `state.redb` is refused at start with `qchain db rebuild` as the fix, rather than crashing
-  the node (v0.21.1); the check reads the whole file at every start.
-- Since v0.21 every stored block is a CRC32C-checked record, checked on every read. The explorer
+  the node; the check reads the whole file at every start.
+- Every stored block is a CRC32C-checked record, checked on every read. The explorer
   indexes are on disk in `state.redb`.
 - The state (accounts, contracts) is still in memory, and grows with accounts and contracts, not with
-  blocks (O16, Phase 2 in docs/STORAGE.md). The experimental `--low-memory` keeps accounts, contract
+  blocks (O16). The experimental `--low-memory` keeps accounts, contract
   storage and code on disk. A validator should not use it where strangers can deploy contracts (O26).
-- Damage to an old record is found when it is read, or by `qchain db verify`, not at start. A start that
+- Damage to an old record is found when it is read, by the weekly check while the node runs (which takes the block from
+  another node again), or by `qchain db verify`, not at start. Until then the node counts as healthy. A start that
   would cut stored blocks other than the tip refuses and waits for the operator (`--repair-store`).
   Whatever is cut goes to `quarantine/`.
 - One process per directory (`LOCK`), so a second node on the same key cannot share the files.
@@ -158,7 +161,9 @@ Storage and long runs
   with 4 validators instead of 1.15 GB.
 - The faucet limits claims per IP only.
 - Sync trusts nothing but verifies every block from genesis, so a very long chain takes proportional time.
-  Replies are capped at 8 MiB (v0.19.2; before, a node could not sync past heavily loaded blocks).
+  A restore from a backup takes the same time: it executes every block too.
+- A backup is a copy of public data and is not signed. Its digest finds damage, not forgery; a restore finds a forged block, but the genesis
+  must be compared with one from elsewhere. It holds no keys.
 
 ## Reporting
 

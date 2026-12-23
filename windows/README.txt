@@ -6,10 +6,11 @@ this windows\ folder. Everything they create (qchain.exe, logs\, pubnet\, secret
 and is ignored by git.
 
 setup.bat          install Rust if needed, then build + test (logs\setup.log)
-upgrade-v0.19.bat  one step from v0.17: build + test v0.24.0, gas benchmark, then a NEW chain with
-                   smart contracts (old chain kept as pubnet-protocol2\). Progress: logs\upgrade.log
+upgrade-v0.19.bat  only for a testnet from v0.17 or older, whose chain has no contracts: build + test, gas benchmark, then a
+                   NEW chain (the old one is kept as pubnet-protocol2\). Progress: logs\upgrade.log. Otherwise: update.bat
 update.bat         build qchain.exe from the repository (or qchain-v0.24.0.tar.gz) and run the tests
-                   (logs\update.log)
+                   (logs\update.log). Keeps the chain; converts pubnet\ to the newer storage layout once and keeps
+                   the old files in node-*\legacy-v0.20\. Stop the testnet first, start it again after.
 gas-benchmark.bat  how fast contracts run on this laptop (logs\gas-benchmark.log)
 new-chain.bat      start a fresh contracts chain and deploy the demo contracts (logs\contracts.txt)
 testnet-up.bat     start (or restart) the PERSISTENT testnet in pubnet\: 4 validators on ports
@@ -38,15 +39,21 @@ Letting other people join as validators:
    then keygen, gets coins from the faucet, stakes 10000, and runs a node with --seeds <ip>:9100.
  - The laptop must stay on and awake for the network to keep producing blocks.
 
-Two laptops, two countries
---------------------------
+Backup and tests
+----------------
+backup.bat          all blocks of the chains here into backups\, each executed again from genesis (testnet stopped)
+backup-test.bat     backup, restore and repair tested on this PC with a network of its own, then backup.bat
+state-db-test.bat   the state on disk (--state-db, --low-memory) with kills, on a new chain of its own (logs\state-db-test.log)
+disk-test.bat       how long a block waits for this disk, then state-db-test (logs\disk-test.log)
+migrate-test.bat    the conversion from the layout of v0.20, on copies of pubnet\ and pubnet-protocol2\ (logs\migrate-test.log)
+
+Two laptops, two homes
+----------------------
 install-cloudflared.bat   once, if cloudflared is not there yet
-backup.bat                all blocks of the chains here into backups\, each executed again from genesis (testnet stopped)
-backup-test.bat           backup, restore and repair tested on this PC with a network of its own, then backup.bat
 duo-test.bat              a new test chain between this laptop (2 validators) and a friend's (2 validators). Builds v0.24.0,
-                          makes qchain-friend.zip for the friend, says what to do step by step. Each side makes its
+                          makes qchain-friend.zip for the friend (it holds duo-friend.bat under the name START), says what to do step by step. Each side makes its
                           own keys; only public keys are exchanged. While it runs, one node port of this test chain is
                           reachable through a Cloudflare quick tunnel with a random address; no router port is opened.
                           The friend needs Windows 10/11 and cloudflared. Result: logs\duo-test.log
-                          Done once between Pakistan and India on 2026-12-23, all checks passed (docs/BENCHMARKS.md).
+                          Done twice, on 2026-12-23 and 2026-12-24, all checks passed (docs/BENCHMARKS.md).
                           Windows may block the unsigned qchain.exe on the friend's side (Smart App Control).

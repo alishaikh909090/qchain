@@ -395,7 +395,7 @@ decode them and would close the connection. All others get [3] to [6] as before.
 
 ## 11. Storage and sync
 
-Node files are local, not consensus. Another client may store blocks any way it likes. The layout of
+Node files are local, not consensus. Another client may store blocks any way it likes. The layout since
 v0.21 (`docs/STORAGE.md`):
 
 - **Block log.** `blocks/seg-NNNNNN.qlog` holds final blocks 1 … h−1 without `votes`, one record each:
@@ -406,7 +406,8 @@ v0.21 (`docs/STORAGE.md`):
   - `consensus.bin`: the consensus snapshot of the current height.
   - `state.redb`: block locations and hashes, the committed height, and (role `rpc`) the transaction,
     account-history and receipt indexes. It is rebuilt from the log by `qchain db rebuild`.
-  - `STORAGE`: layout format 1, chain id, genesis hash, role.
+  - `STORAGE`: layout format (1; 2 while a restored validator must not sign), chain id, genesis hash, role.
+  - `RESTORED`: in a directory made by `qchain db restore`, until the validator may sign (`docs/STORAGE.md`, "Backup and restore").
   - `LOCK`: one process per directory.
   - `snapshot.bin`: `encode(version 2, chain_id, genesis block hash, height H, hash of block H, state
     after H−1, state after H)`, every `--snapshot-every` (1,000) blocks.

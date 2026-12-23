@@ -13,7 +13,9 @@ NOT shown (it needs real coins and a Bitcoin node, outside this test machine): b
 transaction and waiting for Bitcoin confirmations. The input spent here does not exist on Bitcoin.
 usage: pip install python-bitcoinlib; python3 tests/proof_anchor.py   (from the repo root)
 """
-import json, subprocess, sys, time, urllib.request, hashlib
+import json, os, subprocess, sys, time, urllib.request, hashlib
+
+os.environ.setdefault("QCHAIN_IDLE_BLOCK_MS", "1000")  # blocks every second also when idle (default: 30 s)
 from bitcoin import SelectParams
 from bitcoin.core import (CMutableTransaction, CMutableTxIn, CMutableTxOut, COutPoint, Hash160, b2x, lx,
                           COIN)
@@ -46,7 +48,7 @@ def api(p):
 
 subprocess.run(["pkill", "-f", "qchain node"]); time.sleep(0.5)
 subprocess.run(["rm", "-rf", D])
-subprocess.run([B, "init", "--dir", D, "--validators", "4", "--wallets", "alice"], capture_output=True)
+subprocess.run([B, "init", "--dir", D, "--validators", "4", "--wallets", "alice", "--plaintext"], capture_output=True, check=True)
 procs = []
 for i, p in enumerate(PORTS):
     extra = ["--http", HTTP] if i == 0 else ["--seeds", f"127.0.0.1:{PORTS[0]}"]

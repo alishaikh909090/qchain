@@ -146,7 +146,7 @@ rule every run: in a second run val0 proposed 7 of 15 blocks and alice received 
 | | burned +144,000 | 90% of 160,000 | yes |
 | | reporter's evidence in block 21 | reporter gets 10% = 16,000 | on chain |
 | | bob's delegation gone | delegators share the slash | yes |
-| val2 offline | jailed, stake 100,000 -> 99,000, burned +1,000 | 1% after 10 missed blocks | yes |
+| val2 offline | jailed, stake 100,000 -> 99,000, burned +1,000 | 1% after more than 50 missed of the last 100 blocks (protocol 1: 10 in a row) | yes |
 | supply after every step | e.g. 2,287,000 | genesis 2,400,000 + minted 32,000 - burned 145,000 | yes |
 | chain with val3 slashed and val2 jailed | keeps finalizing | | yes |
 
@@ -168,10 +168,9 @@ What is proven (`tests/proof_anchor.py`, with the independent `python-bitcoinlib
 - A node holding a checkpoint refuses a forged history signed with the genuine (old) validator keys, which a node
   without the checkpoint accepts (`qchain selftest`, "Bitcoin anchoring + long-range attack").
 
-What is **not** done: no checkpoint has been published on the Bitcoin network yet. That needs real bitcoin and a
-Bitcoin node or wallet, which this test machine cannot reach. The transaction above spends an input that does not
-exist on Bitcoin, so it was built and verified but not broadcast. Publishing is an operator procedure today
-(`DEPLOY.md`), not automated.
+The transaction in this script spends an input that does not exist on Bitcoin, so it is built and verified but not broadcast. A real one is on
+Bitcoin testnet4 since 2026-12-14; `anchor-replay.sh` checks it with its merkle proof and headers. What is **not** done: a checkpoint on
+Bitcoin mainnet. Publishing is an operator procedure (`DEPLOY.md`), not automated.
 
 Bugs this exercise found and fixed: `verify-anchor` returned exit code 0 on a mismatch, printed hashes so short
 that a change in the last byte was invisible, and hung for 10 s then crashed on an anchor beyond the node's height.
@@ -184,7 +183,7 @@ the script ran to the end. They now check every expected outcome and exit 1 on a
 
 ## 10. Limits of this evidence
 
-- The ML-DSA and ML-KEM code is the open-source `fips204` and `fips203` crates (version 0.5.0); SHA3 is the
+- The ML-DSA and ML-KEM code is the open-source `fips204` and `fips203` crates (versions 0.5.2 and 0.5.0); SHA3 is the
   RustCrypto `sha3` crate. qchain does not implement these algorithms itself. Passing NIST vectors shows the
   outputs are correct; it is not a FIPS 140-3 module certification, and constant-time behaviour was not measured.
 - The wallet test checks the library versions installed from `package.json`; the bundled `src/wallet.js` was

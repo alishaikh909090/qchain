@@ -39,8 +39,9 @@ height or round, or as the other vote type (tested in `vote_signatures_cannot_be
 
 ### Key storage
 
-Seeds are plain hex files `keys/<name>.seed`, created with mode 0600 from the first byte (`create_new`, no
-overwrite). They are **not encrypted at rest**; protecting the disk is the operator's job. The browser wallet
+Seeds are files `keys/<name>.seed`, created with mode 0600 from the first byte (`create_new`, no
+overwrite) and encrypted with a passphrase (Argon2id, ChaCha20-Poly1305) unless `--plaintext` is given for a throwaway network. A running
+node holds its seed in memory. The browser wallet
 stores its seed encrypted with PBKDF2-HMAC-SHA256 (600k iterations) + AES-GCM.
 
 ## 3. State and transactions
@@ -54,7 +55,7 @@ Transaction kinds: `Transfer`, `Stake`, `Unstake`, `Unjail`, `Delegate`, `Undele
 `Evidence`, `ProposalEvidence`, `ClaimRewards` (protocol 2), and `Deploy`, `Call`, `Upgrade` and `SetAdmin` (protocol 3, §3.1).
 
 Block rules beyond execution: at most `MAX_BLOCK_TXS` = 1,000 transactions (honest leaders propose at most
-300), and header time may not be earlier than the parent's.
+300), and header time may not be earlier than the parent's (a leader whose clock is behind repeats the parent's time).
 
 State root (protocols 1 and 2): SHA3-256 over a domain tag, then every account as (address, balance,
 nonce, has-key flag) in address order, then the full validator set, unbonding queue, delegations and
@@ -69,7 +70,7 @@ All arithmetic on amounts is checked (`checked_add`) or widened to `u128` before
 supply is capped at 2^60 so sums and the `3x`/`2x` quorum products cannot overflow; release builds also
 enable `overflow-checks`.
 
-### 3.1 Smart contracts (protocol 3, v0.18)
+### 3.1 Smart contracts (protocol 3)
 
 Contracts are WebAssembly modules, written in Rust with the `qchain-sdk` crate (`contracts/`), deployed
 with a `Deploy` transaction and run with `Call`. Every validator runs them in the wasmi interpreter with
@@ -90,7 +91,7 @@ each transaction's receipt (success, gas used, return value, events, error) is p
 A failing call keeps its fee and undoes everything else. Contract addresses are
 `SHA3("qchain/contract/v1" ‖ deployer ‖ nonce)`, so no key controls one. Full rules: PROTOCOL_SPEC §16.
 
-Example contracts: a counter, a fixed-supply token and a piggy bank that holds real coins. On a local
+Example contracts: a counter and an upgrade of it, a fixed-supply token, a piggy bank that holds real coins, and a token faucet that calls the token. On a local
 4-validator network a token transfer used 158,618 gas and finalized in about one second; a call that
 overspent its tokens was refused by the contract and cost the sender only the 2-coin fee
 (`testnet-contracts.sh`).
@@ -181,7 +182,7 @@ Constants are in `src/chain.rs`.
 | `MIN_RELAY_FEE` (node.rs, mempool policy) | 1 (evidence, unjail exempt) |
 | `BLOCK_REWARD` | **1,000** per block, minted, paid to the block's proposer's pool (see below) |
 | `UNBOND_BLOCKS` | 20 |
-| `JAIL_AFTER_MISSED` / `JAIL_BLOCKS` | 10 consecutive missed blocks / 15 |
+| `DOWNTIME_MAX_MISSED` of `DOWNTIME_WINDOW` / `JAIL_BLOCKS` | jailed after more than 50 missed of the last 100 blocks / for 15 (protocol 1: `JAIL_AFTER_MISSED` = 10 in a row) |
 | `DOWNTIME_SLASH_BPS` | 100 (1%) of own stake and of every delegation |
 | Double-sign slash | 100% of bonded and still-unbonding stake; validator tombstoned forever |
 | `REPORTER_REWARD_PCT` | 10% of the slashed amount to whoever submitted the evidence, rest burned |
@@ -191,23 +192,22 @@ Reward split: the proposer's block reward is shared pro rata between the validat
 delegators; the validator takes its commission on the delegators' part; integer-division dust goes to the
 validator. `supply = genesis + minted - burned` is asserted in the self-test.
 
-**Protocol 2 (v0.17, chains created from now on).** The rule set is fixed in `genesis.bin` (protocol 1 =
-every chain made up to v0.16, which keeps replaying under its old rules; protocol 2 = new networks).
-Under protocol 2 a block no longer pays each delegator: it raises the proposer's *reward index*
+**Rewards by index (protocol 2 and later).** The rule set is fixed in `genesis.bin`: protocol 1 is
+every chain made up to v0.16, which keeps replaying under its old rules; 2 (v0.17) added this index and the downtime window; 3 (v0.18), which new
+networks get, added contracts. Under protocol 2 and later a block no longer pays each delegator: it raises the proposer's *reward index*
 (delegators' share, minus commission, per delegated coin, in 64-bit fixed point) and adds the coins to a
 reward pool that is part of the supply. A delegation records the index when it last settled; it is paid
 `amount x (index now - index then)` when it changes (delegate, undelegate, slash) or when its owner sends
 `ClaimRewards`. Block cost no longer grows with the number of delegators.
 
-The block reward in the previous README said "100"; the code has always used 1,000. v0.13 keeps the code value
-(changing it would change every economic test) and corrects the documentation. The reward is a placeholder
+The reward is a placeholder
 for a testnet; there is no inflation schedule or fee market design.
 
 ## 6. Slashing evidence
 
 ### 6.1 Downtime
 Tracked from `last_commit`: under protocol 1 a validator absent from the certificate for 10 consecutive
-blocks is jailed and slashed 1%. Under protocol 2 it is jailed and slashed 1% once it has missed more than
+blocks is jailed and slashed 1%. Under protocol 2 and later it is jailed and slashed 1% once it has missed more than
 50 of the last 100 blocks it was asked to sign (the set that signed the previous block, so a validator
 that just joined is not charged for a block it could not sign). A proposer chooses which signatures beyond
 2/3 go into `last_commit`, so the window means a few hostile proposers can no longer jail an honest
@@ -238,7 +238,7 @@ an OP_RETURN output. Implemented and tested offline: payload creation, strict ra
 chain-id replay protection, a fail-closed `checkpoints.txt` loader, and refusal by a node of any block that
 conflicts with a loaded checkpoint.
 
-Since v0.14 qchain also verifies that an anchor transaction is *confirmed* (SPV, `src/spv.rs`): the
+qchain also verifies that an anchor transaction is *confirmed* (SPV, `src/spv.rs`): the
 transaction's txid (witness stripped; 64-byte transactions refused) must be in a BIP37 partial merkle tree
 (the format of Bitcoin Core's `gettxoutproof`; duplicate-subtree ambiguity CVE-2012-2459 refused), the tree must
 hash to the merkle root of the first header, and the headers must link and each meet its own proof-of-work
@@ -264,15 +264,23 @@ publication.
 Authenticated encrypted TCP (see §2). Peer discovery from seeds, peers remembered across restarts, per-peer
 token-bucket rate limits with temporary identity bans, inbound/outbound connection caps, bounded send queues,
 bounded decoder for untrusted bytes, a 16 KB frame cap before authentication and 16 MB after. Nodes sync by
-requesting batches of blocks (at most 8 MiB per reply since v0.19.2) and re-verifying every block and
-certificate from genesis. A heartbeat (v0.19.2) pings a node peer that has been quiet for 5 s and drops one
+requesting batches of blocks (at most 8 MiB per reply) and re-verifying every block and
+certificate from genesis. A block travels as a list of transaction ids, since its peers have most of the transactions already, and only what is
+missing is asked for. A heartbeat pings a node peer that has been quiet for 5 s and drops one
 silent for 15 s, so a link that drops packets is redialed instead of waiting for TCP's retransmission backoff.
 Read-only contract calls are answered by worker threads on an O(1) snapshot of the state, never on the
-consensus thread (v0.19.2).
+consensus thread.
+
+### 8.1 What a node keeps
+
+Final blocks are in an append-only log of checksummed records; a small database holds their positions and the explorer's indexes and can be rebuilt from
+the log. A restart resumes from a state snapshot that is checked against two stored headers. While the node runs it reads its old
+blocks once a week and takes a damaged one from a peer again, after checking it against the hash, the keys and the length it knows. A backup
+is one file with the genesis and every block; a restore executes all of them (docs/STORAGE.md).
 
 ## 9. Load and scale measurements
 
-All numbers below were measured in one session on a single 2-core cloud machine running all 4 validators, so they
+Unless a row says otherwise, the numbers were measured on a single 2-core cloud machine running all 4 validators, with the version named or, without one, v0.13. They
 show behaviour, not production capacity. They are not an independent benchmark and say nothing about a network
 of separate servers.
 
@@ -285,34 +293,30 @@ of separate servers.
 | `qchain bench`, 2,000 pre-signed nonce-chained transfers, 8 connections | 2,000/2,000 finalized, 0 rejects, all blocks in round 0, about 41 tx/s end to end |
 | **100,000 transfers** between 10,000 genesis wallets (v0.13.1) | **100,000/100,000 finalized in 543 s (about 184 tx/s; v0.13.0: 642 s)**; 415 blocks all in round 0; 0 rejected blocks; all 4 nodes on the same tip; all 10,000 balances exact; supply matched |
 | Browser wallet, two wallets (create, faucet, send, receive, history, overspend, bad address, stake, wrong password, unlock) | 11/11 checks passed |
-
 | v0.19.2 harness (`tests/net_bench.py`): each validator its own Unix user and address, 20,032 transfers | 20,032/20,032 finalized, **200.7 tx/s** end to end; CPU ~20 % per validator; peak memory 186 MB; 9.4–11.3 MB sent per validator per loaded block |
 | v0.19.2 idle, 120 s | 0.97 blocks/s; CPU 0.9 % per validator; ~168 KB sent per validator per block; disk 13.3 KB per block; finality latency median 1.01 s, p95 1.22 s |
 | v0.19.2 faults (`tests/net_faults.py`, real packet loss via iptables) | 2 vs 2 split: no finality and no fork for 60 s, resumes 5.2 s after heal; one validator isolated: the other three continue, it catches up in 0.1 s; crash and restart; rolling restart of all four; no slashing; stored chains byte-identical |
+| Two laptops in two homes over the internet, two validators each, about 17 minutes, twice (v0.22.0, v0.24.0) | every check passed: no fork, the chain stops without one side and goes on by itself; 2,016 transfers final in 51 s and 147 s. The second was slowed by clocks 2.4 s apart (fixed since: 15 s instead of 139 s in a simulation of it) |
 
 Performance fixes found by these runs are listed in `RELEASE_NOTES.md` (addenda 2 and 3, and v0.19.2).
 Details and raw output: `docs/BENCHMARKS.md`.
 
-**Limits these runs show (v0.19.2), and what v0.20.0–v0.21.0 changed.** In v0.19.2 every block stayed in
-memory and a restart re-executed the chain. Since v0.20.0 a node keeps at most 64 MiB of blocks in memory
-and restarts from a state snapshot checked against the stored block headers. Since v0.21.0 the blocks
-are in checksummed log segments and the explorer indexes in a database (`state.redb`). Over 10,000
+**Limits these runs show.** A node keeps at most 64 MiB of blocks in memory. Over 10,000
 blocks, memory levelled off at 24.5 MiB with an 8 MiB block cache; with the default 64 MiB it reached
 88 MiB and was still rising slowly. A restart took 0.23 s, against 14.6 s re-executing from genesis. Idle chains make one empty block per 30 s instead of one per second
-(`docs/STORAGE.md`, `docs/BENCHMARKS.md`). Since v0.23.0 blocks are sent
-as lists of transaction ids and each transaction crosses a connection about once, so four validators keep up over a
+(`docs/STORAGE.md`, `docs/BENCHMARKS.md`). Each transaction crosses a connection about once, so four validators keep up over a
 4 Mbit/s home line (measured in a simulation of two homes). Votes are still relayed as full 3.3 KB signatures to every peer,
-so bandwidth per validator grows roughly with the square of the validator count. That, and moving state and
-indexes to disk, must be addressed before a long-running public network with many validators
+so bandwidth per validator grows roughly with the square of the validator count. That must be addressed before a public network with many validators. The
+state is in memory by default and grows with accounts and contracts; keeping it on disk works but is experimental
 (`docs/TESTNET_PLAN.md`).
 
 Not measured: the chain's maximum throughput (the bench figure is limited by client pacing, because a node allows
-each client 50 requests per second), behaviour across a real wide-area network, and state growth over long runs.
+each client 50 requests per second), a network of more than two places, and days instead of hours.
 The earlier 3,000-transfer run checked only a sample (400 of the 4,834 touched wallets); the 100,000-transfer run
 checked all 10,000 balances and total supply.
 
 **Finding fixed.** A leader used to place the whole mempool in one block. A 1,456-transaction block took longer to
 verify than the propose timeout and needed 3 rounds before it finalized: safety and liveness held, but the delay was
-large. Leaders now propose at most 300 transactions (`MAX_PROPOSE_TXS`). This is local policy. Since v0.13.1 there is also a
+large. Leaders now propose at most 300 transactions (`MAX_PROPOSE_TXS`). This is local policy; on slow lines they propose fewer. There is also a
 consensus rule: every node rejects a block with more than 1,000 transactions (`MAX_BLOCK_TXS`), so a malicious
 leader cannot force slow verification with an oversized block.

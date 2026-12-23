@@ -7,7 +7,7 @@ You need: 1-3 small Linux VPS (1 vCPU / 1 GB is plenty, about $5/month each), a 
     # on the server
     curl https://sh.rustup.rs -sSf | sh && source ~/.cargo/env
     git clone https://github.com/alishaikh909090/qchain && cd qchain && cargo build --release
-    ./target/release/qchain --version      # every node of a network must print the same version (now 0.24.0)
+    ./target/release/qchain --version      # now 0.24.0; which versions work together: "Versions" below
     sudo cp target/release/qchain /usr/local/bin/
 
     # create the network ONCE (on your own machine is safer; keep keys/ private)
@@ -80,6 +80,8 @@ Your node finds the rest of the network from the seed by itself.
   already voted for; an older copy makes it forget and vote again, and the whole stake is slashed. To move a validator to a
   new machine: stop the old node, copy the *whole* directory, start the new node, never both. If the directory is lost, use
   `qchain db restore` (below): the node then waits until it is safe to sign.
+- **Clock:** keep the system clock set by the network (NTP; on by default on most servers). A few seconds do no harm. A node more than 15 s
+  slow does not vote for the others' blocks, and one that is fast gets no votes for its own.
 - To show the explorer and wallet without opening any port: `cloudflared tunnel --url http://127.0.0.1:8080`
   gives a public https link (it changes each time it starts; a named Cloudflare tunnel keeps one). Only
   the web page is reachable; P2P port 9100 stays closed. qchain takes each visitor's address from the
@@ -89,22 +91,22 @@ Your node finds the rest of the network from the seed by itself.
   unencrypted keys and is only for throwaway local test networks; `encrypt-key` converts an old plain file.
   Without the passphrase the key is lost: write it down offline.
 - Back up `keys/<name>.seed` (offline, encrypted). Do not back up/restore `consensus.bin` independently of the key.
-- v0.13 changed the wire format and handshake: all nodes of a network must run the same version.
+- **Versions:** nodes from v0.19.2 on run in one network if the chain's protocol is one they know (`/api/status` shows it), so upgrade one node at a time.
+  v0.23.0 or newer on every node is much better on home lines. Read the release notes before each upgrade.
 - Check health with `qchain status`; with >1/3 of stake offline the chain halts by design and resumes when the
   validators return.
 
-## Storage (v0.20, v0.21)
+## Storage
 
-- **Upgrading to v0.21 converts each node directory once.** Stop the node, then run
+- **A directory from v0.20 or older is converted once.** Stop the node, then run
   `qchain db migrate --dir <dir> --key <key>`.
   - It copies and re-executes every block, then checks the copy against the original.
   - It keeps the old files in `node-<key>/legacy-v0.20/`.
   - If it fails or is interrupted, the old files are unchanged; run it again.
 
-  A v0.21 node refuses an unconverted directory and names this command. On Windows, `update.bat` does
-  it for `pubnet` and `pubnet-protocol2`. Upgrade one node at a time: v0.19.2, v0.20 and v0.21 nodes run
-  in one network.
-- **Rollback:** stop the node, run `qchain db export-legacy --dir <dir> --key <key>`, then start the older
+  A node refuses an unconverted directory and names this command. On Windows, `update.bat` does
+  it for `pubnet` and `pubnet-protocol2`.
+- **Back to v0.20 or v0.19.2:** stop the node, run `qchain db export-legacy --dir <dir> --key <key>`, then start the older
   binary.
 - **Backups:** `qchain db backup --dir <dir> --key <key> --out <file>`, also while the node runs, for example once a day to another
   disk. One node's backup serves all. It holds no keys: keep `keys/<name>.seed` and its passphrase apart from it. Try
@@ -121,15 +123,16 @@ Your node finds the rest of the network from the seed by itself.
 - `--role validator` keeps only what consensus needs. The default `rpc` also keeps the explorer's
   transaction, account-history and receipt indexes. Run the public explorer on an `rpc` node.
 - Only one process can use a node directory at a time (`LOCK`).
-- With no pending transactions a chain now makes one empty block per 30 s (`--idle-block-ms`), and a
+- With no pending transactions a chain makes one empty block per 30 s (`--idle-block-ms`), and a
   transaction is still final within about a second. `--block-time-ms` (1 s) is the least time between
   blocks.
 - A restart resumes from `snapshot.bin` (every `--snapshot-every` 1,000 blocks) after checking it against
   the stored block headers. `--verify-all` re-executes every block from genesis instead.
 - `--block-cache-mb` (64) bounds the memory used for blocks, and `--db-cache-mb` (64, or
   `QCHAIN_DB_CACHE_MB`) the database's page cache; plan for about both plus 30 MiB (docs/STORAGE.md,
-  "Memory"). On a small machine lower both, e.g. 16 each. The state (accounts, contracts) is still in
-  memory and grows with accounts, not blocks. The explorer indexes are on disk.
+  "Memory"). On a small machine lower both, e.g. 16 each. The state (accounts, contracts) is in
+  memory and grows with accounts, not blocks; `--low-memory` keeps it on disk (experimental, not for a validator where strangers can deploy
+  contracts). The explorer indexes are on disk.
 - **If the node refuses to start because `state.redb` is damaged** ("state.redb cannot be opened" or "is
   damaged"), run `qchain db rebuild --dir <dir> --key <key>` with the node stopped. The file only holds
   data rebuilt from the block log; rebuild sets it aside and the next start rebuilds it.

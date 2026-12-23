@@ -107,7 +107,7 @@ enum Cmd {
         /// write key files UNENCRYPTED (throwaway local test networks only)
         #[arg(long)]
         plaintext: bool,
-        /// rule set for the new chain: 2 (current) or 1 (the rules of chains made up to v0.16)
+        /// rule set for the new chain: 3 (current: contracts), 2 (reward index, no contracts) or 1 (chains made up to v0.16)
         #[arg(long, default_value_t = qchain::chain::LATEST_PROTOCOL)]
         protocol: u32,
     },
@@ -181,7 +181,7 @@ enum Cmd {
         #[arg(long, env = "QCHAIN_SCRUB_MB_S", default_value_t = 4.0)]
         scrub_mb_s: f64,
     },
-    /// Offline tools for a stopped node's directory (docs/STORAGE.md)
+    /// Tools for a node's directory: check, back up, restore, convert (docs/STORAGE.md). The node must be stopped, except for `backup`
     Db {
         #[command(subcommand)]
         action: DbCmd,

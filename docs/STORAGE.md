@@ -190,20 +190,36 @@ of accounts grows.
 | Cache | Option (environment variable) | Default | What fills it |
 |---|---|---|---|
 | Blocks | `--block-cache-mb` | 64 MiB | The newest blocks; older ones are read back from the log. Full after about 5,000 idle blocks |
-| Database (redb page cache: read cache and write buffer of `state.redb`) | `--db-cache-mb` (`QCHAIN_DB_CACHE_MB`), also on `qchain db …` | 64 MiB (unchanged from v0.21.0) | Pages of `state.redb` as the file grows. A validator's file grows about 180 B per block, so this cache fills only after a few hundred thousand blocks; an RPC node with indexes fills it sooner |
+| Database (redb page cache: read cache and write buffer of `state.redb`) | `--db-cache-mb` (`QCHAIN_DB_CACHE_MB`), also on `qchain db …` | 64 MiB | Pages of `state.redb` as the file grows. A validator's file grows about 180 B per block, so this cache fills only after a few hundred thousand blocks; an RPC node with indexes fills it sooner |
 
 The node prints both sizes at start (`caches: blocks … MiB, database … MiB`).
 
 - **Network queues:** each peer has an outbound queue of up to 4,096 messages, and frames being
   written are held until the write returns. This part varies with timing and load.
-- **Indexes:** since v0.21 they are on disk, in `state.redb`.
-- **Still in memory:** the state (accounts, contracts, validators). It grows with the number of
-  accounts and contracts, not with the number of blocks. It moves to disk in Phase 2, for protocol 3
-  chains.
+- **Indexes** are on disk, in `state.redb`.
+- **In memory by default:** the state (accounts, contracts, validators). It grows with the number of
+  accounts and contracts, not with the number of blocks. `--low-memory` keeps most of it on disk (Phase 2 below; protocol 3
+  chains, experimental), with a cache of its own, `--state-cache-mb`.
 - **Small machines:** lower both caches, for example `--block-cache-mb 16 --db-cache-mb 16`. Neither
   setting affects consensus or the data written; they only change how much is read back from disk.
 
 How this was measured (v0.21.1 review): `docs/BENCHMARKS.md`, "Where the memory goes".
+
+## Node options as environment variables
+
+For services and tests. An option on the command line comes first.
+
+| Variable | Option |
+|---|---|
+| `QCHAIN_DB_CACHE_MB`, `QCHAIN_STATE_CACHE_MB` | `--db-cache-mb`, `--state-cache-mb` |
+| `QCHAIN_BLOCK_TIME_MS`, `QCHAIN_IDLE_BLOCK_MS` | `--block-time-ms`, `--idle-block-ms` |
+| `QCHAIN_STATE_DB`, `QCHAIN_LOW_MEMORY` | `--state-db`, `--low-memory` |
+| `QCHAIN_SCRUB_HOURS`, `QCHAIN_SCRUB_MB_S` | `--scrub-hours`, `--scrub-mb-s` |
+| `QCHAIN_PASSPHRASE_FILE`, `QCHAIN_PASSPHRASE` | (no option) the passphrase of the key files |
+
+For tests and diagnosis only: `QCHAIN_TRACE_CONSENSUS=1` (consensus events with times in the log), `QCHAIN_NO_COMPACT=1` (send whole blocks, as before
+v0.23), `QCHAIN_STATE_FLUSH_BLOCKS` (how often the state on disk is written), `QCHAIN_DB_SPARSE=0` (Windows: do not make the database files sparse),
+`QCHAIN_FAILPOINT` (only in builds with the `failpoints` feature).
 
 ## Not yet
 

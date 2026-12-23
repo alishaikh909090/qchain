@@ -2,6 +2,8 @@
 # Rehearse deploy/setup-node.sh on one machine: four "servers" are four --root directories.
 # Each node is then started with exactly the command and environment the systemd unit uses
 # (ExecStart line + /etc/qchain/node.env + passphrase credential). systemd itself is not run here.
+# blocks every second even when idle, as these checks were written for (default: 30 s idle)
+export QCHAIN_IDLE_BLOCK_MS=${QCHAIN_IDLE_BLOCK_MS:-1000}
 set -u
 cd "$(dirname "$0")/.."
 cargo build --release -q || exit 1

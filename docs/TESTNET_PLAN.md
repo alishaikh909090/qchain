@@ -29,13 +29,16 @@ software safe for value, and coins on it have none.
 | 1 | A node could not sync past heavy blocks (sync replies exceeded the 16 MiB frame) | **Fixed in v0.19.2** (R2), tested live |
 | 2 | Free read-only calls could stop finality (views ran on the consensus thread) | **Fixed in v0.19.2** (R1), tested live |
 | 3 | `fetch-genesis` did not check the genesis hash | **Fixed in v0.19.2** (`--sha3`) |
-| 4 | Every block stayed in memory and startup replayed the whole chain | **Mostly fixed in v0.20.0–v0.21.0:** blocks are served from a checksummed log on disk (64 MiB in memory), explorer indexes live in `state.redb`, and restarts resume from a verified snapshot (10,000 blocks: 0.23 s instead of 14.6 s). Open: the state is still in memory, which is Phase 2. Memory over 10,000 blocks was flat with an 8 MiB block cache and still rising slowly (618 B per block) with the default 64 MiB; the v0.21.1 review traced that to the database's own 64 MiB cache filling, now set with `--db-cache-mb` (BENCHMARKS.md) |
-| 5 | Contract calls are underpriced about 2x on a laptop (AUDIT_PREP O11) | Open: protocol change, so decide before the public chain's genesis |
+| 4 | Every block stayed in memory and startup replayed the whole chain | **Fixed in v0.20–v0.21:** blocks and explorer indexes are on disk, memory for them is bounded (BENCHMARKS.md), and restarts resume from a verified snapshot (10,000 blocks: 0.23 s instead of 14.6 s). The state is in memory by default and grows with accounts and contracts; `--low-memory` keeps it on disk but is experimental and not for validators of a public chain before blocker 8 |
+| 5 | Contract calls are underpriced about 2x on a laptop (AUDIT_PREP O11) | Open: protocol change (protocol 4, ROADMAP.md), so decide before the public chain's genesis |
 | 6 | No fee priority or eviction in the mempool: it can be filled cheaply | Partly fixed (one pending tx per sender+nonce); ordering by fee is open |
-| 7 | Recovery after a long partition waits for TCP retransmission timers (46 s measured after 60 s) | Open: an application-level heartbeat would detect dead links sooner |
+| 7 | Recovery after a long partition waited for TCP retransmission timers (46 s measured after 60 s) | **Fixed in v0.19.2** (heartbeat, F29): 5.2 s |
+| 8 | Reading contract storage is priced for memory, not disk: with the state on disk a hostile block can take seconds (O26) | Open: protocol change, together with 5 |
+| 9 | A validator that lost its disk had no safe way back | **Fixed in v0.24.0** (`qchain db backup`, `restore`) |
+| 10 | Slow home lines stopped the chain; clocks a few seconds apart cost every third block | **Fixed in v0.23.0** and after v0.24.0 (F58); the second not yet tried between two homes |
 
-Items 4 and 5 should be done before the public chain's genesis: 5 changes the rules (so it must be in the
-chain's protocol from block 0), and 4 decides whether validators can stay up for weeks.
+Items 5 and 8 must be done before the public chain's genesis: they change the rules, so they must be in the chain's protocol from block 0.
+Item 6 is node policy and can come later, but strangers can fill the mempool until then.
 
 ## Topology
 
@@ -60,8 +63,8 @@ chain's protocol from block 0), and 4 decides whether validators can stay up for
 - Seeds/RPC: not validators (a public HTTP endpoint is the most attacked surface). They carry the faucet
   and the explorer; HTTPS through a reverse proxy (Caddy/nginx) so wallet JavaScript cannot be changed in
   transit.
-- Minimum hardware per validator, from the measurements in BENCHMARKS.md: 2 vCPU, 2 GB RAM, SSD; the
-  memory figure must be revisited until blocker 4 is fixed.
+- Minimum hardware per validator, from the measurements in BENCHMARKS.md: 2 vCPU, 2 GB RAM, SSD, and a line of
+  4 Mbit/s or more in each direction for four validators (more validators need more: votes are not aggregated). A clock set by the network (NTP).
 
 ## Genesis ceremony (no one holds anyone else's key)
 
@@ -85,7 +88,7 @@ chain's protocol from block 0), and 4 decides whether validators can stay up for
 - Upgrades: patch versions (same protocol) can be mixed and rolled one validator at a time
   (`tests/net_faults.py` scenario D rolls all four with the chain finalizing); protocol changes need a
   new chain or a coordinated activation height, announced in advance.
-- Monitoring: `/api/status` (height, round, peers) every minute; alert if the height stops for 30 s or the
+- Monitoring: `/api/status` (height, round, peers, `stored_blocks`) every minute; alert if the height stops for 90 s (an idle chain makes a block every 30 s) or the
   round stays above 0, if peers drop below 2, or memory grows faster than BENCHMARKS.md predicts.
 - Logs rotate (the node writes one line per block and per rejected message).
 

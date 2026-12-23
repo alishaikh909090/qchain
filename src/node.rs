@@ -4,11 +4,12 @@
 //! Consensus (per height):
 //!   - leader = stake-weighted pick seeded by (prev hash, height, round); rounds time out.
 //!   - the leader proposes; each active validator fully validates and votes (ML-DSA sig).
-//!   - SAFETY RULE: a validator votes for at most ONE block per height and persists that lock
-//!     before voting. Two >2/3-stake quorums must share >1/3 of stake, so a conflicting
-//!     finalization requires >1/3 of stake to double-sign, which is provable and gets slashed.
-//!   - every node watches votes; a validator signing two blocks at one height is reported
-//!     on-chain automatically (Evidence tx) and loses its entire stake.
+//!   - SAFETY RULE (`consensus`): one prevote and one precommit per round, and a validator locked on a block
+//!     votes for another only with a proof of lock from a later round. What it signed is on disk before it is sent.
+//!     Two >2/3-stake quorums share >1/3 of stake, so two final blocks at one height need >1/3 of stake to break this.
+//!   - every node watches votes and proposals; a validator that signs two different ones for the same height and
+//!     round is reported on-chain automatically (Evidence, ProposalEvidence) and loses its entire stake.
+//!   - a validator restored from a backup signs nothing until that is safe (`backup::Hold`).
 //!
 //! Public-network hardening:
 //!   - peer discovery: nodes advertise their listen address and exchange peer lists

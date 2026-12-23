@@ -1,6 +1,7 @@
 # Block size: where the bytes go, what we saved, what STARK aggregation would take
 
-Measured with `qchain sizes` (4 validators, 10 transfers per block).
+Measured with `qchain sizes` (4 validators, 10 transfers per block). This is about the size of blocks on disk and in the protocol. What crosses the network
+has since become smaller in another way: nodes send a block as a list of transactions the others have already (v0.23.0, docs/BENCHMARKS.md).
 
 | | Before (v0.5) | After (v0.6) |
 |---|---|---|
@@ -20,7 +21,7 @@ a signature by someone else are all rejected; resync from genesis works with com
 1. ~~Votes are stored twice~~ **DONE (v0.7).** Block N+1's `last_commit` is now the finality
    certificate for block N (it must carry > 2/3 of the previous active set, or the block is
    invalid). Older blocks drop their own copy: -45% on empty blocks, -22% on a 10-transfer block.
-   On disk: `blocks.bin` holds stripped blocks, `tip.bin` the newest block with its votes. On the
+   On disk: the block log holds stripped blocks, `tip.bin` the newest block with its votes. On the
    wire, sync batches send one extra block so the receiver can rebuild the last certificate.
 2. **ML-DSA-44 for ordinary transfers.** 2,420 B signature (-27%) at NIST security level 2
    instead of 3. A policy decision, not an engineering one.

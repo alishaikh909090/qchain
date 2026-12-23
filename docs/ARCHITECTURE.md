@@ -16,8 +16,26 @@
 | `src/anchor.rs` | Bitcoin checkpoint payload, raw-tx parser, `checkpoints.txt` loader |
 | `src/api.rs`, `explorer.html`, `wallet.html`, `wallet.js`, `src/web/` | HTTP API, block explorer, browser wallet. `wallet.js` is the wallet's cryptography, built from `wallet-src/`; `src/web/` has the pages' scripts, style and typefaces (Spline Sans, SIL Open Font License) |
 | `src/client.rs` | Wallet/ops CLI, hostile-client demos (`attack`, `equivocate`, `flood`) |
+| `src/main.rs`, `src/lib.rs` | The command line; the library that the binary, the examples and the fuzz targets share |
+| `src/codec.rs` | The binary encoding: the bytes that are hashed, signed, sent and stored |
+| `src/keystore.rs` | Encrypted key files (Argon2id, ChaCha20-Poly1305) |
+| `src/spv.rs` | Proof that a Bitcoin transaction is confirmed: merkle proof, header chain, work |
 | `src/demo.rs` | Offline scenario suite (`qchain selftest`) and the integration-style `cargo test` cases |
 | `src/contract_tests.rs` | Contracts end to end through blocks, hostile WebAssembly, limits, pinned gas costs |
+| `src/kat.rs`, `src/vectors.rs` | NIST and RFC known-answer tests; the conformance vectors in `docs/test-vectors.json` |
+
+What is on disk (§4 and `docs/STORAGE.md`):
+
+| File | Responsibility |
+|---|---|
+| `src/store.rs`, `src/blocklog.rs` | The block log in checksummed segments and `state.redb` (positions, indexes); which blocks are in memory |
+| `src/dbtool.rs` | `qchain db ...`: verify, migrate, export, rebuild |
+| `src/backup.rs` | Backup and restore, and the wait of a restored validator before it signs |
+| `src/scrub.rs` | The check of old blocks while the node runs, and what a replacement from a peer must fulfil |
+| `src/space.rs`, `src/dbfile.rs` | The warning before a full disk; the file under the databases (sparse on Windows) |
+| `src/mirror.rs`, `src/statefile.rs`, `src/statedb.rs` | The state on disk next to the one in memory (`--state-db`, experimental): when it is written, its file, its trees |
+| `src/treebase.rs`, `src/accounts.rs`, `src/storage.rs`, `src/code.rs` | Reading accounts, contract storage and code from there (`--low-memory`, experimental) |
+| `src/failpoint.rs` | Crash injection for the tests; never in a release build |
 
 ## 2. Why the consensus engine is a separate pure module
 
@@ -38,7 +56,7 @@ node adds only what the engine must not know about:
 ## 3. Message flow and gossip
 
 ```
-leader tick ──Propose──► node builds block (Chain::propose) ─ signs proposal ─► Msg::Proposal ─► everyone
+leader tick ──Propose──► node builds block (Chain::propose; its time is never before the last block's) ─ signs proposal ─► Msg::Proposal ─► everyone
 Msg::Proposal ─► verify leader sig, validate block ─► Engine::on_proposal ─► Vote actions
 Vote action ─► persist ─► sign (SignedVote) ─► Msg::Vote broadcast + fed back to own engine
 Msg::Vote ─► verify sig ─► Engine::on_vote ─► (New | Duplicate | Conflict | Rejected)
@@ -74,14 +92,16 @@ block's `last_commit` so downtime tracking sees them.
 
 | File | Content |
 |---|---|
-| `blocks/seg-NNNNNN.qlog` | (v0.21) finalized blocks 1..h-1 **without** votes, one CRC32C-checked record each (`src/store.rs`) |
+| `blocks/seg-NNNNNN.qlog` | finalized blocks 1..h-1 **without** votes, one CRC32C-checked record each (`src/store.rs`) |
 | `tip.bin` | newest block **with** its certificate; atomically replaced |
-| `state.redb` | (v0.21) redb database: block locations and hashes, committed height, and on the `rpc` role the transaction, account-history and receipt indexes; rebuilt from the log by `qchain db rebuild` |
-| `trees.redb`, `keys.dat` | only with `--state-db` (experimental, v0.21.3) or `--low-memory` (experimental, v0.22.0; accounts, contract storage and code are then read from here and there is no `snapshot.bin`): the state trees and accounts' public keys, of a block at most 64 before the newest; rebuilt from the blocks |
-| `STORAGE`, `LOCK` | (v0.21) layout format, chain, role; one process per directory |
+| `state.redb` | redb database: block locations and hashes, committed height, and on the `rpc` role the transaction, account-history and receipt indexes; rebuilt from the log by `qchain db rebuild` |
+| `trees.redb`, `keys.dat` | only with `--state-db` or `--low-memory` (both experimental; with the second, accounts, contract storage and code are then read from here and there is no `snapshot.bin`): the state trees and accounts' public keys, of a block at most 64 before the newest; rebuilt from the blocks |
+| `STORAGE`, `LOCK` | layout format, chain, role; one process per directory |
 | `consensus.bin` | engine snapshot + locked/valid block bodies for the height in progress; atomically replaced, `fsync`ed |
-| `snapshot.bin` | (v0.20) state after height H and after H−1, every 1,000 blocks; used at start only if both roots match the stored headers |
-| `quarantine/` | (v0.20) whatever a start cut off or would not use; never deleted by the node |
+| `snapshot.bin` | state after height H and after H−1, every 1,000 blocks; used at start only if both roots match the stored headers |
+| `quarantine/` | whatever a start cut off or would not use, and damaged bytes that were replaced; never deleted by the node |
+| `RESTORED` | only after `qchain db restore`: this validator must not sign yet |
+| `scrub.txt` | how far the check of old blocks is |
 | `peers.txt` | known peer addresses |
 
 The certificate of block N is stored once, as block N+1's `last_commit`. Per block the node appends the
@@ -97,7 +117,7 @@ migrate` and back by `qchain db export-legacy` (`src/dbtool.rs`). Details: `docs
 ## 5. Deterministic validation
 
 Every node computes `state_root` from the block's transactions with the same integer-only state machine
-(`BTreeMap` iteration order, no floats, no wall-clock in validation, header `time` is informational), and a
+(`BTreeMap` iteration order, no floats, no wall-clock in validation, header `time` only may not go backwards), and a
 block is valid only if the state root, tx root, `last_commit_root`, proposer, previous-block certificate and
 checkpoint (if configured) all match. The offline suite replays chains on independent `Chain` instances.
 
@@ -111,11 +131,10 @@ checkpoints.txt          "<height> <hex hash>"; malformed/conflicting lines abor
 Chain::checkpoints       a block at a checkpointed height with a different hash is refused during validation and sync
 ```
 
-Implemented and tested without Bitcoin: everything above. Requires external infrastructure and is **not**
-implemented: broadcasting the Bitcoin transaction (needs a funded Bitcoin key), confirming that it is mined
-(needs a Bitcoin node or SPV proof), and automation of the two. Automatic publication was deliberately not
-added: it would put a Bitcoin signing key and a Bitcoin RPC credential inside a network-facing node and
-`verify-anchor` would still not know whether the transaction is real.
+`verify-anchor --proof --headers` also checks that the transaction is confirmed (`src/spv.rs`): its merkle proof, the header chain and the
+work in it, without trusting where they came from. One checkpoint is on Bitcoin testnet4 (`anchor-replay.sh`), none on mainnet. **Not**
+implemented: broadcasting the Bitcoin transaction (needs a funded Bitcoin key), and automation. Automatic publication was deliberately not
+added: it would put a Bitcoin signing key and a Bitcoin RPC credential inside a network-facing node.
 
 ## 7. Networking limits
 
@@ -125,8 +144,9 @@ frames 16 KB before the handshake completes and 16 MB after (buffers grow as byt
 of 200 blocks and at most 8 MiB, future-round state bounded per validator. Costly requests count for more
 in the rate limit (`View` 10, `GetBlocks` 20, `GetValidators` 5). Per-IP limits count IPv6 per /64.
 
-Threads (v0.19.2): one event loop owns the chain, the consensus engine and the mempool; every connection
+Threads: one event loop owns the chain, the consensus engine and the mempool; every connection
 has a reader and a writer thread; four HTTP threads forward requests to the event loop; two view workers
 answer read-only contract calls on an O(1) `ViewSnapshot` of the state, so no request can hold the event
 loop for a contract's worth of gas. A heartbeat in the event loop pings node peers quiet for 5 s and drops
-those silent for 15 s (sockets also have a 20 s write timeout), so a link that drops packets is redialed.
+those silent for 15 s (sockets also have a 20 s write timeout), so a link that drops packets is redialed. One more thread reads
+stored blocks for the weekly check.
