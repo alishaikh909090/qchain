@@ -599,7 +599,19 @@ fn execute<T: Read>(
         let h = b.header.height;
         chain
             .commit(b.clone())
-            .map_err(|e| format!("block {h} of the backup is not valid ({e:?})"))?;
+            .map_err(|e| {
+                // transaction ids changed in v0.15, and with them the root over them, without a new protocol number
+                let old = chain.state.protocol == 1 && matches!(e, crate::chain::Reject::BadTxRoot);
+                format!(
+                    "block {h} of the backup is not valid ({e:?}){}",
+                    if old {
+                        ". If this chain was made before v0.15, that is why: no version since can execute it, so it cannot \
+                         be restored either. Keep its folder and the version that made it"
+                    } else {
+                        ""
+                    }
+                )
+            })?;
         done(chain, &b)?;
         if h % 10_000 == 0 {
             println!("  {h} blocks, {:.1} s", t0.elapsed().as_secs_f64());

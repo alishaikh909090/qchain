@@ -122,15 +122,21 @@ read back; an existing file is never overwritten. Damage in the log stops the ba
 signatures, certificates and state roots, before the directory gets its name; interrupted at any moment, it leaves only a
 folder `node-<key>.restoring-…`, which can be deleted. The genesis must be the one in the directory. If there is none, it is
 taken from the backup and its hash is printed: compare it with one from elsewhere. A directory that is not empty is never
-replaced.
+replaced. A chain made before v0.15 cannot be executed by any later version (transaction ids changed), so its
+backup cannot be restored: keep the folder and the version that made it.
 
 **A restored validator does not sign at once.** It has forgotten what it signed since the backup, and a second, different
 signature for a height costs the whole stake. The node therefore follows the chain and signs nothing until a block is final whose
 time is more than 30 s after the restore. That block is later than anything the validator can have signed for: it signed for height
 *h* only when *h*−1 was final, which was before the restore (validators refuse blocks more than 15 s ahead of their clock).
-`/api/status` shows `restored_waiting`. This needs two things from the operator:
+The block before that one must be from after the restore too (by more than 15 s). `/api/status` shows `restored_waiting`. This needs two
+things from the operator, and the node watches both:
 
-- **The old node with this key is off, for good.** Two nodes with one key sign twice whatever this rule does.
+- **The old node with this key is off, for good.** While it waits, the node looks for its own key's signatures in votes and blocks made after
+  the restore. It has signed none, so another node did. It then says `ANOTHER NODE RUNS WITH THIS KEY` (`key_used_elsewhere` in
+  `/api/status`) and waits for as long as it sees the other, plus the time above. To its peers it uses a key made for the occasion until it
+  signs, because peers keep one connection per key and the two would push each other out. **What it cannot see:** an old node that is cut off
+  from the network at the time, or that is started again later. Then both sign, and the stake is lost.
 - **The clock is right.** A slow clock is noticed: the chain's blocks are then ahead of it, and the node waits and says so.
 
 A validator that is away longer than the downtime rule allows is jailed and loses 1%, as after any other absence.
@@ -138,13 +144,17 @@ A validator that is away longer than the downtime rule allows is jailed and lose
 **When a whole network goes back to a backup,** nobody is left to finalize a block, and all of them would wait forever. Only
 then use `--sign-at-once`. Anyone who kept votes signed after the backup can use them as evidence.
 
-Versions before this one do not know `RESTORED`: do not start an older version on a restored validator's directory before the wait is
-over (`export-legacy` refuses).
+**Older versions do not know `RESTORED`** and would sign. So during the wait `STORAGE` says format 2, which v0.21 to v0.23 refuse as newer than
+theirs, and `blocks.bin` is a folder, at which v0.20 and v0.19 stop. Both are put back when the wait is over. `export-legacy` refuses too.
+If `STORAGE` says format 2 and `RESTORED` is gone, somebody removed it, and the node does not start.
 
 Tested on live networks by `tests/backup.py`: backups of a validator under load; a validator that loses its disk just after signing a
 proposal for the height the chain waits for, restored from an older backup (no second signature, then signing again,
 nobody slashed); the same with `--sign-at-once`, where it does sign a second proposal; an rpc node on another machine; a whole network
-taken back; 25 backups and 25 restores killed at random moments. Not tested: Windows, and backups of many GB.
+taken back; 25 backups and 25 restores killed at random moments; the old machine running on with the same key; v0.19.2, v0.20.0, v0.21.1 and
+v0.23.0 on a restored directory. `tests/backup_big.sh`: a backup of 3.2 GB (941 full blocks) read in 24 s, executed in
+210 s and restored in 352 s on two cores, with at most 202 MB of memory. On Windows 11 `windows\backup-test.bat`: repair, backup, restore and the
+wait on a live network, and the backups of the laptop's own chains of 92 and 603 MB, each executed from genesis.
 
 ## Checking old blocks
 

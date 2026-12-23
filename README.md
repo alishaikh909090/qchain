@@ -76,6 +76,7 @@ Closes the long-range attack: old validators who unstaked could secretly sign a 
     sudo CUTS=90 bash tests/storage_powercut.sh   # simulated power cuts on a custom FUSE fs (Linux only; not real hardware): docs/POWER_LOSS.md
     ROLE0=rpc bash tests/memory_plateau.sh   # node memory under sustained load, per role
     python3 tests/backup.py                    # backups under load, a lost disk and a safe restore (and what happens without the wait), kills
+    GB=3 bash tests/backup_big.sh              # a backup of several GB: time and memory of every step
     python3 tests/scrub.py                     # stored blocks damaged under a running node: found and taken from other nodes again
     windows\migrate-test.bat          # Windows: migration test on copies of the laptop's chain folders
     windows\backup.bat                # Windows: backup of the laptop chains, each executed again from genesis

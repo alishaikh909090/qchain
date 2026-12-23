@@ -111,7 +111,8 @@ Your node finds the rest of the network from the seed by itself.
   `qchain db check-backup <file> --deep` now and then.
 - **After a lost disk:** `qchain db restore --from <file> --dir <dir> --key <key>` with the key file in place, then start the node. A
   validator follows the chain and signs again by itself once a block made after the restore is final. The old machine
-  must never run again with this key, and the clock must be right. STORAGE.md, "Backup and restore".
+  must never run again with this key, and the clock must be right. If the log says `ANOTHER NODE RUNS WITH THIS KEY`, find that
+  other node and turn it off. STORAGE.md, "Backup and restore".
 - **Old blocks** are checked once a week while the node runs, and bad ones are taken from other nodes again. Look at
   `stored_blocks` in `/api/status`; if `repaired` grows, replace the disk.
 - **Check a stopped node:** `qchain db verify --dir <dir> --key <key>` reads every stored block.

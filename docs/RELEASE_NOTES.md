@@ -8,15 +8,18 @@ Consensus rules, block encoding and wire messages are unchanged. Nodes run in on
   runs. `db check-backup` reads or executes it. `db restore` makes a node directory from it and executes every block first. No keys are
   in it.
 - **A restored validator cannot sign twice.** It follows the chain and signs nothing until a block made after the restore is
-  final. Before, a validator that lost its disk had no safe way back.
+  final. Before, a validator that lost its disk had no safe way back. If the old machine still runs with the same key, it notices and
+  waits on. v0.19 to v0.23 do not start on such a directory.
 - **Old blocks are checked while the node runs (Phase 3b, `src/scrub.rs`):** once a week, slowly. A block that has gone bad on disk is taken
   from another node, checked, and written to the same place. `/api/status` shows it (`stored_blocks`).
 - **F57 (Low), the block log is no longer written in append mode:** each record goes to the place the database has for it, also if the file has lost its
   end under the running node. Found by the new test.
-- **Tests:** new are `tests/backup.py`, `tests/scrub.py`, a ninth fuzz target (`backup_read`, which found one flaw in the new code before
-  release) and 10 unit tests. Run on this code, all passing: 172 unit tests in release (171 in debug, before the last one was added), the 10
-  live scripts, `net_faults.py`, and the storage tests again because writing changed (crash at every step, corruption, kills, roles, full
-  disk, 30 simulated power cuts, state database in both modes). Not run: Windows, backups of many GB.
+- **Tests:** new are `tests/backup.py`, `tests/scrub.py`, `tests/backup_big.sh`, `windows/backup-test.bat`, a ninth fuzz target (`backup_read`,
+  which found one flaw in the new code before release) and 10 unit tests. Run on this code, all passing: 172 unit tests (release),
+  selftest, `tests/backup.py` with four older versions, `tests/scrub.py`, the 10 live scripts, `net_faults.py`, `storage_crash.sh`,
+  `storage_corrupt.sh`. Run on the build before the last changes: random kills, roles, full disk, 30 simulated power cuts, the state database
+  in both modes, `backup_big.sh` with 3.2 GB. On Windows 11: `backup-test.bat`; its last part failed for one chain made by v0.13.2, which no
+  version since v0.15 can execute, and says so now.
 
 ## v0.23.1 — a new explorer and wallet, and pages that always load (no protocol change)
 

@@ -41,6 +41,8 @@ Letting other people join as validators:
 Two laptops, two countries
 --------------------------
 install-cloudflared.bat   once, if cloudflared is not there yet
+backup.bat                all blocks of the chains here into backups\, each executed again from genesis (testnet stopped)
+backup-test.bat           backup, restore and repair tested on this PC with a network of its own, then backup.bat
 duo-test.bat              a new test chain between this laptop (2 validators) and a friend's (2 validators). Builds v0.23.1,
                           makes qchain-friend.zip for the friend, says what to do step by step. Each side makes its
                           own keys; only public keys are exchanged. While it runs, one node port of this test chain is

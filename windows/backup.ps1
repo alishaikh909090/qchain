@@ -10,6 +10,7 @@ New-Item -ItemType Directory -Force $LogDir | Out-Null
 "[$(Get-Date -Format s)] backup start" | Set-Content $Log
 . (Join-Path $Root 'duo-common.ps1')
 $script:Failed = 0
+$skipped = @()
 trap { Say ("SCRIPT ERROR: " + $_.Exception.Message + " (line " + $_.InvocationInfo.ScriptLineNumber + ")"); Say 'BACKUP: FAILED'; exit 1 }
 KeepAwake
 
@@ -36,9 +37,14 @@ foreach ($chain in 'pubnet', 'pubnet-protocol2', 'net') {
     if ($rc -ne 0) { Say "  FAIL: $chain was not backed up"; $script:Failed++; continue }
     $rc = Q $Exe "db check-backup `"$file`" --deep" (Join-Path $LogDir "backup-$chain-check.txt")
     Say ('  ' + ($script:Out -replace "`r?`n", "`n  ").Trim())
-    if ($rc -ne 0) { Say "  FAIL: the backup of $chain does not check"; $script:Failed++ } else { Say "  PASS: $chain" }
+    if ($rc -eq 0) { Say "  PASS: $chain" }
+    elseif ($script:Out -match 'made before v0\.15') {
+        Rename-Item $file "$chain-$day.cannot-be-restored.qbak"
+        Say "  NOT BACKED UP: $chain was made before v0.15 and this qchain cannot execute it. Keep the folder $chain itself."
+        $skipped += $chain
+    } else { Say "  FAIL: the backup of $chain does not check"; $script:Failed++ }
 }
 Say ''
 Say 'Copy the folder backups\ to a USB stick or another disk. It holds no keys: keep keys\ and secrets\ of each chain separately.'
 if ($script:Failed) { Say "BACKUP: $($script:Failed) FAILED"; exit 1 }
-Say 'BACKUP: OK'
+if ($skipped.Count) { Say "BACKUP: OK, but not for: $($skipped -join ', ')" } else { Say 'BACKUP: OK' }

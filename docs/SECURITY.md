@@ -17,7 +17,8 @@ production readiness. This file lists what the design assumes and what is known 
 4. **A validator never runs two instances with one key, and is never restored from an older copy of its data
    directory.** Either looks like double-signing and is slashed (100%). `qchain db restore` from a backup is the safe
    way back: the node signs nothing until a block made after the restore is final (STORAGE.md, "Backup and restore"). That
-   rule assumes that the old node is off and that this machine's clock is not more than 15 s slow, or that the chain shows it is.
+   rule assumes that the old node is off and that this machine's clock is not more than 15 s slow. The restored node notices most breaches of
+   both while it waits, but not an old node that is cut off then or started later.
 5. The operator's machine and disk are not compromised. Key files are encrypted at rest by default (Argon2id +
    ChaCha20-Poly1305) but plain files still load, and a running node holds its seed in memory.
 6. Genesis is obtained and checked out-of-band: the hash is published through another channel and checked
