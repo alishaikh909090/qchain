@@ -283,6 +283,92 @@ pub fn parse_record(bytes: &[u8]) -> Result<(Block, u32), String> {
     }
 }
 
+/// Every segment of a node directory, in order.
+pub fn segments(dir: &Path) -> Vec<u32> {
+    let mut v: Vec<u32> = fs::read_dir(dir.join("blocks"))
+        .map(|d| {
+            d.flatten()
+                .filter_map(|e| {
+                    let n = e.file_name().into_string().ok()?;
+                    n.strip_prefix("seg-")?.strip_suffix(".qlog")?.parse().ok()
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort();
+    v
+}
+
+/// Read records in order from `(seg, off)` (heights `first`, `first + 1`, …; each must link to
+/// `prev` and then to the record before it), across segments, calling `f` for each until it
+/// returns false. Streams: nothing is kept. Returns how the log ends and where its good part ends.
+pub fn scan_log(
+    dir: &Path,
+    from: (u32, u64, Option<Hash>),
+    first: u64,
+    f: &mut dyn FnMut(Block, Loc) -> bool,
+) -> (Tail, (u32, u64)) {
+    let (mut seg, mut off, mut prev_hash) = from;
+    let segs = segments(dir);
+    let mut h = first;
+    let mut good_end = (seg, off);
+    loop {
+        let Ok(file) = File::open(segment_path(dir, seg)) else {
+            return (Tail::Clean, good_end);
+        };
+        let mut r = std::io::BufReader::new(file);
+        if r.seek(SeekFrom::Start(off)).is_err() {
+            return (Tail::Torn, good_end);
+        }
+        loop {
+            match read_rec(&mut r) {
+                Rec::Ok(b, len) => {
+                    let links = prev_hash.is_none_or(|p| b.header.prev == p);
+                    if b.header.height != h || !links {
+                        return (Tail::Damaged, good_end);
+                    }
+                    let loc = Loc {
+                        seg,
+                        off,
+                        len,
+                        hash: b.header.hash(),
+                    };
+                    prev_hash = Some(loc.hash);
+                    off = loc.end();
+                    good_end = (seg, off);
+                    h += 1;
+                    if !f(*b, loc) {
+                        return (Tail::Clean, good_end);
+                    }
+                }
+                Rec::End => break,
+                Rec::Torn => {
+                    // a torn record can only be the last thing written: no later segment
+                    let later = segs.iter().any(|&s| s > seg);
+                    return (if later { Tail::Damaged } else { Tail::Torn }, good_end);
+                }
+                Rec::Bad(_) => return (Tail::Damaged, good_end),
+            }
+        }
+        match segs.iter().find(|&&s| s > seg) {
+            Some(&next) => {
+                seg = next;
+                off = 0;
+            }
+            None => return (Tail::Clean, good_end),
+        }
+    }
+}
+
+/// The next record of a stream that must hold a whole one there: the block and the record's length.
+pub(crate) fn next_record(r: &mut impl Read) -> Result<(Block, u32), String> {
+    match read_rec(r) {
+        Rec::Ok(b, n) => Ok((*b, n)),
+        Rec::Torn | Rec::End => Err("the file ends inside a record".into()),
+        Rec::Bad(why) => Err(why),
+    }
+}
+
 struct Writer {
     seg: u32,
     file: File,
@@ -703,18 +789,7 @@ impl Store {
 
     /// Every segment, in order.
     pub fn segments(&self) -> Vec<u32> {
-        let mut v: Vec<u32> = fs::read_dir(self.dir.join("blocks"))
-            .map(|d| {
-                d.flatten()
-                    .filter_map(|e| {
-                        let n = e.file_name().into_string().ok()?;
-                        n.strip_prefix("seg-")?.strip_suffix(".qlog")?.parse().ok()
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        v.sort();
-        v
+        segments(&self.dir)
     }
 
     /// Records after the last one the database references (a crash between appending and
@@ -734,65 +809,14 @@ impl Store {
         (out, tail, end)
     }
 
-    /// Read records in order from `(seg, off)` (heights `first`, `first + 1`, …; each must link to
-    /// `prev` and then to the record before it), across segments, calling `f` for each until it
-    /// returns false. Streams: nothing is kept. Returns how the log ends and where its good part ends.
+    /// [`scan_log`] of this store's directory.
     pub fn scan(
         &self,
         from: (u32, u64, Option<Hash>),
         first: u64,
         f: &mut dyn FnMut(Block, Loc) -> bool,
     ) -> (Tail, (u32, u64)) {
-        let (mut seg, mut off, mut prev_hash) = from;
-        let segs = self.segments();
-        let mut h = first;
-        let mut good_end = (seg, off);
-        loop {
-            let Ok(file) = File::open(segment_path(&self.dir, seg)) else {
-                return (Tail::Clean, good_end);
-            };
-            let mut r = std::io::BufReader::new(file);
-            if r.seek(SeekFrom::Start(off)).is_err() {
-                return (Tail::Torn, good_end);
-            }
-            loop {
-                match read_rec(&mut r) {
-                    Rec::Ok(b, len) => {
-                        let links = prev_hash.is_none_or(|p| b.header.prev == p);
-                        if b.header.height != h || !links {
-                            return (Tail::Damaged, good_end);
-                        }
-                        let loc = Loc {
-                            seg,
-                            off,
-                            len,
-                            hash: b.header.hash(),
-                        };
-                        prev_hash = Some(loc.hash);
-                        off = loc.end();
-                        good_end = (seg, off);
-                        h += 1;
-                        if !f(*b, loc) {
-                            return (Tail::Clean, good_end);
-                        }
-                    }
-                    Rec::End => break,
-                    Rec::Torn => {
-                        // a torn record can only be the last thing written: no later segment
-                        let later = segs.iter().any(|&s| s > seg);
-                        return (if later { Tail::Damaged } else { Tail::Torn }, good_end);
-                    }
-                    Rec::Bad(_) => return (Tail::Damaged, good_end),
-                }
-            }
-            match segs.iter().find(|&&s| s > seg) {
-                Some(&next) => {
-                    seg = next;
-                    off = 0;
-                }
-                None => return (Tail::Clean, good_end),
-            }
-        }
+        scan_log(&self.dir, from, first, f)
     }
 
     /// Bytes of the log after `(seg, off)`, in order: what a cut would remove.

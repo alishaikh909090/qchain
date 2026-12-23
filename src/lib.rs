@@ -4,6 +4,7 @@
 pub mod accounts;
 pub mod anchor;
 pub mod api;
+pub mod backup;
 pub mod blocklog;
 pub mod chain;
 pub mod client;

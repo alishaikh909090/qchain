@@ -45,6 +45,38 @@ enum DbCmd {
         #[arg(long)]
         key: String,
     },
+    /// Write every finalized block to one file. Works while the node runs. Holds no keys
+    Backup {
+        #[arg(long, default_value = "net")]
+        dir: PathBuf,
+        #[arg(long)]
+        key: String,
+        /// the file to write; never overwritten
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Read a backup completely and check it; --deep also executes every block from genesis
+    CheckBackup {
+        file: PathBuf,
+        #[arg(long)]
+        deep: bool,
+    },
+    /// Make a node directory from a backup, executing every block. A validator then signs nothing until
+    /// the network has finalized a block made after the restore
+    Restore {
+        #[arg(long)]
+        from: PathBuf,
+        #[arg(long, default_value = "net")]
+        dir: PathBuf,
+        #[arg(long)]
+        key: String,
+        #[arg(long, default_value = "rpc", value_parser = ["validator", "rpc"])]
+        role: String,
+        /// Only when a whole network goes back to a backup and nobody else is left to finalize blocks. A validator
+        /// that signed anything after the backup can lose its whole stake
+        #[arg(long)]
+        sign_at_once: bool,
+    },
     /// Set state.redb aside and rebuild it from the block log (the next start rebuilds indexes)
     Rebuild {
         #[arg(long, default_value = "net")]
@@ -567,6 +599,24 @@ fn main() {
                     qchain::dbtool::export_legacy(&dir, &key).map(|_| 0)
                 }
                 DbCmd::Rebuild { dir, key } => qchain::dbtool::rebuild(&dir, &key).map(|_| 0),
+                DbCmd::Backup { dir, key, out } => {
+                    qchain::backup::backup(&dir, &key, &out).map(|_| 0)
+                }
+                DbCmd::CheckBackup { file, deep } => qchain::backup::check(&file, deep).map(|_| 0),
+                DbCmd::Restore {
+                    from,
+                    dir,
+                    key,
+                    role,
+                    sign_at_once,
+                } => qchain::backup::restore(
+                    &from,
+                    &dir,
+                    &key,
+                    qchain::store::Role::parse(&role).unwrap_or(qchain::store::Role::Rpc),
+                    sign_at_once,
+                )
+                .map(|_| 0),
             };
             match r {
                 Ok(0) => {}

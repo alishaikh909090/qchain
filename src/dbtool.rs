@@ -36,7 +36,7 @@ fn node_dir(dir: &Path, key: &str) -> PathBuf {
     dir.join(format!("node-{key}"))
 }
 
-fn fresh_chain(dir: &Path) -> Result<Chain, String> {
+pub(crate) fn fresh_chain(dir: &Path) -> Result<Chain, String> {
     let (g, protocol) = load_genesis_protocol(dir);
     let mut c = Chain::from_genesis_protocol(&g, protocol);
     c.checkpoints = crate::anchor::parse_checkpoints(

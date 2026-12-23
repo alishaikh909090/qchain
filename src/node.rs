@@ -111,7 +111,7 @@ pub fn pays_relay_fee(tx: &Tx) -> bool {
         )
 }
 /// How far a proposal's header time may be ahead of this node's clock before it refuses to vote.
-const MAX_CLOCK_DRIFT_MS: u64 = 15_000;
+pub(crate) const MAX_CLOCK_DRIFT_MS: u64 = 15_000;
 const MEMPOOL_PER_SENDER: usize = 64;
 /// Local proposer policy (NOT a consensus rule): at most this many transactions in a block we propose.
 /// Without it a leader packs the whole mempool; measured on a 2-core box, a ~1450-tx block took longer
@@ -577,6 +577,8 @@ struct Node {
     late_round: u32,
     unjail_sent: u64,
     was_active: bool,
+    /// restored from a backup and not signing yet
+    hold: Option<crate::backup::Hold>,
     faucet: Option<Keypair>,
     faucet_given: HashMap<String, u64>,
 }
@@ -714,8 +716,11 @@ impl Node {
     fn next_height(&self) -> u64 {
         self.chain.height() + 1
     }
+    /// Whether this node signs: it is an active validator and not held back after a restore (backup.rs).
     fn active(&self) -> bool {
-        self.chain.state.validators.contains_key(&self.me) && self.chain.state.is_active(&self.me)
+        self.hold.is_none()
+            && self.chain.state.validators.contains_key(&self.me)
+            && self.chain.state.is_active(&self.me)
     }
     fn push(&self, pid: u64, p: &Peer, m: Msg) {
         if p.tx.send(m).is_err() {
@@ -1305,6 +1310,34 @@ impl Node {
         self.recount_pending();
         self.late_votes = b.votes.iter().map(|v| (v.validator, v.clone())).collect();
         self.late_round = b.votes.first().map(|v| v.round).unwrap_or(0);
+        if let Some(mut hold) = self.hold {
+            use crate::backup::{Hold, Step};
+            let r = match hold.on_block(b.header.time, now_ms()) {
+                Step::Wait => Ok(()),
+                Step::ClockSlow => {
+                    self.log(format!(
+                        "WARNING: this computer's clock is slow: block {} is {} s ahead of it. Set it right: until \
+                         then this restored node does not sign",
+                        b.header.height,
+                        b.header.time.saturating_sub(now_ms()) / 1000
+                    ));
+                    self.hold = Some(hold);
+                    hold.save(&self.data)
+                }
+                Step::End => {
+                    self.hold = None;
+                    self.log(format!(
+                        "block {} was made after this node was restored from a backup: it may sign again from the \
+                         next one on",
+                        b.header.height
+                    ));
+                    Hold::end(&self.data)
+                }
+            };
+            if let Err(e) = r {
+                storage_fatal(Hold::FILE, e);
+            }
+        }
         let now_active = self.active();
         if now_active != self.was_active {
             self.log(format!(
@@ -2571,6 +2604,7 @@ impl Node {
                         "write_slowest_ms": ms(m.times.write_slowest),
                         "waited_ms": ms(m.times.waited),
                     })),
+                    "restored_waiting": self.hold.is_some(),
                     "disk_free_mb": self.space.free.map(|b| b >> 20),
                     "avg_block_ms": avg_block_ms,
                     "faucet": self.faucet.as_ref().map(|f| serde_json::json!({
@@ -3761,6 +3795,23 @@ pub fn run(dir: &Path, mut o: NodeOpts) {
     let chain = chain_restored;
     let me = key.address();
     let is_val = chain.state.is_active(&me);
+    let hold = match crate::backup::Hold::read(&data) {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!(
+                "refusing to start: {e}. It says that this node was restored from a backup and must not sign yet \
+                 (docs/STORAGE.md, \"Backup and restore\")"
+            );
+            std::process::exit(3);
+        }
+    };
+    if hold.is_some() && is_val {
+        println!(
+            "[{}] restored from a backup: following the chain and signing nothing until a block made after \
+             the restore is final",
+            o.key
+        );
+    }
     if o.low_memory && is_val {
         println!(
             "[{}] WARNING: --low-memory on a validator: a block full of contract storage reads can take \
@@ -3938,7 +3989,8 @@ pub fn run(dir: &Path, mut o: NodeOpts) {
         late_votes: chain_tip_votes,
         late_round: chain_tip_round,
         unjail_sent: 0,
-        was_active: is_val,
+        was_active: is_val && hold.is_none(),
+        hold,
         faucet,
         faucet_given: HashMap::new(),
     };

@@ -80,3 +80,8 @@ ssl-rustls = [
     "rustls-pemfile",
     "zeroize",
 ]
+
+# qchain: the published code has an unused import and trait; a dependency from crates.io would not show the warning
+[lints.rust]
+unused_imports = "allow"
+dead_code = "allow"
