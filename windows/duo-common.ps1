@@ -22,10 +22,10 @@ function Q($exe, $arguments, $out) {  # one command; output in $script:Out, retu
     $script:Out = (@(Get-Content $out, "$out.err" -ErrorAction SilentlyContinue)) -join "`n"
     return $p.ExitCode
 }
-function Cloudflared {
+function FindTunnel {
     if ($env:CLOUDFLARED) { return $env:CLOUDFLARED }
-    $c = Get-Command cloudflared -ErrorAction SilentlyContinue
-    if ($c) { return $c.Source }
+    $c = @(Get-Command cloudflared -CommandType Application -ErrorAction SilentlyContinue)
+    if ($c.Count) { return $c[0].Path }
     foreach ($d in $env:ProgramFiles, ${env:ProgramFiles(x86)}) { $f = "$d\cloudflared\cloudflared.exe"; if (Test-Path $f) { return $f } }
     throw 'cloudflared nahi mila: pehle install-cloudflared.bat double-click karein, phir ye dobara'
 }

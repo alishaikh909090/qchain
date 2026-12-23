@@ -19,7 +19,7 @@ $script:Failed = 0
 function Check($ok, $what) { if ($ok) { Say "  PASS: $what" } else { Say "  FAIL: $what"; $script:Failed++ } }
 trap { Say ("SCRIPT ERROR: " + $_.Exception.Message + " (line " + $_.InvocationInfo.ScriptLineNumber + ")"); StopAll; Say 'DUO TEST: FAILED (script error)'; exit 1 }
 KeepAwake
-$Cf = Cloudflared
+$Cf = FindTunnel
 
 $Exe = $env:QCHAIN_EXE
 $Src = Join-Path $Root "qchain-v$Ver"

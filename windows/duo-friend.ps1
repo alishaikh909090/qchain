@@ -10,7 +10,7 @@ $Log = Join-Path $Root 'friend-result.txt'
 trap { Say ("SCRIPT ERROR: " + $_.Exception.Message + " (line " + $_.InvocationInfo.ScriptLineNumber + ")"); StopAll; Say 'FRIEND: FAILED (script error)'; exit 1 }
 KeepAwake
 $Exe = @(Get-ChildItem $Root | Where-Object { $_.Name -eq 'qchain.exe' -or $_.Name -eq 'qchain' })[0].FullName
-$Cf = Cloudflared
+$Cf = FindTunnel
 $Start = Get-Date
 # every run is a new chain, so it gets new keys and its own folder
 $D = Join-Path $Root ('run-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
