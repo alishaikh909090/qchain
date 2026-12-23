@@ -10,7 +10,15 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 serde = "1"
+sha3 = "0.12.0"
 qchain = { path = ".." }
+
+[[bin]]
+name = "backup_read"
+path = "fuzz_targets/backup_read.rs"
+test = false
+doc = false
+bench = false
 
 [[bin]]
 name = "codec_decode"

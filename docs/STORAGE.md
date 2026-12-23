@@ -30,7 +30,9 @@ storage, so no restart, migration or snapshot can change it.
 | `state.redb` | redb 5.0.1: block locations and hashes, the committed height, and on the `rpc` role the transaction, account-history and receipt indexes | One durable transaction per block, with redb's quick-repair (reopening after a crash does not walk the file) | Derived; checked against the log |
 | `consensus.bin` | Lock, valid value and own votes of the current height | Before any vote is sent | Safety data, unchanged |
 | `snapshot.bin` | State after H−1 and after H, every 1,000 blocks | Background thread, temporary file, rename | Only after the Phase 0 checks (both roots match stored headers) |
-| `quarantine/` | Whatever a start cut off or would not use | Copied or moved, then fsynced | Never read by the node |
+| `quarantine/` | Whatever a start cut off or would not use, and the bytes of damaged records that were written again | Copied or moved, then fsynced | Never read by the node |
+| `RESTORED` | Only after `db restore`: this validator must not sign yet, and since when ("Backup and restore") | By `db restore`; removed by the node when it may sign | Yes; if it cannot be read the node does not start |
+| `scrub.txt` | Where the check of old blocks is and when it last ran | Once a minute | A hint |
 
 ## Commit order
 
@@ -81,19 +83,88 @@ A refusal names the block and the reason. Copy the directory before using `--rep
 - Changing to `rpc` builds them at the next start by re-executing from genesis.
 - No role deletes finalized blocks.
 
-An `archive` role (state at any height) is Phase 3.
+An `archive` role (state at any height) is still open (Phase 3c).
 
-## Tools (`qchain db …`, node stopped)
+## Tools (`qchain db …`, node stopped, but for `backup`)
 
 | Command | What it does |
 |---|---|
 | `migrate --dir D --key K [--role R]` | v0.20 layout → this layout. Copies every record, re-encodes it and checks that the bytes are identical, and re-executes every block. It then checks that every copied block reads back with its original hash and that the tip and state root match. Memory is bounded by the block cache plus at most 64 blocks or 16 MiB of blocks per commit (since v0.21.2, F51). `STORAGE` is written last. The old files move to `legacy-v0.20/`, and nothing is deleted. An interrupted run leaves the old files untouched; the next run sets the leftovers aside and starts over. |
 | `verify --dir D --key K [--deep]` | Reads every record, checking CRC, height and link. Checks the database's locations and hash index, `tip.bin`, and the transaction index (on `rpc`). Reports any transaction id or (sender, nonce) that appears twice. `--deep` also re-executes the chain from genesis. Exit 1 on any problem. A stop between steps 1 and 3 above is not a problem: it is noted ("block N is in the log but not yet in the database"), and that block is included in `--deep` (since v0.21.2, F50; v0.21.1 reported it as damage). |
 | `export-legacy --dir D --key K` | Rollback. Writes `blocks.bin` from the log, so a v0.20.0 or v0.19.2 binary starts on the directory with every block. The new-layout files are moved to `layout-v0.21-<time>/`. |
+| `backup --dir D --key K --out FILE` | Every finalized block and the genesis in one file. Works while the node runs. See "Backup and restore". |
+| `check-backup FILE [--deep]` | Reads a backup completely (checksums, links, digest). `--deep` also executes it from genesis. |
+| `restore --from FILE --dir D --key K [--role R]` | Makes `node-K` from a backup, executing every block. |
 | `rebuild --dir D --key K` | Sets `state.redb` (and the snapshot) aside and rebuilds block locations from the log. The next start re-executes the chain and rebuilds the indexes. |
 
 The Windows `update.bat` runs `db migrate` once for each node folder of `pubnet` and
 `pubnet-protocol2` that is still in the old layout.
+
+## Backup and restore
+
+    qchain db backup  --dir net --key val0 --out /elsewhere/chain-2026-12-23.qbak      # the node may run
+    qchain db check-backup /elsewhere/chain-2026-12-23.qbak --deep
+    qchain db restore --from /elsewhere/chain-2026-12-23.qbak --dir net --key val0
+
+**One backup is enough for a network.** Every node has the same blocks, so the file fits each of them. It is about as large
+as the block log (signatures do not compress) and always complete; there are no increments.
+
+**What is in it:** `genesis.bin` and every finalized block, the last one with its certificate; at the end the number of
+blocks, the last hash and a SHA3-256 of the whole file. **What is not:** keys (back up `keys/<name>.seed` and its passphrase
+yourself, apart from this file) and `consensus.bin`.
+
+**While the node runs** the backup reads only the block log, which only grows. It ends one or two blocks before
+the newest, because a block's certificate is in the next one. With the node stopped it includes the newest block. A v0.20
+directory (`blocks.bin`) can be backed up as it is; stop its node first. The file gets its name after it was synced and
+read back; an existing file is never overwritten. Damage in the log stops the backup.
+
+**A restore trusts nothing but the genesis.** The digest finds damage, not forgery. So every block is executed, with all
+signatures, certificates and state roots, before the directory gets its name; interrupted at any moment, it leaves only a
+folder `node-<key>.restoring-…`, which can be deleted. The genesis must be the one in the directory. If there is none, it is
+taken from the backup and its hash is printed: compare it with one from elsewhere. A directory that is not empty is never
+replaced.
+
+**A restored validator does not sign at once.** It has forgotten what it signed since the backup, and a second, different
+signature for a height costs the whole stake. The node therefore follows the chain and signs nothing until a block is final whose
+time is more than 30 s after the restore. That block is later than anything the validator can have signed for: it signed for height
+*h* only when *h*−1 was final, which was before the restore (validators refuse blocks more than 15 s ahead of their clock).
+`/api/status` shows `restored_waiting`. This needs two things from the operator:
+
+- **The old node with this key is off, for good.** Two nodes with one key sign twice whatever this rule does.
+- **The clock is right.** A slow clock is noticed: the chain's blocks are then ahead of it, and the node waits and says so.
+
+A validator that is away longer than the downtime rule allows is jailed and loses 1%, as after any other absence.
+
+**When a whole network goes back to a backup,** nobody is left to finalize a block, and all of them would wait forever. Only
+then use `--sign-at-once`. Anyone who kept votes signed after the backup can use them as evidence.
+
+Versions before this one do not know `RESTORED`: do not start an older version on a restored validator's directory before the wait is
+over (`export-legacy` refuses).
+
+Tested on live networks by `tests/backup.py`: backups of a validator under load; a validator that loses its disk just after signing a
+proposal for the height the chain waits for, restored from an older backup (no second signature, then signing again,
+nobody slashed); the same with `--sign-at-once`, where it does sign a second proposal; an rpc node on another machine; a whole network
+taken back; 25 backups and 25 restores killed at random moments. Not tested: Windows, and backups of many GB.
+
+## Checking old blocks
+
+A disk can lose data long after it was written. A running node reads its whole block log once a week (`--scrub-hours 168`, 0
+turns it off), at 4 MB/s (`--scrub-mb-s`), and checks each record: checksum, height, hash. On Linux it has the system read from the
+disk, not from its cache. A restart goes on where the check was.
+
+A bad record is reported (`ERROR: stored block N has gone bad on disk`) and the block is asked for from one peer after the other.
+What a peer sends is only written if it is what was there: the hash the database has for that height, transactions and votes that fit
+the header, every public key the block needs (the hash does not cover those, AUDIT_PREP F55), and the same length. It goes to
+the same place in the log; the bytes found there are kept in `quarantine/`. `/api/status` shows `stored_blocks`: progress, last check,
+damaged and repaired blocks. **If it happens more than once, replace the disk.**
+
+- It checks blocks, not `state.redb`, `trees.redb` or `snapshot.bin`. Those are made from the blocks and are checked when they are read
+  (`db verify` checks all of them, with the node stopped).
+- A node that must execute its chain from genesis at a start meets the damage before the check does. Then `--repair-store`, or
+  a restore from a backup.
+
+Tested by `tests/scrub.py` on a live network: single bits in five blocks, 200 kB of noise with one of the blocks also bad on another
+node, and the log cut short under the running node. Each time the log was the same as before, byte for byte.
 
 ## Memory
 
@@ -133,12 +204,12 @@ How this was measured (v0.21.1 review): `docs/BENCHMARKS.md`, "Where the memory 
   - at 10M accounts a 600-update block commits in about 0.25 s;
   - public keys go in a write-once file rather than B-tree pages, which random inserts of 1,952-byte
     values leave half full.
-- **Phase 3:** the archive role (balance and storage at any height), backup and restore, background
-  scrubbing, and disk-space monitoring with a storage halt.
+- **Phase 3:** backup and restore (3a) and the check of old blocks (3b) are done, see above; so is the warning before a full disk, on
+  which the node stops. Open: the archive role (3c: balance and storage at any height).
 
 Known limits until then:
 
-- Damage in a stored block older than the newest one is found when that block is read, or by
+- Damage in a stored block older than the newest one is found when that block is read, by the weekly check, or by
   `db verify`. It is not found at start, unless with `--verify-all`.
 - **A full disk** stops the node (exit 74); what is stored stays right, and it goes on once there is space. It warns
   below 2 GiB free and shows `disk_free_mb` in `/api/status`. Tested by `tests/disk_full.sh`, a validator on a small tmpfs

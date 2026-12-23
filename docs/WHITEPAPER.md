@@ -151,7 +151,9 @@ voted in, nor forget a lock, nor propose twice in a round. The engine additional
 contradicts an entry in its signed-vote table whatever the inputs.
 
 **Operator rule:** never run two processes with the same validator key and never restore a validator from an
-older copy of its data directory; either looks exactly like double-signing and is slashed.
+older copy of its data directory; either looks exactly like double-signing and is slashed. A validator whose disk is lost
+comes back from a backup of the blocks (`qchain db restore`) and signs nothing until a block whose time is later than the restore is
+final: it can only have signed for lower heights (docs/STORAGE.md, "Backup and restore").
 
 ### 4.5 Evidence it works
 

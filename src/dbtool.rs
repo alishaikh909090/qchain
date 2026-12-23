@@ -561,6 +561,13 @@ pub fn export_legacy(dir: &Path, key: &str) -> Result<(), String> {
         false,
     )?;
     let on = store.on_disk();
+    if crate::backup::Hold::read(&data)?.is_some() {
+        return Err(
+            "this node was restored from a backup and must not sign yet; an older version does not know that and \
+             could sign a height twice. Run this version until it says that the node may sign again"
+                .into(),
+        );
+    }
     if data.join("blocks.bin").exists() {
         return Err("blocks.bin already exists here; move it away first".into());
     }

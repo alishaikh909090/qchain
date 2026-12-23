@@ -581,6 +581,7 @@ dependencies = [
  "libfuzzer-sys",
  "qchain",
  "serde",
+ "sha3 0.12.0",
 ]
 
 [[package]]

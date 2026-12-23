@@ -76,9 +76,10 @@ Your node finds the rest of the network from the seed by itself.
 
 - **One key, one process.** Two nodes running the same validator key will double-sign and the key's whole
   stake is slashed. Do not run a "hot standby" with the same key.
-- **Never restore a validator from an old backup of its data directory.** `node-<key>/consensus.bin` records
-  what the validator has already voted for; an older copy makes it forget and vote again. To move a validator
-  to a new machine: stop the old node, copy the *whole* directory, start the new node, never both.
+- **Never copy back an old `node-<key>/` folder of a validator.** `consensus.bin` in it records what the validator has
+  already voted for; an older copy makes it forget and vote again, and the whole stake is slashed. To move a validator to a
+  new machine: stop the old node, copy the *whole* directory, start the new node, never both. If the directory is lost, use
+  `qchain db restore` (below): the node then waits until it is safe to sign.
 - To show the explorer and wallet without opening any port: `cloudflared tunnel --url http://127.0.0.1:8080`
   gives a public https link (it changes each time it starts; a named Cloudflare tunnel keeps one). Only
   the web page is reachable; P2P port 9100 stays closed. qchain takes each visitor's address from the
@@ -105,6 +106,14 @@ Your node finds the rest of the network from the seed by itself.
   in one network.
 - **Rollback:** stop the node, run `qchain db export-legacy --dir <dir> --key <key>`, then start the older
   binary.
+- **Backups:** `qchain db backup --dir <dir> --key <key> --out <file>`, also while the node runs, for example once a day to another
+  disk. One node's backup serves all. It holds no keys: keep `keys/<name>.seed` and its passphrase apart from it. Try
+  `qchain db check-backup <file> --deep` now and then.
+- **After a lost disk:** `qchain db restore --from <file> --dir <dir> --key <key>` with the key file in place, then start the node. A
+  validator follows the chain and signs again by itself once a block made after the restore is final. The old machine
+  must never run again with this key, and the clock must be right. STORAGE.md, "Backup and restore".
+- **Old blocks** are checked once a week while the node runs, and bad ones are taken from other nodes again. Look at
+  `stored_blocks` in `/api/status`; if `repaired` grows, replace the disk.
 - **Check a stopped node:** `qchain db verify --dir <dir> --key <key>` reads every stored block.
   `--deep` also re-executes the chain. If `state.redb` is damaged, run `qchain db rebuild`; it holds only
   data rebuilt from the blocks.

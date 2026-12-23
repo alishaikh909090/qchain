@@ -18,4 +18,5 @@ run codec_decode & run spv_verify & wait
 run state_machine "-max_len=512" & run anchor_parse & wait
 run p2p_handshake & run contract_exec "-max_len=8192" & wait
 run store_record & run state_tree "-max_len=1024" & wait
+run backup_read "-max_len=30000"
 echo "ALL FUZZ TARGETS FINISHED"

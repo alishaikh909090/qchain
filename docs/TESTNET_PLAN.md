@@ -80,8 +80,8 @@ chain's protocol from block 0), and 4 decides whether validators can stay up for
 ## Operating rules (each operator)
 
 - Never run a second copy of a validator key, never restore `consensus.bin` or the data directory from
-  an older backup (both look like double-signing and are slashed 100%). Back up the encrypted key file
-  and the passphrase, not the data directory.
+  an older copy (both look like double-signing and are slashed 100%). Back up the encrypted key file and the passphrase, and the
+  chain with `qchain db backup`; come back with `qchain db restore`, which waits until it is safe to sign.
 - Upgrades: patch versions (same protocol) can be mixed and rolled one validator at a time
   (`tests/net_faults.py` scenario D rolls all four with the chain finalizing); protocol changes need a
   new chain or a coordinated activation height, announced in advance.

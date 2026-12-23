@@ -8,7 +8,7 @@ before it has passed its tests. What is done is in RELEASE_NOTES.md; nothing bel
 | 1 | Blocks on disk, indexes (storage Phase 1) | no | Done, v0.21 |
 | 2 | State on disk, `--low-memory` (storage Phase 2) | no | Done, v0.22.0, experimental, off by default |
 | 3 | Slow lines: blocks as lists, transactions fetched once | no | Done, v0.23.0; second test between two homes is open |
-| 4 | Storage Phase 3: backup and restore, checking old blocks in the background, archive role (STORAGE.md) | no | Next |
+| 4 | Storage Phase 3 (STORAGE.md): backup and restore (3a), checking old blocks while the node runs (3b), archive role (3c) | no | 3a and 3b done, not released yet; 3c open |
 | 5 | **Contracts, part A** (below) | no | Open |
 | 6 | **Contracts, part B, and the other rule changes: protocol 4** (below) | **yes** | Open; read prices proposed in PROPOSAL_READ_GAS.md |
 | 7 | Public testnet with independent operators (TESTNET_PLAN.md) | starts on protocol 4 | Open |

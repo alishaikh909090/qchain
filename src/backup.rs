@@ -184,6 +184,9 @@ impl<T: Read> Reader<T> {
         }
         let (g, protocol) =
             genesis_from_bytes(&genesis).ok_or("the backup's genesis cannot be read")?;
+        if let Some(why) = g.problem() {
+            return Err(format!("the backup's genesis is wrong: {why}"));
+        }
         let genesis_hash = Chain::from_genesis_protocol(&g, protocol)
             .tip()
             .header
@@ -622,6 +625,15 @@ pub fn restore(
             data.display()
         ));
     }
+    let unfinished = format!("node-{key}.restoring-");
+    for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+        if e.file_name().to_string_lossy().starts_with(&unfinished) {
+            println!(
+                "note: {} is left from a restore that was interrupted; it can be deleted",
+                e.path().display()
+            );
+        }
+    }
     // all of it, before anything is made: a damaged file is found in seconds
     let mut r = open(file)?;
     while r.next()?.is_some() {}
@@ -1044,6 +1056,46 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
     }
 
+    /// The layout of v0.20 and older (blocks.bin) can be backed up as it is, and comes back in the new layout.
+    #[test]
+    fn a_v0_20_directory_can_be_backed_up() {
+        let d = tmp("legacy");
+        let c = node(&d, 2, 9);
+        let data = node_dir(&d, "a");
+        let old = d.join("node-old");
+        fs::create_dir_all(&old).unwrap();
+        let mut f = File::create(old.join("blocks.bin")).unwrap();
+        for h in 1..9 {
+            let b = c.blocks.get(h).unwrap();
+            crate::node::append_record(&mut f, &crate::codec::to_vec(&b).unwrap()).unwrap();
+        }
+        fs::copy(data.join("tip.bin"), old.join("tip.bin")).unwrap();
+        let files = || {
+            let mut v: Vec<_> = fs::read_dir(&old)
+                .unwrap()
+                .flatten()
+                .map(|e| (e.file_name(), fs::read(e.path()).unwrap()))
+                .collect();
+            v.sort();
+            v
+        };
+        let before = files();
+        let (a, b) = (d.join("new.qbak"), d.join("old.qbak"));
+        backup(&d, "a", &a).unwrap();
+        backup(&d, "old", &b).unwrap();
+        assert_eq!(files(), before, "the old directory is only read");
+        let (x, y) = (fs::read(&a).unwrap(), fs::read(&b).unwrap());
+        let ((x, sx), (y, sy)) = (read(&x).unwrap(), read(&y).unwrap());
+        assert_eq!((sx.blocks, sx.tip), (9, c.tip().header.hash()));
+        assert_eq!(sx.tip, sy.tip);
+        let enc = |v: &Vec<Block>| crate::codec::to_vec(v).unwrap();
+        assert_eq!(enc(&x), enc(&y), "the same blocks from both layouts");
+        let to = d.join("to");
+        restore(&b, &to, "z", Role::Rpc, false).unwrap();
+        assert_eq!(crate::dbtool::verify(&to, "z", true).unwrap(), 0);
+        let _ = fs::remove_dir_all(&d);
+    }
+
     /// No changed, cut or lengthened file is taken for a backup, and a restore of one leaves nothing behind.
     #[test]
     fn damage_anywhere_is_found() {
@@ -1128,6 +1180,30 @@ mod tests {
         assert!(e.contains("of another chain"), "{e}");
         let _ = fs::remove_dir_all(&d);
         let _ = fs::remove_dir_all(&other);
+    }
+
+    /// Found by the fuzz target `backup_read`: a genesis no chain can start from is an error, not a crash.
+    #[test]
+    fn an_impossible_genesis_is_refused() {
+        let a = Keypair::generate();
+        for (alloc, why) in [
+            (vec![(a.address(), u64::MAX)], "exceeds the maximum"),
+            (vec![(a.address(), 1), (a.address(), 2)], "twice"),
+        ] {
+            let g = Genesis {
+                chain_id: CID,
+                validators: vec![(a.pk.clone(), 100_000)],
+                alloc,
+            };
+            let head = Head {
+                created_ms: 1,
+                made_by: "test".into(),
+                genesis: genesis_to_bytes(&g, 3),
+            };
+            let bytes = Writer::new(vec![], &head).unwrap().finish().unwrap().0;
+            let e = read(&bytes).unwrap_err();
+            assert!(e.contains(why), "{e}");
+        }
     }
 
     /// The hold ends only with a block that is later than anything the validator can have signed for.

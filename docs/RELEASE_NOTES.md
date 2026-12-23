@@ -1,5 +1,23 @@
 # Release notes
 
+## Unreleased: backup and restore, and a node that mends its own disk (no protocol change)
+
+Consensus rules, block encoding and wire messages are unchanged. Nodes run in one network with v0.23.x, and no migration is needed.
+
+- **Backup (Phase 3a, `src/backup.rs`):** `qchain db backup` writes every finalized block and the genesis to one file, also while the node
+  runs. `db check-backup` reads or executes it. `db restore` makes a node directory from it and executes every block first. No keys are
+  in it.
+- **A restored validator cannot sign twice.** It follows the chain and signs nothing until a block made after the restore is
+  final. Before, a validator that lost its disk had no safe way back.
+- **Old blocks are checked while the node runs (Phase 3b, `src/scrub.rs`):** once a week, slowly. A block that has gone bad on disk is taken
+  from another node, checked, and written to the same place. `/api/status` shows it (`stored_blocks`).
+- **F57 (Low), the block log is no longer written in append mode:** each record goes to the place the database has for it, also if the file has lost its
+  end under the running node. Found by the new test.
+- **Tests:** new are `tests/backup.py`, `tests/scrub.py`, a ninth fuzz target (`backup_read`, which found one flaw in the new code before
+  release) and 10 unit tests. Run on this code, all passing: 172 unit tests in release (171 in debug, before the last one was added), the 10
+  live scripts, `net_faults.py`, and the storage tests again because writing changed (crash at every step, corruption, kills, roles, full
+  disk, state database in both modes). Not run: Windows, simulated power cuts, backups of many GB.
+
 ## v0.23.1 — a new explorer and wallet, and pages that always load (no protocol change)
 
 Not audited. Consensus rules, block encoding, wire messages and storage are unchanged from v0.23.0: nodes of both

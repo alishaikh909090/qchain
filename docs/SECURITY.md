@@ -15,13 +15,15 @@ production readiness. This file lists what the design assumes and what is known 
    code have not been audited, and they do get advisories: `fips204` 0.5.0 had RUSTSEC-2026-0682 (fixed by
    0.5.1 in v0.19.2). Run `cargo audit` before every release.
 4. **A validator never runs two instances with one key, and is never restored from an older copy of its data
-   directory.** Either looks like double-signing and is slashed (100%).
+   directory.** Either looks like double-signing and is slashed (100%). `qchain db restore` from a backup is the safe
+   way back: the node signs nothing until a block made after the restore is final (STORAGE.md, "Backup and restore"). That
+   rule assumes that the old node is off and that this machine's clock is not more than 15 s slow, or that the chain shows it is.
 5. The operator's machine and disk are not compromised. Key files are encrypted at rest by default (Argon2id +
    ChaCha20-Poly1305) but plain files still load, and a running node holds its seed in memory.
 6. Genesis is obtained and checked out-of-band: the hash is published through another channel and checked
    with `fetch-genesis --sha3` (refuses a mismatch, v0.19.2) or `deploy/setup-node.sh --genesis-sha3`.
 7. Wall-clock time is only used for timeouts and header timestamps; the protocol does not require
-   synchronized clocks for safety.
+   synchronized clocks for safety. One exception: when a validator restored from a backup signs again (point 4).
 
 ## What the tests demonstrate (and don't)
 

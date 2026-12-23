@@ -75,7 +75,10 @@ Closes the long-range attack: old validators who unstaked could secretly sign a 
     HOURS=3 python3 tests/soak.py OUT          # hours of load with kills, pauses and damaged files; all chains re-executed after
     sudo CUTS=90 bash tests/storage_powercut.sh   # simulated power cuts on a custom FUSE fs (Linux only; not real hardware): docs/POWER_LOSS.md
     ROLE0=rpc bash tests/memory_plateau.sh   # node memory under sustained load, per role
+    python3 tests/backup.py                    # backups under load, a lost disk and a safe restore (and what happens without the wait), kills
+    python3 tests/scrub.py                     # stored blocks damaged under a running node: found and taken from other nodes again
     windows\migrate-test.bat          # Windows: migration test on copies of the laptop's chain folders
+    windows\backup.bat                # Windows: backup of the laptop chains, each executed again from genesis
     windows\disk-test.bat             # Windows: how long a block waits for its state on this disk, then state-db-test
     sudo MBIT=4 python3 tests/slow_link.py     # two homes joined by a slow line (two network namespaces): load, longest wait for a block, bytes
     API=http://127.0.0.1:8080 python3 tests/wallet_ui.py   # the wallet page in headless Chrome against a running node with a faucet

@@ -60,6 +60,29 @@ pub struct Genesis {
     pub alloc: Vec<(Address, u64)>,
 }
 
+impl Genesis {
+    /// Why no chain can start from this genesis, if none can.
+    pub fn problem(&self) -> Option<String> {
+        // arithmetic headroom: every sum of balances/stakes later fits in u64 with room to spare
+        let supply: u128 = self.alloc.iter().map(|(_, a)| *a as u128).sum::<u128>()
+            + self
+                .validators
+                .iter()
+                .map(|(_, a)| *a as u128)
+                .sum::<u128>();
+        if supply > MAX_GENESIS_SUPPLY as u128 {
+            return Some(format!(
+                "genesis supply {supply} exceeds the maximum {MAX_GENESIS_SUPPLY}"
+            ));
+        }
+        let mut seen = BTreeSet::new();
+        if !self.alloc.iter().all(|(a, _)| seen.insert(*a)) {
+            return Some("genesis allocates the same address twice".into());
+        }
+        None
+    }
+}
+
 /// genesis.bin: protocol 1 is the encoded `Genesis` (as written by every version up to v0.16);
 /// protocol 2 and later append the protocol number (u32). The decoder is strict, so each byte
 /// string has exactly one reading.
@@ -1763,18 +1786,9 @@ impl Chain {
     }
 
     pub fn from_genesis_protocol(g: &Genesis, protocol: u32) -> Chain {
-        // arithmetic headroom: every sum of balances/stakes later fits in u64 with room to spare
-        let supply: u128 = g.alloc.iter().map(|(_, a)| *a as u128).sum::<u128>()
-            + g.validators.iter().map(|(_, a)| *a as u128).sum::<u128>();
-        assert!(
-            supply <= MAX_GENESIS_SUPPLY as u128,
-            "genesis supply {supply} exceeds the maximum {MAX_GENESIS_SUPPLY}"
-        );
-        let mut seen = BTreeSet::new();
-        assert!(
-            g.alloc.iter().all(|(a, _)| seen.insert(*a)),
-            "genesis allocates the same address twice"
-        );
+        if let Some(why) = g.problem() {
+            panic!("{why}");
+        }
         let mut state = State {
             protocol,
             ..State::default()

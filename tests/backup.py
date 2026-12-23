@@ -8,10 +8,12 @@
   C. The same loss with --sign-at-once instead: the validator signs another proposal for the height it had signed one for.
      If the others get to see it, its whole stake is burned. This shows that B tests something.
   D. An rpc node from a backup has the same indexes; a whole network goes back to a backup and runs on.
+  E. Backups and restores killed at random moments: no half file has the name asked for, no half directory the name of a
+     node, and the next try works.
 
-usage: python3 tests/backup.py [A B C D]    needs: cargo build --release; exit 1 on a failure
+usage: python3 tests/backup.py [A B C D E]    needs: cargo build --release; exit 1 on a failure
 """
-import json, os, re, signal, subprocess, sys, time
+import json, os, random, re, shutil, signal, subprocess, sys, time
 
 from livenet import P, Q, env, finish, ok, run, up
 
@@ -167,6 +169,56 @@ def d():
     n.end()
 
 
-for name in sys.argv[1:] or ["A", "B", "C", "D"]:
-    {"A": a, "B": b, "C": c_, "D": d}[name.upper()]()
+def e():
+    print("E. killed at random moments")
+    n = up("e")
+    run("loadtest", "--dir", n.d, "--node", f"127.0.0.1:{P}", "--from", "alice", "--txs", 3000)
+    n.end()
+    rnd = random.Random(int(os.environ.get("SEED", "1")))
+
+    def timed(*a):
+        t = time.time()
+        c, o = run(*a)
+        return c, time.time() - t
+
+    def killed(after, *a):
+        p = subprocess.Popen([Q, *a], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
+        try:
+            p.wait(after)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait()
+            return True
+        return False
+
+    c, full = timed("db", "backup", "--dir", n.d, "--key", "val0", "--out", f"{n.d}/good.qbak")
+    assert c == 0
+    cut, half = 0, []
+    for k in range(25):
+        f = f"{n.d}/k{k}.qbak"
+        cut += killed(rnd.random() * full, "db", "backup", "--dir", n.d, "--key", "val0", "--out", f)
+        if os.path.exists(f) and run("db", "check-backup", f)[0]:
+            half.append(f)
+    ok(cut >= 10 and not half, f"25 backups, {cut} of them killed: every file with its name is complete {half}")
+    good = f"{n.d}/good.qbak"
+    c, full = timed("db", "restore", "--from", good, "--dir", f"{n.d}/r0", "--key", "x")
+    assert c == 0
+    cut, half, done = 0, [], 0
+    for k in range(25):
+        a = ("db", "restore", "--from", good, "--dir", f"{n.d}/r", "--key", "x")
+        cut += killed(rnd.random() * full, *a)
+        if os.path.exists(f"{n.d}/r/node-x"):
+            done += 1
+            if run("db", "verify", "--dir", f"{n.d}/r", "--key", "x", "--deep")[0] or not os.path.exists(f"{n.d}/r/node-x/RESTORED"):
+                half.append(k)
+            shutil.rmtree(f"{n.d}/r/node-x")
+    ok(cut >= 10 and not half, f"25 restores, {cut} of them killed, {done} finished: every node directory is whole and held back {half}")
+    c, o = run(*a)
+    ok(c == 0 and "can be deleted" in o, "the next restore works and names what the killed ones left")
+    c, o = run("db", "export-legacy", "--dir", f"{n.d}/r", "--key", "x")
+    ok(c == 2 and "must not sign yet" in o, "no way back to an older version while it must not sign")
+
+
+for name in sys.argv[1:] or ["A", "B", "C", "D", "E"]:
+    {"A": a, "B": b, "C": c_, "D": d, "E": e}[name.upper()]()
 finish("BACKUP")
