@@ -15,6 +15,6 @@ Zaroorat: Windows 10 ya 11, internet, taqreeban 1 ghanta. Laptop charger par lag
 4. Script friend-keys.txt banayegi. Wo file dost ko bhej dein. Us mein sirf public keys hain.
 5. Dost aap ko invite.txt bhejega. Usay isi folder mein (ya Downloads mein) save karein. Baqi khud chalega.
 6. Dost jab kahe WiFi band karein, phir wapas on karein.
-7. Aakhir mein window mein Enter dabayein aur friend-result.txt dost ko bhej dein.
+7. Aakhir mein jaanch khud shuru hoti hai (ya window mein Enter dabayein). Phir friend-result.txt dost ko bhej dein.
 
 "net\keys" folder kisi ko na bhejein: us mein aap ki private keys hain.

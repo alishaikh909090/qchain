@@ -1,4 +1,4 @@
-# Benchmarks (v0.19.2 – v0.22.0 and after)
+# Benchmarks (v0.19.2 – v0.23.0)
 
 Every number here was measured and the raw output is kept next to this file. None of it is a claim about
 a network of separate machines: **all four validators and the load client ran on one 2-vCPU machine**, so
@@ -528,17 +528,17 @@ Cloudflare quick tunnel. One real run; all checks on the first laptop passed.
 
 What happened to the two slow blocks above: `tests/slow_link.py` rebuilds the test with two network namespaces joined by one
 TCP forwarder with limited bandwidth in each direction and 60 ms delay. Validators 0 and 1 are on one side, 2 and 3 on
-the other. 2,016 transfers go to validator 0 (504 at 1 Mbit/s). "After" is the code after v0.22.0 (RELEASE_NOTES.md).
-One run each; times differ by some tens of percent from run to run.
+the other. 2,016 transfers go to validator 0 (504 at 1 Mbit/s). "v0.23.0" was measured on its code before the version number was raised.
+v0.23.0 at 10 and 4 Mbit/s: two runs, both values; otherwise one run.
 
-| Line | | v0.22.0 | After |
+| Line | | v0.22.0 | v0.23.0 |
 |---|---|---|---|
-| 10 Mbit/s | All transfers final | **never: the chain stands still for good** | 20.9 s |
-| | Longest wait for a block | – | 3.8 s |
-| | Sent over the line, out / back | 80 MB and more, without end | 21.5 / 2.4 MB |
-| 4 Mbit/s | All transfers final | not measured to the end | 60.8 s |
-| | Longest wait for a block | | 6.4 s |
-| | Sent over the line, out / back | | 24.1 / 4.3 MB |
+| 10 Mbit/s | All transfers final | **never: the chain stands still for good** | 20.9 s, 25.2 s |
+| | Longest wait for a block | – | 3.8 s, 7.2 s |
+| | Sent over the line, out / back | 80 MB and more, without end | 21.5 / 2.4 MB, 21.2 / 2.7 MB |
+| 4 Mbit/s | All transfers final | not measured to the end | 60.8 s, 60.8 s |
+| | Longest wait for a block | | 6.4 s, 19.1 s |
+| | Sent over the line, out / back | | 24.1 / 4.3 MB, 25.0 / 4.2 MB |
 | 1 Mbit/s, 504 transfers | All final | not run | 89.7 s |
 | | Longest wait for a block | | 34.1 s |
 
@@ -550,7 +550,7 @@ One run each; times differ by some tens of percent from run to run.
 
 On one machine without a slow line (`net_bench.py`, as in the first section, 20,032 transfers):
 
-| | v0.22.0 | After |
+| | v0.22.0 | v0.23.0 |
 |---|---|---|
 | Throughput | 202.3 per second | 200.9 per second |
 | Sent per full block by the validator that takes the transfers in | 10.7 MB | 3.9 MB |
@@ -559,7 +559,7 @@ On one machine without a slow line (`net_bench.py`, as in the first section, 20,
 | Highest memory per validator | 149 to 164 MB | 119 to 122 MB |
 | Finality latency, idle, median | 1.11 s | 1.02 s |
 
-One run each. The version field says 0.22.0 in both: the number is raised at the release. Raw:
+One run each. The version field says 0.22.0 in both: the number was raised after the measurement. Raw:
 `docs/bench-v0.22.0-cloud.json`, `docs/bench-compact-cloud.json`.
 
 ## Two hours of load with faults (2026-12-22)

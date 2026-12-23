@@ -1,4 +1,4 @@
-# qchain technical whitepaper (v0.22.0)
+# qchain technical whitepaper (v0.23.0)
 
 Status: research prototype. Not audited, not production-ready, no real value should ever depend on it.
 This document describes what the code in this repository does; anything not implemented is listed in
@@ -297,7 +297,9 @@ and restarts from a state snapshot checked against the stored block headers. Sin
 are in checksummed log segments and the explorer indexes in a database (`state.redb`). Over 10,000
 blocks, memory levelled off at 24.5 MiB with an 8 MiB block cache; with the default 64 MiB it reached
 88 MiB and was still rising slowly. A restart took 0.23 s, against 14.6 s re-executing from genesis. Idle chains make one empty block per 30 s instead of one per second
-(`docs/STORAGE.md`, `docs/BENCHMARKS.md`). Votes are still relayed as full 3.3 KB signatures to every peer,
+(`docs/STORAGE.md`, `docs/BENCHMARKS.md`). Since v0.23.0 blocks are sent
+as lists of transaction ids and each transaction crosses a connection about once, so four validators keep up over a
+4 Mbit/s home line (measured in a simulation of two homes). Votes are still relayed as full 3.3 KB signatures to every peer,
 so bandwidth per validator grows roughly with the square of the validator count. That, and moving state and
 indexes to disk, must be addressed before a long-running public network with many validators
 (`docs/TESTNET_PLAN.md`).

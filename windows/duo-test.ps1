@@ -1,5 +1,5 @@
 # Two laptops, one chain (started by duo-test.bat). Each side makes its own keys; only public keys are exchanged.
-#  1. builds qchain v0.22.0 if needed and packs qchain-friend.zip for the friend (no secrets in it)
+#  1. builds qchain v0.23.0 if needed and packs qchain-friend.zip for the friend (no secrets in it)
 #  2. waits for friend-keys.txt, makes the genesis block, writes invite.txt (link and genesis) for the friend
 #  3. runs val0 and val1 here, and when the friend's two have joined, tests over the real internet: idle blocks,
 #     transfers, a contract, the friend's WiFi off and on again, ten steady minutes, db verify --deep
@@ -8,7 +8,7 @@
 # encrypted: throwaway test chain, coins without value. Nothing is deleted.
 # For testing the script itself: QCHAIN_EXE, QCHAIN_WASM, CLOUDFLARED, DUO_STEADY (seconds), DUO_TXS.
 $ErrorActionPreference = 'Stop'
-$Ver = '0.22.0'
+$Ver = '0.23.0'
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $LogDir = Join-Path $Root 'logs'
 $Log = Join-Path $LogDir 'duo-test.log'
@@ -161,6 +161,6 @@ foreach ($v in 'val0', 'val1') {
 }
 $x = @(Select-String -Path (Join-Path $D 'node*.txt*') -Pattern 'panicked|FATAL|slash|equivocat')
 Check ($x.Count -eq 0) "log mein koi crash ya double-sign nahi $(if ($x.Count) { $x[0].Line })"
-Ask 'DOST se kahein: apni window mein Enter dabaye aur friend-result.txt aap ko bheje.'
+Ask 'DOST se kahein: apni window mein Enter dabaye (ya 2 minute ruke, khud ho jata hai) aur friend-result.txt aap ko bheje.'
 if ($script:Failed -eq 0) { Say 'DUO TEST: ALL PASS' } else { Say "DUO TEST: $($script:Failed) FAILED" }
 Say "files: $D"

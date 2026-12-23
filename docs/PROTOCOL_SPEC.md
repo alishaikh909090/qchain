@@ -1,6 +1,6 @@
-# qchain protocol specification (v0.22.0)
+# qchain protocol specification (v0.23.0)
 
-Status: describes what qchain v0.22.0 does, so that an auditor can check the code against it and another
+Status: describes what qchain v0.23.0 does, so that an auditor can check the code against it and another
 team could write a compatible client. Not audited. Where this document and the code disagree, the code
 is what runs today and the disagreement is a bug to report.
 
@@ -375,7 +375,7 @@ list, unbonding, delegations, minted, burned }`, [15] `Ack(String)`, [16] `GetRe
 [17] `Receipt(Option<(u64, Receipt)>)`, [18] `View { contract, method, input, caller }`, [19] `ViewResult { ok, ret,
 gas_used, error, height }`. A peer that sends `Hello` is a node (it receives gossip); others are clients.
 
-**Messages added after v0.22.0.** A node that knows them sends `Peers(["+compact1"])` after its `Hello`. That is no
+**Messages added in v0.23.0.** A node that knows them sends `Peers(["+compact1"])` after its `Hello`. That is no
 address, so older nodes ignore it. The messages below go only to peers that sent it; an older node could not
 decode them and would close the connection. All others get [3] to [6] as before.
 
@@ -457,7 +457,7 @@ node refuse any block at those heights with another hash.
 
 These are local choices of the reference node; another client may differ without breaking consensus.
 Mempool: minimum fee 1 (evidence and unjail exempt), 10,000 transactions, 64 per sender. A leader
-proposes at most 300 transactions. After v0.22.0 it proposes fewer when blocks take long (at least 20), and first those
+proposes at most 300 transactions. Since v0.23.0 it proposes fewer when blocks take long (at least 20), and first those
 that all validators it is connected to have; after 5 s those that validators with 2/3 of their stake have. A node does not vote for a proposal timed more than 15 s ahead of its
 clock. Peers: 128 inbound connections (8 per IP), 16 outbound dials, handshakes 6 per IP then one per 2 s
 and 32 in progress at most, message rate limits per peer (a `View` costs 10 messages, `GetBlocks` 20,

@@ -1,4 +1,4 @@
-# qchain architecture (v0.22.0)
+# qchain architecture (v0.23.0)
 
 ## 1. Source map
 
@@ -47,7 +47,7 @@ Decide ─► certificate = stored precommits of that round ─► Chain::commit
 ```
 
 Votes and proposals are relayed on first receipt. Since a full block is 1.6 MB and every peer has had its
-transactions already, nodes after v0.22.0 send each other blocks as lists of ids:
+transactions already, nodes since v0.23.0 send each other blocks as lists of ids:
 
 ```
 new tx ─► HaveTxs(id) ─► peer lacks it ─► GetTxs ─► Txs ─► mempool ─► HaveTxs(id) to its peers

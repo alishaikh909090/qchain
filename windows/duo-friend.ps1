@@ -1,7 +1,7 @@
 # The friend's side of the two-laptop test: makes two keys here (only the public halves leave this laptop), waits for
 # the invitation (the other side's link and the genesis block), then runs val2 and val3 until Enter is pressed and
 # checks what they stored. Connects outwards only.
-# For testing the script itself: CLOUDFLARED (another tunnel program), DUO_STOP_FILE.
+# For testing the script itself: CLOUDFLARED (another tunnel program), DUO_STOP_FILE, DUO_STEADY.
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Log = Join-Path $Root 'friend-result.txt'
@@ -43,8 +43,9 @@ $null = Run $Cf "access tcp --hostname $($Inv[1]) --url 127.0.0.1:9710" (Join-Pa
 Start-Sleep 3
 $env:QCHAIN_IDLE_BLOCK_MS = '1000'
 foreach ($i in 2, 3) { $null = Run $Exe "node --dir `"$Net`" --key val$i --listen 127.0.0.1:$(9710 + $i) --seeds 127.0.0.1:9710,127.0.0.1:$(9715 - $i) --http 127.0.0.1:$(8710 + $i)" (Join-Path $D "node$i.txt") }
-Say 'Chal raha hai. Ye window band na karein. Jo dost kahe wo karein; aakhir mein yahan Enter dabayein.'
-$last = -1; $since = Get-Date; $shown = Get-Date; $quiet = $false; $told = $false
+Say 'Chal raha hai. Ye window band na karein. Jo dost kahe wo karein; aakhir mein jaanch khud shuru hoti hai (ya Enter dabayein).'
+$last = -1; $since = Get-Date; $shown = Get-Date; $quiet = $false; $told = $false; $back = $null
+$steady = 480; if ($env:DUO_STEADY) { $steady = [int]$env:DUO_STEADY * 0.8 }
 while ($true) {
     if ($env:DUO_STOP_FILE) { if (Test-Path $env:DUO_STOP_FILE) { break } }
     elseif ([Console]::KeyAvailable) { if ([Console]::ReadKey($true).Key -eq 'Enter') { break } }
@@ -52,9 +53,11 @@ while ($true) {
     $h = Height 8712
     if ($h -gt $last) {
         if ($h -ge 2 -and -not $told) { Say "JUR GAYE: block $h"; $told = $true }
-        if ($quiet -and $told) { Say "blocks wapas shuru, $([int]((Get-Date) - $since).TotalSeconds) s ke waqfe ke baad" }
+        if ($quiet -and $told) { Say "blocks wapas shuru, $([int]((Get-Date) - $since).TotalSeconds) s ke waqfe ke baad"; $back = Get-Date }
         $quiet = $false; $last = $h; $since = Get-Date
     } elseif (-not $quiet -and ((Get-Date) - $since).TotalSeconds -gt 20) { Say "20 s se koi naya block nahi (block $last)"; $quiet = $true }
+    # after the WiFi part and 8 more minutes of blocks, a long silence means that the other side has finished
+    if ($quiet -and $back -and ($since - $back).TotalSeconds -ge $steady -and ((Get-Date) - $since).TotalSeconds -gt 90) { Say 'test khatam, jaanch ho rahi hai...'; break }
     if (((Get-Date) - $shown).TotalSeconds -ge 15) { Write-Host "  block $last"; $shown = Get-Date }
     Start-Sleep -Milliseconds 500
 }

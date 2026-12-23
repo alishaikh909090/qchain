@@ -1,6 +1,6 @@
 # Release notes
 
-## Unreleased — blocks and transactions cross a slow line once (no protocol change)
+## v0.23.0 — blocks and transactions cross a slow line once (no protocol change)
 
 Not audited. Consensus rules and block encoding are unchanged, no migration. New nodes use new messages
 between themselves and the old ones with v0.22.0 and older nodes, so both run in one network. **On a slow line the
@@ -17,16 +17,20 @@ gain comes only when the nodes on both sides are updated.**
 - **Votes and blocks go before transactions** in what waits for a peer (`src/outbox.rs`).
 - **What was lost is asked for** instead of everything being sent again every 1.5 s (`src/here.rs`).
 - **Leaders** prefer transactions the other validators have already, and make smaller blocks when blocks take long.
-- **Measured:** with 2,016 transfers at 10 Mbit/s: v0.22.0 halts, now all final in 21 s. On one machine the speed is the same
+- **Measured:** with 2,016 transfers at 10 Mbit/s: v0.22.0 halts, now all final in 21 to 25 s. On one machine the speed is the same
   (201 transfers per second, v0.22.0: 202) and the four nodes together send 4.6 MB per full block instead of 39.
 - **F54 (Medium, liveness):** any peer could make a node refuse a good block by sending it a changed copy first. Fixed.
 - **F55 (Medium, stored data):** any peer could make a node store a final block with a public key left out, so that the
   node could not rebuild its state from its own blocks. Fixed. Both faults are in every earlier version; neither could change
   a balance or make two nodes disagree on a block. New test `tests/evil_relay.py` shows both on v0.22.0.
-- **Tests so far:** 160 unit tests (release and debug), clippy, selftest, `cargo audit`, JavaScript vectors; all live network
-  scripts, `net_faults.py`, storage crash, roles, corruption and `state_db.sh`; 3 minutes of fuzzing the decoder with the new
-  messages; 33 minutes of load with 13 faults, and 24 minutes with 9 faults where one validator ran v0.22.0: no failure.
-  Not yet: the other fuzz targets, Windows, and a second test between two homes with this code.
+- **Windows:** the friend's window of `duo-test.bat` now ends and checks its copies by itself.
+- **Tests for this release:** 160 unit tests (release; debug before the version number was raised), clippy, selftest, `cargo audit`,
+  NIST and JavaScript vectors, wallet bundle and contract builds identical; all live network scripts; `net_faults.py` (all
+  gating checks; the old count in check B reported 12 of 15 blocks); storage crash, roles, corruption, `state_db.sh` in both
+  modes, 40 random kills, 30 simulated power cuts, full disk; slow lines and the hostile relay; eight fuzz targets for 2
+  minutes each, no crash; 33 minutes of load with 13 faults, and 24 minutes with 9 faults where one validator ran v0.22.0:
+  no failure. The two-laptop scripts were rehearsed on two simulated homes. Not tested: Windows, and a second
+  test between two real homes with this version. Not rerun: legacy storage migration, the wallet's browser test.
 
 ## v0.22.0 — accounts and contracts on disk (experimental), faster block checks (no protocol change)
 
