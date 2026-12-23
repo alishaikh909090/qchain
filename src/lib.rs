@@ -9,6 +9,7 @@ pub mod chain;
 pub mod client;
 pub mod code;
 pub mod codec;
+pub mod compact;
 pub mod consensus;
 #[cfg(test)]
 mod contract_tests;
@@ -17,12 +18,15 @@ pub mod dbfile;
 pub mod dbtool;
 pub mod demo;
 pub mod failpoint;
+pub mod here;
 #[cfg(test)]
 mod kat;
 pub mod keystore;
 pub mod mirror;
 pub mod node;
+pub mod outbox;
 pub mod p2p;
+pub mod relay;
 pub mod smt;
 pub mod space;
 pub mod spv;

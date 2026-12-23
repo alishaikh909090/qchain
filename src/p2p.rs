@@ -10,6 +10,7 @@
 //! Grover leaves 128-bit security), one key per direction, counter nonces.
 
 use crate::chain::{Account, Block, SignedVote, Tx, Unbond, ValInfo};
+use crate::compact::Compact;
 use crate::crypto::*;
 use chacha20poly1305::aead::{Aead, KeyInit};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
@@ -92,6 +93,33 @@ pub enum Msg {
         error: String,
         height: u64,
     },
+    // Since v0.23, only to peers that announced `compact::FEATURE`: a version before cannot decode them.
+    /// `Proposal` with a list in place of the transactions.
+    CompactProposal {
+        c: Compact,
+        round: u32,
+        pol_round: Option<u32>,
+        sig: Vec<u8>,
+    },
+    /// `Commit` with a list in place of the transactions.
+    CompactCommit(Compact),
+    /// Transactions of a proposal or of the newest block, by position.
+    GetBlockTxs {
+        block: Hash,
+        want: Vec<u32>,
+    },
+    BlockTxs {
+        block: Hash,
+        txs: Vec<(u32, Tx)>,
+    },
+    /// Pending transactions the sender has, in place of sending each (`relay`).
+    HaveTxs(Vec<Hash>),
+    /// Send me these.
+    GetTxs(Vec<Hash>),
+    /// Some of the transactions asked for, and ids of those the sender no longer has.
+    Txs(Vec<Tx>, Vec<Hash>),
+    /// What the sender has of the height it works on: send what is missing (`here`).
+    Here(crate::here::Here),
 }
 
 #[derive(Serialize, Deserialize)]

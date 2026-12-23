@@ -18,9 +18,13 @@
 
 use crate::api::{ApiReply, ApiReq};
 use crate::chain::*;
+use crate::compact::{Compact, Partial};
 use crate::consensus::{Action, Engine, Snapshot, Timeout, VoteKind, VoteResult, timeout_ms};
 use crate::crypto::*;
+use crate::here::{Here, Item, Told, VoteId};
+use crate::outbox::{Outbox, outbox};
 use crate::p2p::{self, Msg};
+use crate::relay::Relay;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs::{self, File};
@@ -28,7 +32,7 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::mpsc::{RecvTimeoutError, Sender, SyncSender, TrySendError, channel, sync_channel};
+use std::sync::mpsc::{RecvTimeoutError, Sender, SyncSender, channel, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -53,6 +57,49 @@ const MEMPOOL_MAX: usize = 10_000;
 /// unjail are exempt: a reporter or a jailed validator must never be priced out of them.
 pub const MIN_RELAY_FEE: u64 = 1;
 
+/// A pending transaction that this node has for this long goes into its block when validators with 2/3 of the
+/// stake it is connected to have it; before, when all of them do.
+const WAIT_FOR_ALL: Duration = Duration::from_secs(5);
+
+fn vote_id(v: &SignedVote) -> VoteId {
+    (v.kind, v.round, v.validator, v.hash)
+}
+
+/// Rounds in `Here::proposals`, the latest ones.
+const MAX_ROUNDS_TOLD: usize = 64;
+
+/// Which of the pending transactions `(nonce, sender, spread)` to put in a block, at most `n`: the lowest nonces
+/// first (keeps each sender's order), those that are `spread` and only a few that are still on their way. A block
+/// of transactions that everyone has is a few KB to send; each other one costs 5 KB to every peer while the
+/// round's time runs.
+fn choose(pool: &[(u64, Address, bool)], n: usize) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..pool.len()).collect();
+    order.sort_by_key(|i| pool[*i].0);
+    let mut few = match pool.iter().any(|t| t.2) {
+        true => MIN_PROPOSE_TXS / 2,
+        false => MIN_PROPOSE_TXS,
+    };
+    let (mut out, mut wait) = (vec![], HashSet::new());
+    for i in order {
+        let (_, from, spread) = &pool[i];
+        if out.len() >= n {
+            break;
+        }
+        if wait.contains(from) {
+            continue;
+        }
+        if !spread {
+            if few == 0 {
+                wait.insert(*from); // its later ones cannot go before it
+                continue;
+            }
+            few -= 1;
+        }
+        out.push(i);
+    }
+    out
+}
+
 /// Does this tx meet the relay fee policy?
 pub fn pays_relay_fee(tx: &Tx) -> bool {
     tx.body.fee >= MIN_RELAY_FEE
@@ -68,6 +115,16 @@ const MEMPOOL_PER_SENDER: usize = 64;
 /// Without it a leader packs the whole mempool; measured on a 2-core box, a ~1450-tx block took longer
 /// to verify than the propose timeout and cost 3 rounds. Validators still accept larger blocks.
 const MAX_PROPOSE_TXS: usize = 300;
+/// ... and no fewer than this, however slowly blocks reach the others (`Node::set_pace`).
+const MIN_PROPOSE_TXS: usize = 20;
+/// An own block that took longer than this to become final was too much for the lines between the validators.
+const SLOW_BLOCK: Duration = Duration::from_millis(2500);
+/// New transactions are announced together this often (at once after a quiet time).
+const ANNOUNCE_EVERY: Duration = Duration::from_millis(30);
+/// Ids of transactions in blocks to remember.
+const DONE_IDS: usize = 20_000;
+/// About as many bytes of transactions in one message: a vote may have to wait for one.
+const TXS_BYTES: usize = 40_000;
 const MAX_INBOUND: usize = 128;
 /// Inbound connections (including ones still in the handshake) one IP address may hold, so a
 /// single host cannot take every inbound slot or make the node do many handshakes in parallel.
@@ -117,7 +174,6 @@ const MAX_OUTBOUND: usize = 16;
 /// early peer could leave a node unable to dial anyone else.
 const MAX_DIAL_FAILURES: u32 = 10;
 const MAX_KNOWN_PEERS: usize = 1000;
-const SEND_QUEUE: usize = 4096;
 const BAN_TIME: Duration = Duration::from_secs(60);
 /// token bucket: (refill per second, burst)
 const RATE_NODE: (f64, f64) = (500.0, 2000.0);
@@ -166,7 +222,7 @@ pub fn valid_peer_addr(a: &str) -> bool {
 pub enum Ev {
     Up {
         pid: u64,
-        tx: SyncSender<Msg>,
+        tx: Outbox,
         pk: Vec<u8>,
         dial: bool,
     },
@@ -288,7 +344,7 @@ fn run_conn(s: TcpStream, dial_addr: Option<String>, net: Arc<Net>) -> bool {
         return false;
     }
     let pid = NEXT_PID.fetch_add(1, Ordering::Relaxed);
-    let (tx, rx) = sync_channel::<Msg>(SEND_QUEUE);
+    let (tx, rx) = outbox();
     if net.ev.send(Ev::Up { pid, tx, pk, dial }).is_err() {
         return false;
     }
@@ -316,8 +372,41 @@ fn run_conn(s: TcpStream, dial_addr: Option<String>, net: Arc<Net>) -> bool {
 const PEER_PING: Duration = Duration::from_secs(5);
 const PEER_SILENT: Duration = Duration::from_secs(15);
 
+/// A round's proposal: pol_round, the leader's signature, and the peer it came from.
+type Offer = (u32, Option<u32>, Vec<u8>, Option<u64>);
+
+/// A proposed block that misses transactions.
+struct Waiting {
+    p: Partial,
+    /// the rounds it is proposed in, to go on with once it is whole
+    offers: Vec<Offer>,
+    /// peers that sent it, so have it; the last one was asked at `asked`
+    from: Vec<u64>,
+    asked: Instant,
+}
+
+/// Transactions of a block asked for: how long until another peer that has them is asked. Long enough
+/// for a full block on a slow line, or the same megabytes would be sent twice when there is least room.
+const ASK_AGAIN: Duration = Duration::from_secs(5);
+/// ... and this much longer for each transaction asked for: what 5.4 KB take at 1 Mbit/s.
+const PER_TX: Duration = Duration::from_millis(45);
+
+/// Blocks waiting for transactions at once. One leader's signature can start one per round it leads.
+const MAX_WAITING: usize = 64;
+
+enum Body {
+    Full(Block),
+    Compact(Compact),
+}
+
 struct Peer {
-    tx: SyncSender<Msg>,
+    tx: Outbox,
+    /// takes blocks without their transactions (`compact`) and ids of pending ones (`relay`)
+    compact: bool,
+    /// ids to tell it of at the next `announce`
+    news: Vec<Hash>,
+    /// what it was sent of this height (`here`)
+    told: Told,
     /// when this peer last sent us anything / when we last pinged it
     last_rx: Instant,
     last_ping: Instant,
@@ -337,7 +426,7 @@ const VIEW_WORKERS: usize = 2;
 const VIEW_QUEUE: usize = 16;
 
 enum ViewReply {
-    Peer(SyncSender<Msg>),
+    Peer(Outbox),
     Api(Sender<ApiReply>),
 }
 
@@ -400,7 +489,7 @@ fn start_view_workers() -> SyncSender<ViewJob> {
                     let r = j.snap.call(&j.contract, &j.method, j.input, j.caller);
                     match j.reply {
                         ViewReply::Peer(p) => {
-                            let _ = p.try_send(view_msg(r, height));
+                            let _ = p.send(view_msg(r, height));
                         }
                         ViewReply::Api(a) => {
                             let _ = a.send(view_api_json(r, height));
@@ -458,6 +547,24 @@ struct Node {
     valid_states: HashMap<Hash, (Hash, State)>,
     /// round -> (block hash, pol_round, leader signature): the first proposal seen per round
     round_props: BTreeMap<u32, (Hash, Option<u32>, Vec<u8>)>,
+    /// rounds whose proposal the engine was told of (it needs the whole block; `round_props` the header only)
+    proposed: BTreeSet<u32>,
+    /// proposed blocks that miss transactions, by hash; the round's leader signed each
+    partial: HashMap<Hash, Waiting>,
+    /// peers that have the next block, final, while this node lacks transactions of it; the first was asked then
+    behind: Vec<(u64, Instant)>,
+    relay: Relay,
+    /// since when a pending transaction is here, and the peers that have it, by its id
+    holders: HashMap<Hash, (Instant, Vec<u64>)>,
+    /// ids of transactions in the newest blocks, oldest first: a peer may still announce them
+    done: (HashSet<Hash>, VecDeque<Hash>),
+    /// last time the peers were told of new transactions / the relay gave up on late ones
+    announced: Instant,
+    gave_up: Instant,
+    /// most transactions in the next block this node proposes (see `Node::pace`)
+    pace: usize,
+    /// when this node proposed at this height
+    proposed_at: Option<Instant>,
     /// every verified vote of this height: (kind, round, validator) -> signed votes (1; more = equivocation)
     vstore: BTreeMap<(VoteKind, u32, Address), Vec<SignedVote>>,
     reported: HashSet<Address>,
@@ -479,10 +586,20 @@ struct Node {
 fn msg_cost(m: &Msg) -> f64 {
     match m {
         Msg::View { .. } => 10.0,
-        Msg::GetBlocks { .. } => 20.0,
+        Msg::GetBlocks { .. } | Msg::GetBlockTxs { .. } => 20.0,
+        // as many as single `Tx` messages would cost; ids and requests for a few are cheap
+        Msg::Txs(t, _) => t.len().max(1) as f64,
+        Msg::HaveTxs(ids) => 1.0 + ids.len() as f64 / 100.0,
+        Msg::GetTxs(ids) => 1.0 + ids.len() as f64 / 10.0,
         Msg::GetValidators => 5.0,
         _ => 1.0,
     }
+}
+
+/// `QCHAIN_NO_COMPACT=1`: neither send nor take blocks as lists, like a version before v0.23 (for tests).
+fn takes_lists() -> bool {
+    static YES: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *YES.get_or_init(|| std::env::var("QCHAIN_NO_COMPACT").map_or(true, |v| v != "1"))
 }
 
 fn sync_range(from: u64, have: usize) -> Option<(usize, usize)> {
@@ -596,7 +713,7 @@ impl Node {
         self.chain.state.validators.contains_key(&self.me) && self.chain.state.is_active(&self.me)
     }
     fn push(&self, pid: u64, p: &Peer, m: Msg) {
-        if let Err(TrySendError::Full(_)) = p.tx.try_send(m) {
+        if p.tx.send(m).is_err() {
             self.kick.borrow_mut().push(pid); // peer can't keep up: drop it
         }
     }
@@ -612,6 +729,62 @@ impl Node {
             }
         }
     }
+    /// A proposal to every node but `except`: as a list to those that take it if `list` (then this node must
+    /// hold the block in `props`, to answer for its transactions), else whole. `again`: they have had it
+    /// before, so nothing is sent whole down a line that has not even taken the messages before.
+    fn broadcast_proposal(&mut self, b: &Block, offer: &Offer, list: bool) {
+        let (round, pol_round, sig, except) = offer;
+        let (round, pol_round) = (*round, *pol_round);
+        let mut c = None;
+        for (pid, p) in &self.peers {
+            if Some(*pid) == *except || !p.node {
+                continue;
+            }
+            let m = if list && p.compact {
+                Msg::CompactProposal {
+                    c: c.get_or_insert_with(|| Compact::of(b)).clone(),
+                    round,
+                    pol_round,
+                    sig: sig.clone(),
+                }
+            } else {
+                Msg::Proposal {
+                    block: b.clone(),
+                    round,
+                    pol_round,
+                    sig: sig.clone(),
+                }
+            };
+            self.push(*pid, p, m);
+        }
+        self.mark_sent(Item::Proposal(round), *except);
+    }
+    /// All peers that take lists, but for `except`, were sent this.
+    fn mark_sent(&mut self, i: Item, except: Option<u64>) {
+        let now = Instant::now();
+        for (pid, p) in &mut self.peers {
+            if p.node && p.compact && Some(*pid) != except {
+                p.told.sent(i, now);
+            }
+        }
+    }
+    fn broadcast_vote(&mut self, sv: SignedVote, except: Option<u64>) {
+        self.mark_sent(Item::Vote(vote_id(&sv)), except);
+        self.broadcast(Msg::Vote(sv), except);
+    }
+    fn broadcast_commit(&mut self, b: Block, except: Option<u64>) {
+        let mut c = None;
+        for (pid, p) in &self.peers {
+            if Some(*pid) != except && p.node {
+                let m = match p.compact {
+                    true => Msg::CompactCommit(c.get_or_insert_with(|| Compact::of(&b)).clone()),
+                    false => Msg::Commit(b.clone()),
+                };
+                self.push(*pid, p, m);
+            }
+        }
+        self.mark_sent(Item::Final(b.header.height), except);
+    }
     fn reply_client(&self, pid: u64, text: String) {
         if let Some(p) = self.peers.get(&pid)
             && !p.node
@@ -620,6 +793,7 @@ impl Node {
         }
     }
     fn drop_peer(&mut self, pid: u64) {
+        self.relay.gone(pid);
         if let Some(p) = self.peers.remove(&pid)
             && let Some(l) = &p.listen
         {
@@ -661,8 +835,118 @@ impl Node {
         self.mempool_ids.insert(id);
         self.mempool.push((id, tx.clone()));
         *self.pending_by.entry(who).or_default() += 1;
-        self.broadcast(Msg::Tx(tx.clone()), None);
+        self.spread(id, &tx, &[]);
         tx
+    }
+    /// Tell the peers of a transaction that is new here. Those that have it (`has`) are told the id all the same:
+    /// so they know that this node has it too (`holders`).
+    fn spread(&mut self, id: Hash, tx: &Tx, has: &[u64]) {
+        for p in self.peers.values_mut() {
+            if p.node && p.compact {
+                p.news.push(id);
+            }
+        }
+        self.holders.insert(id, (Instant::now(), has.to_vec()));
+        for (pid, p) in &self.peers {
+            if p.node && !p.compact && !has.contains(pid) {
+                self.push(*pid, p, Msg::Tx(tx.clone()));
+            }
+        }
+    }
+    /// Send the ids collected for each peer, and ask for announced transactions this node lacks.
+    fn announce(&mut self) {
+        let now = Instant::now();
+        if now - self.announced >= ANNOUNCE_EVERY {
+            let mut out = vec![];
+            for (pid, p) in &mut self.peers {
+                if !p.news.is_empty() {
+                    let n = p.news.len().min(crate::relay::IDS);
+                    out.push((*pid, p.news.drain(..n).collect()));
+                }
+            }
+            if !out.is_empty() {
+                self.announced = now;
+            }
+            for (pid, ids) in out {
+                self.send(pid, Msg::HaveTxs(ids));
+            }
+        }
+        if now - self.gave_up > Duration::from_secs(1) {
+            self.gave_up = now;
+            self.relay.give_up(now);
+        }
+        for (pid, ids) in self.relay.asks(now) {
+            self.send(pid, Msg::GetTxs(ids));
+        }
+    }
+    /// Pending transactions a peer asks for, a few to a message.
+    fn on_get_txs(&self, pid: u64, ids: Vec<Hash>) {
+        let mut want: HashSet<Hash> = ids.into_iter().take(crate::relay::IDS).collect();
+        let (mut some, mut bytes) = (vec![], 0);
+        for (id, t) in &self.mempool {
+            if want.is_empty() {
+                break;
+            }
+            if want.remove(id) {
+                bytes += crate::codec::to_vec(t).map_or(0, |b| b.len());
+                some.push(t.clone());
+                if bytes >= TXS_BYTES {
+                    self.send(pid, Msg::Txs(std::mem::take(&mut some), vec![]));
+                    bytes = 0;
+                }
+            }
+        }
+        if !some.is_empty() || !want.is_empty() {
+            self.send(pid, Msg::Txs(some, want.into_iter().collect()));
+        }
+    }
+
+    /// At most `n` pending transactions for a block of this node, preferably those that the validators it is
+    /// connected to have already (`choose`). Only validators count, by their stake: other peers can
+    /// connect freely, and must not be able to hold transactions back by keeping silent.
+    fn pick(&self, n: usize) -> Vec<Tx> {
+        let near: HashMap<u64, Address> = (self.peers.iter())
+            .filter(|(_, p)| p.node && p.compact)
+            .map(|(pid, p)| (*pid, p.addr))
+            .collect();
+        let mut stake: HashMap<Address, u64> = self.chain.state.active_set().into_iter().collect();
+        stake.retain(|a, _| near.values().any(|n| n == a));
+        let all: u128 = stake.values().map(|s| *s as u128).sum();
+        let list: Vec<(u64, Address, bool)> = (self.mempool.iter())
+            .map(|(id, t)| {
+                let spread = self.holders.get(id).is_none_or(|(since, has)| {
+                    let has: HashSet<&Address> = has.iter().filter_map(|p| near.get(p)).collect();
+                    let has: u128 = (has.iter())
+                        .filter_map(|a| stake.get(*a))
+                        .map(|s| *s as u128)
+                        .sum();
+                    has == all || (has * 3 >= all * 2 && since.elapsed() > WAIT_FOR_ALL)
+                });
+                (t.body.nonce, t.sender(), spread)
+            })
+            .collect();
+        (choose(&list, n).into_iter())
+            .map(|i| self.mempool[i].1.clone())
+            .collect()
+    }
+
+    /// How many transactions to put in the next own block, after a height ended. Half as many when the lines
+    /// between the validators could not carry the last ones: a proposal was seen that did not become the
+    /// block, or an own block took long. A quarter more after each well filled block that went through. Without this,
+    /// leaders on slow lines propose what cannot arrive before the round times out, again and again.
+    fn set_pace(&mut self) {
+        let tip = self.chain.tip();
+        let round = tip.votes.first().map_or(0, |v| v.round);
+        let lost = self.round_props.keys().any(|r| *r < round);
+        let slow = self.proposed_at.is_some_and(|t| {
+            tip.header.proposer == self.me && !tip.txs.is_empty() && t.elapsed() > SLOW_BLOCK
+        });
+        if lost || slow {
+            self.pace = (self.pace / 2).max(MIN_PROPOSE_TXS);
+        } else if tip.txs.len() * 4 >= self.pace * 3 {
+            self.pace = (self.pace + self.pace / 4).min(MAX_PROPOSE_TXS);
+        }
+        self.proposed_at = None;
     }
     fn pending(&self, a: &Address) -> usize {
         self.pending_by.get(a).copied().unwrap_or(0)
@@ -724,6 +1008,7 @@ impl Node {
         let vals = self.chain.state.active_set();
         let me = self.active().then_some(self.me);
         let prev = self.chain.tip().header.hash();
+        self.set_pace();
         self.last_commit = Instant::now();
         self.timers.clear();
         self.pending_propose = None;
@@ -731,6 +1016,12 @@ impl Node {
         self.valid_cache.clear();
         self.valid_states.clear();
         self.round_props.clear();
+        for p in self.peers.values_mut() {
+            p.told.new_height(h);
+        }
+        self.proposed.clear();
+        self.partial.clear();
+        self.behind.clear();
         self.vstore.clear();
         self.reported.clear();
         self.persisted = None;
@@ -823,7 +1114,7 @@ impl Node {
                         .entry((kind, round, self.me))
                         .or_default()
                         .push(sv.clone());
-                    self.broadcast(Msg::Vote(sv), None);
+                    self.broadcast_vote(sv, None);
                     let me = self.me;
                     let more = self.call(|e| e.on_vote(kind, round, me, hash).1);
                     q.extend(more);
@@ -863,8 +1154,13 @@ impl Node {
         self.commit_block(b, true, None);
     }
 
-    fn commit_block(&mut self, b: Block, announce: bool, from: Option<u64>) -> bool {
+    fn commit_block(&mut self, mut b: Block, announce: bool, from: Option<u64>) -> bool {
         let hash = b.header.hash();
+        // The body this node executed, not the one that came with the certificate: the header does not cover
+        // the public keys transactions carry, and `commit_validated` does not execute again (AUDIT_PREP F55).
+        if let Some(own) = self.props.get(&hash) {
+            b.txs = own.txs.clone();
+        }
         // a snapshot of this height carries the state before it too (StateSnapshot.parent);
         // copying the state is O(1)
         let parent = (self.snapshot_every > 0
@@ -963,6 +1259,16 @@ impl Node {
         }
         // re-check the mempool against the new state; keep future-nonce txs
         let included: HashSet<Hash> = b.txs.iter().map(|t| t.id()).collect();
+        for id in &included {
+            if self.done.0.insert(*id) {
+                self.done.1.push_back(*id);
+            }
+        }
+        while self.done.1.len() > DONE_IDS
+            && let Some(id) = self.done.1.pop_front()
+        {
+            self.done.0.remove(&id);
+        }
         let mut pool = std::mem::take(&mut self.mempool);
         pool.retain(|(id, _)| !included.contains(id));
         pool.sort_by_key(|(_, t)| t.body.nonce);
@@ -979,6 +1285,7 @@ impl Node {
             }
         }
         self.mempool_ids = self.mempool.iter().map(|(id, _)| *id).collect();
+        self.holders.retain(|id, _| self.mempool_ids.contains(id));
         self.recount_pending();
         self.late_votes = b.votes.iter().map(|v| (v.validator, v.clone())).collect();
         self.late_round = b.votes.first().map(|v| v.round).unwrap_or(0);
@@ -991,7 +1298,7 @@ impl Node {
             self.was_active = now_active;
         }
         if announce {
-            self.broadcast(Msg::Commit(b), from);
+            self.broadcast_commit(b, from);
         }
         self.new_height(false);
         true
@@ -1077,17 +1384,21 @@ impl Node {
     /// A leader's proposal (ours, relayed, or from a hostile client).
     fn on_proposal(
         &mut self,
-        block: Block,
+        body: Body,
         round: u32,
         pol: Option<u32>,
         sig: Vec<u8>,
         from: Option<u64>,
     ) {
         let h = self.next_height();
-        if block.header.height != h || round > MAX_ROUND || pol.is_some_and(|p| p >= round) {
+        let header = match &body {
+            Body::Full(b) => &b.header,
+            Body::Compact(c) => &c.block.header,
+        };
+        if header.height != h || round > MAX_ROUND || pol.is_some_and(|p| p >= round) {
             return;
         }
-        let hash = block.header.hash();
+        let hash = header.hash();
         let leader = self.eng.proposer(round);
         self.trace(|| {
             format!(
@@ -1122,7 +1433,7 @@ impl Node {
         // 2. first proposal per round wins; a second, different one is leader equivocation:
         //    both are signed by the leader, so they are on-chain evidence (slashable)
         match self.round_props.get(&round).cloned() {
-            Some((h0, p0, _)) if h0 == hash && p0 == pol => return, // already known: no re-relay
+            Some((h0, p0, _)) if h0 == hash && p0 == pol => {}
             Some((h0, p0, s0)) => {
                 self.log(format!(
                     "LEADER EQUIVOCATION by {} in round {}: {} and {} -> submitting evidence",
@@ -1147,8 +1458,196 @@ impl Node {
                 }
                 return;
             }
-            None => {}
+            None => {
+                self.round_props.insert(round, (hash, pol, sig.clone()));
+            }
         }
+        if self.proposed.contains(&round) {
+            return; // already known: no re-relay
+        }
+        // 3. the block itself
+        let offer = (round, pol, sig, from);
+        if self.valid_cache.get(&hash) == Some(&false) {
+            self.tell_engine(round, hash, pol, false);
+        } else if let Some(b) = self.props.get(&hash) {
+            let b = b.clone();
+            self.on_block(b, offer);
+        } else {
+            match body {
+                // changed on the way, so it says nothing about the block: the right one may still come
+                Body::Full(b) if !self.body_fits(&b) => self.log(format!(
+                    "IGNORE a copy of proposal {} whose transactions or votes are not the header's",
+                    short(&hash)
+                )),
+                Body::Full(b) => {
+                    self.partial.remove(&hash);
+                    self.on_block(b, offer);
+                }
+                Body::Compact(c) => self.on_list(c, hash, offer),
+            }
+        }
+    }
+
+    fn body_fits(&self, b: &Block) -> bool {
+        crate::compact::body_fits(b, |a| self.chain.state.acct(a).pk.is_some())
+    }
+
+    fn tell_engine(&mut self, round: u32, hash: Hash, pol: Option<u32>, valid: bool) {
+        self.proposed.insert(round);
+        let leader = self.eng.proposer(round);
+        let acts = self.call(|e| e.on_proposal(round, leader, hash, pol, valid));
+        self.drive(acts);
+    }
+
+    /// A proposal, signed by its round's leader, as a list of transactions. The block is not here yet.
+    fn on_list(&mut self, c: Compact, hash: Hash, offer: Offer) {
+        let from = offer.3;
+        if let Some(w) = self.partial.get_mut(&hash) {
+            if !w.offers.iter().any(|o| o.0 == offer.0) {
+                w.offers.push(offer);
+            }
+            if let Some(pid) = from.filter(|p| !w.from.contains(p)) {
+                w.from.insert(0, pid);
+                if w.from.len() == 1 {
+                    self.whole_or_ask(hash); // whoever sent it first is gone
+                }
+            }
+            return;
+        }
+        if self.partial.len() >= MAX_WAITING {
+            return; // it is sent again every REBROADCAST
+        }
+        if !c.fits_header() {
+            return self.log(format!(
+                "IGNORE a list for proposal {} that is not the header's",
+                short(&hash)
+            ));
+        }
+        let mut p = Partial::new(c);
+        p.fill(self.mempool.iter().map(|(id, t)| (id, t)), |a| {
+            self.chain.state.acct(a).pk
+        });
+        let w = Waiting {
+            p,
+            offers: vec![offer],
+            from: from.into_iter().collect(),
+            asked: Instant::now(),
+        };
+        self.partial.insert(hash, w);
+        self.whole_or_ask(hash);
+    }
+
+    /// Go on with a block that has all its transactions now, or ask the newest peer that has it for the rest.
+    fn whole_or_ask(&mut self, hash: Hash) {
+        let Some(mut w) = self.partial.remove(&hash) else {
+            return;
+        };
+        match w.p.finish() {
+            Ok(b) => {
+                for o in w.offers {
+                    // the first one may have decided the height
+                    if b.header.height == self.next_height() && !self.proposed.contains(&o.0) {
+                        self.on_block(b.clone(), o);
+                    }
+                }
+            }
+            Err(p) => {
+                w.p = *p;
+                w.asked = Instant::now();
+                w.from.retain(|p| self.peers.contains_key(p));
+                if let Some(pid) = w.from.last() {
+                    let want = w.p.missing();
+                    self.trace(|| {
+                        format!("ask for {} transactions of {}", want.len(), short(&hash))
+                    });
+                    self.send(*pid, Msg::GetBlockTxs { block: hash, want });
+                }
+                self.partial.insert(hash, w);
+            }
+        }
+    }
+
+    /// The transactions a peer asks for, of a proposal of this height or of the newest block.
+    fn on_get_block_txs(&self, pid: u64, block: Hash, want: Vec<u32>) {
+        let tip = self.chain.tip();
+        let b = match self.props.get(&block) {
+            Some(b) => b,
+            None if tip.header.hash() == block => tip,
+            None => return,
+        };
+        let want: BTreeSet<u32> = want.into_iter().collect();
+        let txs: Vec<(u32, Tx)> = (want.into_iter())
+            .filter_map(|i| Some((i, b.txs.get(i as usize)?.clone())))
+            .collect();
+        self.send(pid, Msg::BlockTxs { block, txs });
+    }
+
+    /// The next block, final, as a list. This node usually has the block: it voted for it.
+    fn on_commit_list(&mut self, c: Compact, pid: u64) {
+        let (h, hash) = (c.block.header.height, c.hash());
+        if h < self.next_height() {
+            return;
+        }
+        if h == self.next_height() {
+            let votes = c.block.votes.clone();
+            let whole = match self.props.get(&hash) {
+                Some(b) => Some(b.clone()),
+                None if c.fits_header() => {
+                    let mut p = Partial::new(c);
+                    p.fill(self.mempool.iter().map(|(id, t)| (id, t)), |a| {
+                        self.chain.state.acct(a).pk
+                    });
+                    p.finish().ok()
+                }
+                None => return,
+            };
+            if let Some(mut b) = whole {
+                b.votes = votes;
+                self.commit_block(b, true, Some(pid));
+                return;
+            }
+        }
+        // fetch it whole, from one peer at a time
+        self.behind.push((pid, Instant::now()));
+        if self.behind.len() == 1 {
+            let from = self.next_height();
+            self.send(pid, Msg::GetBlocks { from });
+        }
+    }
+
+    /// Ask someone else for what was asked and did not come.
+    fn ask_again(&mut self) {
+        let late: Vec<Hash> = (self.partial.iter())
+            .filter(|(_, w)| {
+                let gone = w.from.last().is_none_or(|p| !self.peers.contains_key(p));
+                gone && !w.from.is_empty()
+                    || w.asked.elapsed() > ASK_AGAIN + PER_TX * w.p.missing().len() as u32
+            })
+            .map(|(h, _)| *h)
+            .collect();
+        for h in late {
+            if let Some(w) = self.partial.get_mut(&h).filter(|w| !w.from.is_empty()) {
+                w.from.rotate_right(1);
+            }
+            self.whole_or_ask(h);
+        }
+        if let Some((_, at)) = self.behind.first()
+            && at.elapsed() > ASK_AGAIN
+        {
+            self.behind.remove(0);
+            self.behind.retain(|(p, _)| self.peers.contains_key(p));
+            if let Some((pid, at)) = self.behind.first_mut() {
+                *at = Instant::now();
+                let (pid, from) = (*pid, self.chain.height() + 1);
+                self.send(pid, Msg::GetBlocks { from });
+            }
+        }
+    }
+
+    /// A proposed block, whole and with the body its header was made for.
+    fn on_block(&mut self, block: Block, offer: Offer) {
+        let hash = block.header.hash();
+        let (round, pol) = (offer.0, offer.1);
         // 3a. voting policy (not a validity rule): refuse a header time far ahead of our clock,
         //     otherwise one leader could push every later block's time into the future
         //     (times must not decrease). Not cached: the same block may become acceptable later.
@@ -1161,7 +1660,7 @@ impl Node {
                 MAX_CLOCK_DRIFT_MS / 1000
             ));
         }
-        // 3. deterministic validation against our own chain state (cached per block)
+        // 3b. deterministic validation against our own chain state (cached per block)
         let valid = !too_far
             && match self.valid_cache.get(&hash) {
                 Some(v) => *v,
@@ -1182,18 +1681,8 @@ impl Node {
         if valid {
             self.props.insert(hash, block.clone());
         }
-        self.round_props.insert(round, (hash, pol, sig.clone()));
-        self.broadcast(
-            Msg::Proposal {
-                block,
-                round,
-                pol_round: pol,
-                sig,
-            },
-            from,
-        );
-        let acts = self.call(|e| e.on_proposal(round, leader, hash, pol, valid));
-        self.drive(acts);
+        self.broadcast_proposal(&block, &offer, valid);
+        self.tell_engine(round, hash, pol, valid);
     }
 
     fn on_vote(&mut self, sv: SignedVote, from: u64) {
@@ -1216,7 +1705,7 @@ impl Node {
                     .is_some_and(|vi| sv.verify_with(&vi.pk, self.chain.chain_id))
             {
                 self.late_votes.insert(sv.validator, sv.as_vote());
-                self.broadcast(Msg::Vote(sv), Some(from));
+                self.broadcast_vote(sv, Some(from));
             }
             return;
         }
@@ -1305,17 +1794,14 @@ impl Node {
         if l.len() < 16 {
             l.push(sv.clone());
         }
-        self.broadcast(Msg::Vote(sv), Some(from));
+        self.broadcast_vote(sv, Some(from));
         self.drive(acts);
     }
 
-    /// Periodic re-gossip. Our own votes and our proof of lock go out every time; the full vote
-    /// set of the recent rounds only when the height has been stuck for a while (bandwidth).
-    fn gossip(&mut self) {
-        let round = self.eng.round();
-        let mut want: Vec<(VoteKind, u32, Address, Option<Hash>)> = self
-            .eng
-            .my_votes_since(round.saturating_sub(2))
+    /// What a peer in `round` may need of this height: our own votes and our proof of lock; every vote of the
+    /// recent rounds only when the height has been stuck for a while (bandwidth).
+    fn to_repeat(&self, round: u32) -> BTreeSet<VoteId> {
+        let mut want: BTreeSet<VoteId> = (self.eng.my_votes_since(round.saturating_sub(2)))
             .into_iter()
             .map(|(k, r, h)| (k, r, self.me, h))
             .collect();
@@ -1323,36 +1809,118 @@ impl Node {
         if self.last_commit.elapsed() > STALL_GOSSIP {
             want.extend(self.eng.votes_since(round.saturating_sub(1)));
         }
-        let mut sent = BTreeSet::new();
-        for (k, r, who, h) in want {
-            if !sent.insert((k, r, who, h)) {
-                continue;
-            }
-            if let Some(sv) = self
-                .vstore
-                .get(&(k, r, who))
-                .and_then(|l| l.iter().find(|x| x.hash == h))
-            {
-                self.broadcast(Msg::Vote(sv.clone()), None);
-            }
-        }
-        let mut rounds = BTreeSet::from([round]);
+        want
+    }
+    /// The proposals to repeat: of the round, and of our proof of lock.
+    fn rounds_to_repeat(&self) -> BTreeSet<u32> {
+        let mut rounds = BTreeSet::from([self.eng.round()]);
         rounds.extend(self.eng.valid().map(|v| v.0));
-        for r in rounds {
-            if let Some((hash, pol, sig)) = self.round_props.get(&r).cloned()
-                && let Some(b) = self.props.get(&hash).cloned()
-            {
-                self.broadcast(
-                    Msg::Proposal {
-                        block: b,
-                        round: r,
-                        pol_round: pol,
-                        sig,
-                    },
-                    None,
-                );
+        rounds
+    }
+    fn stored_vote(&self, (k, r, who, h): &VoteId) -> Option<&SignedVote> {
+        let l = self.vstore.get(&(*k, *r, *who))?;
+        l.iter().find(|x| x.hash == *h)
+    }
+
+    /// Periodic re-gossip: peers are told what this node has (`here`). Those of before v0.23 are sent all of it.
+    fn gossip(&mut self) {
+        let m = Msg::Here(self.here());
+        for (pid, p) in &self.peers {
+            if p.node && p.compact && p.tx.waiting() == 0 {
+                self.push(*pid, p, m.clone());
             }
         }
+        let old = |p: &Peer| p.node && !p.compact && p.tx.waiting() == 0;
+        let old: Vec<u64> = (self.peers.iter())
+            .filter(|(_, p)| old(p))
+            .map(|(pid, _)| *pid)
+            .collect();
+        if old.is_empty() || !self.active() {
+            return;
+        }
+        for v in self.to_repeat(self.eng.round()) {
+            if let Some(sv) = self.stored_vote(&v) {
+                for pid in &old {
+                    self.send(*pid, Msg::Vote(sv.clone()));
+                }
+            }
+        }
+        for r in self.rounds_to_repeat() {
+            if let Some((hash, pol_round, sig)) = self.round_props.get(&r)
+                && let Some(block) = self.props.get(hash)
+            {
+                for pid in &old {
+                    let m = Msg::Proposal {
+                        block: block.clone(),
+                        round: r,
+                        pol_round: *pol_round,
+                        sig: sig.clone(),
+                    };
+                    self.send(*pid, m);
+                }
+            }
+        }
+    }
+
+    fn here(&self) -> Here {
+        let active: Vec<Address> = self.active_order();
+        let votes = self.vstore.values().flatten().map(vote_id);
+        let fetching = |r: &u32| {
+            let hash = self.round_props.get(r).map(|p| p.0);
+            hash.is_some_and(|h| self.partial.contains_key(&h))
+        };
+        Here {
+            height: self.next_height(),
+            round: self.eng.round(),
+            votes: crate::here::held(votes, &active),
+            proposals: (self.round_props.keys().rev().take(MAX_ROUNDS_TOLD))
+                .filter(|r| self.proposed.contains(r) || fetching(r))
+                .copied()
+                .collect(),
+        }
+    }
+    fn active_order(&self) -> Vec<Address> {
+        let l = self.chain.state.active_set();
+        l.into_iter().map(|(a, _)| a).collect()
+    }
+
+    /// Send a peer what it lacks of this height, or the final block it has not seen.
+    fn on_here(&mut self, pid: u64, w: Here) {
+        let (h, now) = (self.next_height(), Instant::now());
+        let (mut out, tip) = (vec![], self.chain.tip());
+        if w.height < h && tip.header.height > 0 {
+            let c = Compact::of(tip);
+            out.push((Item::Final(tip.header.height), Msg::CompactCommit(c)));
+        } else if w.height == h {
+            let active = self.active_order();
+            for v in self.to_repeat(self.eng.round().min(w.round)) {
+                if !w.has(&v, &active)
+                    && let Some(sv) = self.stored_vote(&v)
+                {
+                    out.push((Item::Vote(v), Msg::Vote(sv.clone())));
+                }
+            }
+            for r in self.rounds_to_repeat() {
+                if !w.proposals.contains(&r)
+                    && let Some((hash, pol, sig)) = self.round_props.get(&r)
+                    && let Some(b) = self.props.get(hash)
+                {
+                    let m = Msg::CompactProposal {
+                        c: Compact::of(b),
+                        round: r,
+                        pol_round: *pol,
+                        sig: sig.clone(),
+                    };
+                    out.push((Item::Proposal(r), m));
+                }
+            }
+        }
+        let Some(p) = self.peers.get_mut(&pid).filter(|p| p.node && p.compact) else {
+            return;
+        };
+        out.retain(|(i, _)| p.told.due(i, now));
+        out.iter().for_each(|(i, _)| p.told.sent(*i, now));
+        out.into_iter().for_each(|(_, m)| self.send(pid, m));
     }
 
     fn tick(&mut self) {
@@ -1413,12 +1981,17 @@ impl Node {
             self.drive(acts);
         }
         self.check_peers();
-        if self.next_height() != h || !self.active() {
+        self.ask_again();
+        self.announce();
+        if self.next_height() != h {
             return;
         }
         if self.last_gossip.elapsed() > REBROADCAST {
             self.last_gossip = Instant::now();
             self.gossip();
+        }
+        if !self.active() {
+            return;
         }
         // leader duty: at least the block time after the previous commit; in round 0 with nothing
         // to include, the idle wait (a transaction arriving ends it; later rounds never wait)
@@ -1439,13 +2012,8 @@ impl Node {
                         None => return,
                     },
                     None => {
-                        // pick the MAX_PROPOSE_TXS lowest nonces (keeps per-sender order) and clone
-                        // only those, not the whole mempool
-                        let mut idx: Vec<usize> = (0..self.mempool.len()).collect();
-                        idx.sort_by_key(|&i| self.mempool[i].1.body.nonce);
-                        idx.truncate(MAX_PROPOSE_TXS);
-                        let pool: Vec<Tx> =
-                            idx.iter().map(|&i| self.mempool[i].1.clone()).collect();
+                        // a later round: the block of the one before did not get through in time
+                        let pool = self.pick((self.pace >> round.min(4)).max(MIN_PROPOSE_TXS));
                         let lc: Vec<Vote> = self.late_votes.values().cloned().collect();
                         let (b, dropped) = self.chain.propose(self.me, round, &pool, lc, now_ms());
                         for (id, e) in dropped {
@@ -1459,6 +2027,7 @@ impl Node {
                 };
                 let hash = block.header.hash();
                 let sig = self.sign_proposal(round, pol, hash);
+                self.proposed_at = Some(Instant::now());
                 self.log(format!(
                     "propose {} (round {}, {} txs{})",
                     short(&hash),
@@ -1466,7 +2035,7 @@ impl Node {
                     block.txs.len(),
                     if pol.is_some() { ", re-proposal" } else { "" }
                 ));
-                self.on_proposal(block, round, pol, sig, None);
+                self.on_proposal(Body::Full(block), round, pol, sig, None);
             }
         }
     }
@@ -1510,6 +2079,7 @@ impl Node {
     /// Validate a transaction and put it in the mempool. Ok(message) or Err(reason).
     fn admit_tx(&mut self, tx: Tx, from: Option<u64>) -> Result<String, String> {
         let id = tx.id();
+        let mut sources = self.relay.arrived(&id, Instant::now());
         if self.mempool_ids.contains(&id) {
             return Ok(format!("accepted (already pending) {}", short(&id)));
         }
@@ -1569,7 +2139,19 @@ impl Node {
         self.mempool_ids.insert(id);
         self.mempool.push((id, tx.clone()));
         *self.pending_by.entry(sender).or_default() += 1;
-        self.broadcast(Msg::Tx(tx), from);
+        sources.extend(from);
+        self.spread(id, &tx, &sources);
+        // a proposed block may be waiting for just this one
+        let mut whole = vec![];
+        for (h, w) in &mut self.partial {
+            w.p.fill([(&id, &tx)].into_iter(), |a| self.chain.state.acct(a).pk);
+            if w.p.missing().is_empty() {
+                whole.push(*h);
+            }
+        }
+        for h in whole {
+            self.whole_or_ask(h);
+        }
         Ok(format!("accepted {}", short(&id)))
     }
 
@@ -1613,7 +2195,7 @@ impl Node {
                         return; // dropping `tx` closes the new connection
                     }
                 }
-                let _ = tx.try_send(Msg::Hello {
+                let _ = tx.send(Msg::Hello {
                     height: self.chain.height(),
                     listen: self.advertise.clone(),
                 });
@@ -1622,6 +2204,9 @@ impl Node {
                     pid,
                     Peer {
                         tx,
+                        compact: false,
+                        news: vec![],
+                        told: Told::default(),
                         addr,
                         node: false,
                         listen: None,
@@ -1701,6 +2286,9 @@ impl Node {
                     }
                     self.log(format!("peer {} connected (PQ handshake ok)", short(&a)));
                     self.send(pid, Msg::GetPeers);
+                    if takes_lists() {
+                        self.send(pid, Msg::Peers(vec![crate::compact::FEATURE.into()]));
+                    }
                 }
                 if height > self.chain.height() {
                     self.send(
@@ -1716,6 +2304,15 @@ impl Node {
                 self.send(pid, Msg::Peers(list));
             }
             Msg::Peers(list) => {
+                if list.iter().any(|a| a == crate::compact::FEATURE)
+                    && takes_lists()
+                    && let Some(p) = self.peers.get_mut(&pid)
+                {
+                    p.compact = true;
+                    // what is pending already, for a peer that just started or was cut off
+                    let old = self.mempool.iter().map(|(id, _)| *id);
+                    p.news = old.take(crate::relay::IDS).collect();
+                }
                 for a in list.into_iter().take(50) {
                     self.learn_peer(a);
                 }
@@ -1726,8 +2323,45 @@ impl Node {
                 round,
                 pol_round,
                 sig,
-            } => self.on_proposal(block, round, pol_round, sig, Some(pid)),
+            } => self.on_proposal(Body::Full(block), round, pol_round, sig, Some(pid)),
+            Msg::CompactProposal {
+                c,
+                round,
+                pol_round,
+                sig,
+            } => self.on_proposal(Body::Compact(c), round, pol_round, sig, Some(pid)),
+            Msg::CompactCommit(c) => self.on_commit_list(c, pid),
+            Msg::HaveTxs(ids) => {
+                let (pool, done) = (&self.mempool_ids, &self.done.0);
+                for id in ids.iter().filter(|i| pool.contains(*i)) {
+                    let l = &mut (self.holders.entry(*id))
+                        .or_insert_with(|| (Instant::now(), vec![]))
+                        .1;
+                    if !l.contains(&pid) {
+                        l.push(pid);
+                    }
+                }
+                let have = |i: &Hash| pool.contains(i) || done.contains(i);
+                self.relay.announced(pid, ids, have, Instant::now());
+            }
+            Msg::GetTxs(ids) => self.on_get_txs(pid, ids),
+            Msg::Txs(txs, gone) => {
+                self.relay.refused(pid, &gone);
+                for tx in txs {
+                    self.on_tx(tx, pid);
+                }
+            }
+            Msg::GetBlockTxs { block, want } => self.on_get_block_txs(pid, block, want),
+            Msg::BlockTxs { block, txs } => {
+                if let Some(w) = self.partial.get_mut(&block) {
+                    w.p.take(txs);
+                    if w.p.missing().is_empty() {
+                        self.whole_or_ask(block);
+                    }
+                }
+            }
             Msg::Vote(sv) => self.on_vote(sv, pid),
+            Msg::Here(w) => self.on_here(pid, w),
             Msg::Commit(b) => {
                 let h = b.header.height;
                 if h == self.next_height() {
@@ -3251,6 +3885,16 @@ pub fn run(dir: &Path, mut o: NodeOpts) {
         valid_cache: HashMap::new(),
         valid_states: HashMap::new(),
         round_props: BTreeMap::new(),
+        proposed: BTreeSet::new(),
+        partial: HashMap::new(),
+        behind: vec![],
+        relay: Relay::new(u64::from_le_bytes(me[..8].try_into().unwrap())),
+        holders: HashMap::new(),
+        done: Default::default(),
+        announced: Instant::now(),
+        gave_up: Instant::now(),
+        pace: MAX_PROPOSE_TXS,
+        proposed_at: None,
         vstore: BTreeMap::new(),
         reported: HashSet::new(),
         late_votes: chain_tip_votes,
@@ -3391,6 +4035,40 @@ mod relay_fee_tests {
         // light blocks still come SYNC_BATCH + 1 at a time
         let light = log((0..1_000).map(|h| block(h, 100)).collect());
         assert_eq!(sync_reply(&light, 1).unwrap().len(), SYNC_BATCH + 1);
+    }
+
+    /// A leader prefers transactions the others have, and never leaves a gap in a sender's row of nonces: the
+    /// ones behind a gap would not apply, and would be thrown out of the mempool.
+    #[test]
+    fn a_block_takes_what_is_spread_without_gaps() {
+        let (a, b) = ([1; 32], [2; 32]);
+        // a: nonces 0..40, all but 5 are spread. b: 0..40, none is
+        let mut pool: Vec<(u64, Address, bool)> = (0..40).map(|n| (n, a, n != 5)).collect();
+        pool.extend((0..40).map(|n| (n, b, false)));
+        pool.reverse();
+        let took = |n: usize| {
+            let r = choose(&pool, n);
+            for who in [a, b] {
+                let m: Vec<u64> = (r.iter().map(|i| pool[*i]))
+                    .filter(|t| t.1 == who)
+                    .map(|t| t.0)
+                    .collect();
+                assert!(m.iter().copied().eq(0..m.len() as u64), "gap: {m:?}");
+            }
+            let late = r.iter().filter(|i| !pool[**i].2).count();
+            assert!(late <= MIN_PROPOSE_TXS / 2);
+            (r.len(), late)
+        };
+        assert_eq!(took(300), (39 + 10, 10));
+        assert_eq!(took(30).0, 30);
+        assert_eq!(took(0), (0, 0));
+        // nothing is spread: a block all the same
+        let none: Vec<_> = pool.iter().map(|t| (t.0, t.1, false)).collect();
+        assert_eq!(choose(&none, 300).len(), MIN_PROPOSE_TXS);
+        // everything is: as many as asked for
+        let every: Vec<_> = pool.iter().map(|t| (t.0, t.1, true)).collect();
+        assert_eq!(choose(&every, 300).len(), 80);
+        assert_eq!(choose(&every, 70).len(), 70);
     }
 
     #[test]
