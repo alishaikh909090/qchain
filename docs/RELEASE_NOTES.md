@@ -1,6 +1,9 @@
 # Release notes
 
-## Unreleased: a new explorer and wallet, and pages that always load (no protocol change)
+## v0.23.1 — a new explorer and wallet, and pages that always load (no protocol change)
+
+Not audited. Consensus rules, block encoding, wire messages and storage are unchanged from v0.23.0: nodes of both
+versions run in one network, and no migration is needed. What changed is the web server and the two pages it serves.
 
 - **Explorer:** each page starts with the thing it is about, drawn from the chain's own data. The first page shows the newest
   blocks as a row of solid blocks (higher when fuller, amber when they carry transactions, on top one lit cell for each
@@ -22,7 +25,13 @@
   two of six connections that came at the same moment without an answer until another one closed (10 of 10 tries). In
   every version up to v0.23.0. Blocks, votes and coins are not touched by it. Fixed with a copy of the library that has one changed condition
   (`vendor/README.md`), and a unit test that fails without the change.
-- **Tests:** `tests/explorer_ui.py` and `tests/wallet_ui.py` (new) and `tests/wallet_contracts_e2e.py` in headless Chrome, 162 unit tests.
+- **Tests for this release:** 162 unit tests (release and debug), clippy, selftest, `cargo audit`, NIST and JavaScript vectors, wallet
+  bundle and contract builds identical; all live network scripts; `net_faults.py` (all gating checks; the old count in check B
+  reported 12 of 15 blocks); the hostile relay; storage crash points and `state_db.sh`; three tests in headless Chrome:
+  `tests/explorer_ui.py` and `tests/wallet_ui.py` (both new) and `tests/wallet_contracts_e2e.py`; eight fuzz targets for 25 seconds each, no
+  crash; 25 minutes of load with 11 faults where one validator ran v0.23.0: no failure. Not tested: Windows, Safari, Firefox and real
+  phones, and the second test between two real homes. Not rerun, as nothing they test has changed since v0.23.0: slow lines,
+  power cuts, full disk, random kills, legacy storage migration.
 
 ## v0.23.0 — blocks and transactions cross a slow line once (no protocol change)
 

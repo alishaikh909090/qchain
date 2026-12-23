@@ -1,4 +1,4 @@
-# Pre-audit review (v0.15.0 – v0.23.0)
+# Pre-audit review (v0.15.0 – v0.23.1)
 
 An internal review done before engaging an external auditor. It is **not an audit**: it was done by the
 same team that wrote the code, in one pass, and it will have missed things. Its purpose is to remove the
