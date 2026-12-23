@@ -1,0 +1,20 @@
+qchain two-laptop test
+======================
+A test of a blockchain prototype between two laptops. It is a prototype and not audited. The coins have no value.
+
+What it does on your laptop: runs two small programs (qchain.exe) and Cloudflare's cloudflared while the black window
+is open. It installs nothing itself, opens no port, and keeps everything in this folder. When you are done, close
+the window and delete the folder.
+
+Zaroorat: Windows 10 ya 11, internet, taqreeban 1 ghanta. Laptop charger par lagaye rakhein.
+
+1. Zip ko Extract All karein (zip ke andar se na chalayein).
+2. install-cloudflared.bat double-click karein (sirf pehli dafa). Ye Cloudflare ka apna program hai.
+3. START.bat double-click karein. Windows "protected your PC" kahe to: More info, phir Run anyway.
+   (Sirf tab jab ye file aap ko us dost ne khud bheji ho jise aap jante hain.)
+4. Script friend-keys.txt banayegi. Wo file dost ko bhej dein. Us mein sirf public keys hain.
+5. Dost aap ko invite.txt bhejega. Usay isi folder mein (ya Downloads mein) save karein. Baqi khud chalega.
+6. Dost jab kahe WiFi band karein, phir wapas on karein.
+7. Aakhir mein window mein Enter dabayein aur friend-result.txt dost ko bhej dein.
+
+"net\keys" folder kisi ko na bhejein: us mein aap ki private keys hain.

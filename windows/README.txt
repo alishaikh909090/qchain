@@ -37,3 +37,12 @@ Letting other people join as validators:
  - Each joiner runs:  qchain fetch-genesis --dir mynode --http <ip>:8080
    then keygen, gets coins from the faucet, stakes 10000, and runs a node with --seeds <ip>:9100.
  - The laptop must stay on and awake for the network to keep producing blocks.
+
+Two laptops, two countries
+--------------------------
+install-cloudflared.bat   once, if cloudflared is not there yet
+duo-test.bat              a new test chain between this laptop (2 validators) and a friend's (2 validators). Builds v0.22.0,
+                          makes qchain-friend.zip for the friend, says what to do step by step. Each side makes its
+                          own keys; only public keys are exchanged. While it runs, one node port of this test chain is
+                          reachable through a Cloudflare quick tunnel with a random address; no router port is opened.
+                          The friend needs Windows 10/11 and cloudflared. Result: logs\duo-test.log
