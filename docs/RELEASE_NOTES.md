@@ -16,7 +16,7 @@ Consensus rules, block encoding and wire messages are unchanged. Nodes run in on
 - **Tests:** new are `tests/backup.py`, `tests/scrub.py`, a ninth fuzz target (`backup_read`, which found one flaw in the new code before
   release) and 10 unit tests. Run on this code, all passing: 172 unit tests in release (171 in debug, before the last one was added), the 10
   live scripts, `net_faults.py`, and the storage tests again because writing changed (crash at every step, corruption, kills, roles, full
-  disk, state database in both modes). Not run: Windows, simulated power cuts, backups of many GB.
+  disk, 30 simulated power cuts, state database in both modes). Not run: Windows, backups of many GB.
 
 ## v0.23.1 — a new explorer and wallet, and pages that always load (no protocol change)
 
