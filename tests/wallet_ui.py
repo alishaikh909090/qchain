@@ -3,7 +3,7 @@
 that is signed, too many coins, a delegation, the QR code read back, copying, showing the words, locking by hand and by
 itself, bringing the wallet back from its words, a phone's width. Checked against the node's API where the chain changes.
 usage: API=http://127.0.0.1:8080 [SHOTS=<folder>] python3 tests/wallet_ui.py
-needs a running node with --faucet that has not paid this IP lately; python playwright, opencv, google-chrome."""
+needs a running node with --faucet that has not paid this IP lately; python playwright, opencv, zxing-cpp, google-chrome."""
 import json,os,time,urllib.request
 from playwright.sync_api import sync_playwright
 A=os.environ.get("API","http://127.0.0.1:8080"); S=os.environ.get("SHOTS"); api=lambda p: json.load(urllib.request.urlopen(A+"/api/"+p))
@@ -35,7 +35,8 @@ with sync_playwright() as pw:
     p.click("#b-max"); print("all:",p.input_value("#s-amt")); p.fill("#s-to",""); p.fill("#s-amt","")
     p.click("[data-t=deleg]"); p.fill("#d-amt","500"); p.click("#b-deleg"); p.wait_for_selector("#cf[open]"); p.click("#cf-yes"); waitf(p,"document.getElementById('m-act').className.includes('bad')"); print(p.inner_text("#m-act")); p.fill("#d-amt","1500"); p.click("#b-deleg"); p.wait_for_selector("#cf[open]"); p.click("#cf-yes"); waitf(p,"document.getElementById('m-act').className.includes('ok')",timeout=30000); print(p.inner_text("#m-act")); p.wait_for_timeout(800); assert p.locator("#m-act .done .mark").count()==2 and "/#/tx/" in p.get_attribute("#m-act a","href") and "1,500" in p.inner_text("#d-val label:has(:checked)"); s("earn"); assert api("account/"+me)["delegations"][0]["amount"]==1500
     p.focus("#tab-deleg"); p.keyboard.press("ArrowLeft"); assert p.evaluate("document.activeElement.id")=="tab-receive" and p.url.endswith("#receive"); p.wait_for_timeout(200); s("receive")
-    import cv2, numpy as np; im=cv2.resize(cv2.imdecode(np.frombuffer(p.locator("#qr svg").screenshot(),np.uint8),1),None,fx=3,fy=3,interpolation=cv2.INTER_NEAREST); t=cv2.QRCodeDetector().detectAndDecode(cv2.copyMakeBorder(im,60,60,60,60,cv2.BORDER_CONSTANT,value=(255,255,255)))[0]; assert t==me; print("QR code reads back as the address")
+    import cv2, numpy as np, zxingcpp  # not OpenCV's own reader: it finds nothing in about 5% of good codes
+    im=cv2.resize(cv2.imdecode(np.frombuffer(p.locator("#qr svg").screenshot(),np.uint8),1),None,fx=3,fy=3,interpolation=cv2.INTER_NEAREST); t=[r.text for r in zxingcpp.read_barcodes(im)]; assert t==[me], t; print("QR code reads back as the address")
     p.click("#addr-copy button"); assert p.evaluate("navigator.clipboard.readText()")==me
     p.click("[data-t=contract]"); p.wait_for_timeout(200); s("contract")
     p.click("[data-t=safety]"); p.click("#b-phrase"); p.wait_for_selector("#pd[open]"); p.fill("#pd-pw","nope"); p.keyboard.press("Enter"); waitf(p,"document.getElementById('m-act').textContent.includes('not the password')")

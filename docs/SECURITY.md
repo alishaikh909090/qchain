@@ -1,4 +1,4 @@
-# Security assumptions and known limitations (v0.23.1)
+# Security assumptions and known limitations (v0.24.0)
 
 qchain is a research prototype. It has **not** been independently audited. Nothing here is a claim of
 production readiness. This file lists what the design assumes and what is known to be missing.

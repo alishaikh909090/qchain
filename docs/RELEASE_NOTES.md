@@ -1,25 +1,31 @@
 # Release notes
 
-## Unreleased: backup and restore, and a node that mends its own disk (no protocol change)
+## v0.24.0 — backup and restore, and a node that mends its own disk (no protocol change)
 
-Consensus rules, block encoding and wire messages are unchanged. Nodes run in one network with v0.23.x, and no migration is needed.
+Not audited. Consensus rules, block encoding and wire messages are unchanged. Nodes run in one network with v0.23.x, and no migration is needed.
 
 - **Backup (Phase 3a, `src/backup.rs`):** `qchain db backup` writes every finalized block and the genesis to one file, also while the node
   runs. `db check-backup` reads or executes it. `db restore` makes a node directory from it and executes every block first. No keys are
   in it.
-- **A restored validator cannot sign twice.** It follows the chain and signs nothing until a block made after the restore is
+- **A restored validator waits before it signs,** so that it does not sign a height twice. It follows the chain and signs nothing until a block made after the restore is
   final. Before, a validator that lost its disk had no safe way back. If the old machine still runs with the same key, it notices and
-  waits on. v0.19 to v0.23 do not start on such a directory.
+  waits on; it cannot notice one that is cut off at the time or started again later, so that machine must stay off. v0.19 to v0.23 do
+  not start on such a directory while it waits.
 - **Old blocks are checked while the node runs (Phase 3b, `src/scrub.rs`):** once a week, slowly. A block that has gone bad on disk is taken
   from another node, checked, and written to the same place. `/api/status` shows it (`stored_blocks`).
 - **F57 (Low), the block log is no longer written in append mode:** each record goes to the place the database has for it, also if the file has lost its
   end under the running node. Found by the new test.
-- **Tests:** new are `tests/backup.py`, `tests/scrub.py`, `tests/backup_big.sh`, `windows/backup-test.bat`, a ninth fuzz target (`backup_read`,
-  which found one flaw in the new code before release) and 10 unit tests. Run on this code, all passing: 172 unit tests (release),
-  selftest, `tests/backup.py` with four older versions, `tests/scrub.py`, the 10 live scripts, `net_faults.py`, `storage_crash.sh`,
-  `storage_corrupt.sh`. Run on the build before the last changes: random kills, roles, full disk, 30 simulated power cuts, the state database
-  in both modes, `backup_big.sh` with 3.2 GB. On Windows 11: `backup-test.bat`; its last part failed for one chain made by v0.13.2, which no
-  version since v0.15 can execute, and says so now.
+- **New tests:** `tests/backup.py`, `tests/scrub.py`, `tests/backup_big.sh`, `windows/backup-test.bat`, a ninth fuzz target (`backup_read`,
+  which found one flaw in the new code before release) and 10 unit tests.
+- **Tests for this release, all passing:** 172 unit tests (release and debug), clippy, selftest, `cargo audit`, NIST and JavaScript vectors,
+  wallet bundle and contract builds identical; `tests/backup.py` with v0.19.2, v0.20.0, v0.21.1 and v0.23.1; `tests/scrub.py`; the 10 live
+  scripts; `net_faults.py`; every storage test (crash at each step, corruption, roles, kills, full disk, 30 simulated power cuts, the state
+  database in both modes); explorer, wallet and contract pages in Chrome; 9 fuzz targets for 30 s each; a ten-minute run with faults and
+  one validator on v0.23.1. Run before the version was raised: a backup of 3.2 GB, and `backup-test.bat` on Windows 11. That one passed but for
+  its last part: one of the laptop's chains, made by v0.13.2, cannot be executed by any version since v0.15. It says so now.
+- **The wallet page's test reads the QR code with ZXing now.** OpenCV's reader found nothing in 147 of 3,000 good codes; ZXing read all
+  3,000 as the right address. The page is unchanged.
+- **Not tested:** two homes over the internet, Safari, Firefox, real phones.
 
 ## v0.23.1 — a new explorer and wallet, and pages that always load (no protocol change)
 
