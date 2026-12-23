@@ -1,4 +1,4 @@
-# Shared by duo-test.ps1 and duo-friend.ps1.
+# Shared by duo-test.ps1, duo-friend.ps1, backup.ps1 and backup-test.ps1.
 $script:Procs = @()
 function Say($m) { "[$(Get-Date -Format 'HH:mm:ss')] $m" | Add-Content $Log; Write-Host $m }
 function Ask($m) { "[$(Get-Date -Format 'HH:mm:ss')] KARNA HAI: $m" | Add-Content $Log; Write-Host ''; Write-Host "  >>> $m" -ForegroundColor Yellow; Write-Host '' }
@@ -36,3 +36,22 @@ function Arrived($pattern, $since, $folders) {  # newest file with this name sav
     return $null
 }
 function Height($port) { try { return [int](Invoke-RestMethod -TimeoutSec 5 "http://127.0.0.1:$port/api/status").height } catch { return -1 } }
+function BuildQchain {  # the version with backup and restore, from its source next to this script; returns the .exe
+    $name = @('qchain-v0.24.0', 'qchain-v0.24.0-test') | Where-Object { (Test-Path (Join-Path $Root $_)) -or (Test-Path (Join-Path $Root "$_.tar.gz")) } | Select-Object -First 1
+    if (-not $name) { throw 'qchain-v0.24.0.tar.gz is not in this folder' }
+    $src = Join-Path $Root $name
+    $exe = Join-Path $src 'target\release\qchain.exe'
+    if (Test-Path $exe) { return $exe }
+    if (-not (Test-Path $src)) {
+        Push-Location $Root; $null = tar -xzf "$name.tar.gz"; $rc = $LASTEXITCODE; Pop-Location
+        if ($rc -ne 0) { throw "$name.tar.gz could not be extracted" }
+    }
+    $tc = 'stable-x86_64-pc-windows-gnu'
+    $env:PATH = "$env:USERPROFILE\.rustup\toolchains\$tc\lib\rustlib\x86_64-pc-windows-gnu\bin\self-contained;$env:USERPROFILE\.cargo\bin;$env:PATH"
+    Say "$name ban raha hai (5-8 minute)..."
+    Push-Location $src
+    $null = cmd /c "cargo +$tc build --release > `"$LogDir\backup-build.log`" 2>&1"
+    $rc = $LASTEXITCODE; Pop-Location
+    if ($rc -ne 0) { throw 'build failed, see logs\backup-build.log' }
+    return $exe
+}

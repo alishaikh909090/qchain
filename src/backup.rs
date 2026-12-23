@@ -749,11 +749,12 @@ pub fn restore(
             return Err("the restored chain does not end as the backup says".into());
         }
         write_tip(&made, chain.tip()).map_err(|e| format!("tip.bin: {e}"))?;
+        store.finish(&sf).map_err(|e| format!("STORAGE: {e}"))?;
         if !sign_at_once {
+            // a crash before this leaves a directory that has no node's name yet
             Hold::write(&made, now_ms_pub().max(whole.tip_ms), whole.blocks)
                 .map_err(|e| format!("{}: {e}", Hold::FILE))?;
         }
-        store.finish(&sf).map_err(|e| format!("STORAGE: {e}"))?;
         Ok(root)
     };
     let built = build(&mut chain);
@@ -809,8 +810,10 @@ pub fn restore(
 /// difference validators accept. A final block with a later time is therefore a later block, of height `h`
 /// or more, and the first height signed after it is above `h`.
 ///
-/// It needs the old node to be off, and a clock here that is not slow. A slow clock shows: the chain's blocks are then
-/// ahead of it. Such a block does not end the hold but moves it on.
+/// It needs the old node to be off, and a clock here that is not slow. Both are watched. A slow clock shows: the
+/// chain's blocks are then ahead of it. A second node with this key shows as well: its signatures for blocks made after
+/// the restore are not this node's (`from_elsewhere`). Either moves the hold on instead of ending it. So that there is
+/// time to see them, the block before the one that ends it must be from after the restore too.
 ///
 /// If too many validators are restored at once, no block is finalized without them and all of them wait.
 /// `--sign-at-once` is for that case: a whole network taken back to a backup.
@@ -845,6 +848,29 @@ impl Hold {
         File::create(&tmp)
             .and_then(|mut f| f.write_all(text.as_bytes()).and_then(|_| f.sync_all()))?;
         fs::rename(&tmp, data.join(Hold::FILE))?;
+        crate::store::sync_dir(data)?;
+        Hold::bar_older_versions(data, true)
+    }
+
+    /// Older versions know nothing of a hold and would sign. v0.21 to v0.23 refuse a STORAGE format above their own; v0.20
+    /// and before do not look at STORAGE and would start an empty chain, but stop at a `blocks.bin` they cannot open.
+    fn bar_older_versions(data: &Path, on: bool) -> std::io::Result<()> {
+        let want = if on {
+            crate::store::FORMAT_HELD
+        } else {
+            crate::store::FORMAT
+        };
+        if let Some(sf) = StorageFile::read(data).map_err(std::io::Error::other)?
+            && sf.format != want
+        {
+            StorageFile { format: want, ..sf }.write(data)?;
+        }
+        let stop = data.join("blocks.bin");
+        if on && !stop.exists() {
+            fs::create_dir(&stop)?;
+        } else if !on && stop.is_dir() {
+            fs::remove_dir(&stop)?;
+        }
         crate::store::sync_dir(data)
     }
 
@@ -865,14 +891,31 @@ impl Hold {
         }))
     }
 
-    /// A block with this time in its header is final; `now_ms` is this computer's clock.
-    pub fn on_block(&mut self, block_ms: u64, now_ms: u64) -> Step {
+    /// This node's own key has signed for block `h` or for the one after it, `block_ms` being the time in block `h`, and this
+    /// node, which signs nothing, did not do it. Was that after the restore? Then another node runs with this key.
+    pub fn from_elsewhere(&self, block_ms: u64) -> bool {
+        block_ms
+            > self
+                .restored_ms
+                .saturating_add(crate::node::MAX_CLOCK_DRIFT_MS)
+    }
+
+    /// Another node with this key is at work: start waiting again from this block.
+    pub fn again(&mut self, block_ms: u64) {
+        self.restored_ms = self.restored_ms.max(block_ms);
+    }
+
+    /// A block is final. `block_ms` is the time in its header, `before_ms` that of the block before it, `now_ms` this
+    /// computer's clock.
+    pub fn on_block(&mut self, before_ms: u64, block_ms: u64, now_ms: u64) -> Step {
         if block_ms > now_ms.saturating_add(crate::node::MAX_CLOCK_DRIFT_MS) {
             // the clock is slow, so it was slow at the restore as well, and the restore was later than it said
             self.restored_ms = self.restored_ms.max(block_ms);
             return Step::ClockSlow;
         }
-        if block_ms > self.restored_ms.saturating_add(Hold::MARGIN_MS) {
+        if block_ms > self.restored_ms.saturating_add(Hold::MARGIN_MS)
+            && self.from_elsewhere(before_ms)
+        {
             Step::End
         } else {
             Step::Wait
@@ -886,6 +929,7 @@ impl Hold {
 
     /// Take the hold away, durably, before anything is signed.
     pub fn end(data: &Path) -> std::io::Result<()> {
+        Hold::bar_older_versions(data, false)?;
         fs::remove_file(data.join(Hold::FILE))?;
         crate::store::sync_dir(data)
     }
@@ -1000,10 +1044,16 @@ mod tests {
                 fs::read(new.join("tip.bin")).unwrap()
             );
             let hold = Hold::read(&new).unwrap().expect("a restored node waits");
+            // versions that know no hold: v0.21 to v0.23 see a newer format, older ones a blocks.bin that is no file
+            let format = |d: &Path| StorageFile::read(d).unwrap().unwrap().format;
+            assert_eq!(format(&new), crate::store::FORMAT_HELD);
+            assert!(new.join("blocks.bin").is_dir());
             assert_eq!(hold.height, 12);
             assert_eq!(Hold::read(&old), Ok(None));
             Hold::end(&new).unwrap();
             assert_eq!(Hold::read(&new), Ok(None));
+            assert_eq!(format(&new), crate::store::FORMAT);
+            assert!(!new.join("blocks.bin").exists());
             let at_once = d.join("whole-network");
             restore(&f, &at_once, "b", Role::Validator, true).unwrap();
             assert_eq!(Hold::read(&node_dir(&at_once, "b")), Ok(None));
@@ -1182,6 +1232,66 @@ mod tests {
         let _ = fs::remove_dir_all(&other);
     }
 
+    /// Not a test of its own: writes a backup file of `BIG_MB` megabytes of real transfers for `tests/backup_big.sh`.
+    #[test]
+    #[ignore]
+    fn make_a_big_backup() {
+        let out = PathBuf::from(std::env::var("BIG_OUT").expect("BIG_OUT"));
+        let want: u64 = std::env::var("BIG_MB").expect("BIG_MB").parse().unwrap();
+        let vals: Vec<Keypair> = (0..4).map(|_| Keypair::generate()).collect();
+        let users: Vec<Keypair> = (0..200).map(|_| Keypair::generate()).collect();
+        let g = Genesis {
+            chain_id: CID,
+            validators: vals.iter().map(|v| (v.pk.clone(), 100_000)).collect(),
+            alloc: users.iter().map(|u| (u.address(), 1_000_000_000)).collect(),
+        };
+        let mut c = Chain::from_genesis_protocol(&g, 3);
+        c.blocks
+            .attach_disk(Arc::new(Gone), 0, crate::node::BLOCK_CACHE_MB << 20);
+        let head = Head {
+            created_ms: now_ms_pub(),
+            made_by: "a test".into(),
+            genesis: genesis_to_bytes(&g, 3),
+        };
+        let io = BufWriter::with_capacity(1 << 20, File::create(&out).unwrap());
+        let mut w = Writer::new(io, &head).unwrap();
+        let mut last: Option<Block> = None;
+        let mut nonce = 0;
+        while w.out.bytes < want << 20 {
+            let to = vals[0].address();
+            // five transfers of each user, signed on all cores
+            let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
+            let sign = |u: &Keypair, k: u64| {
+                let tx = Tx::build(u, TxKind::Transfer { to, amount: 1 }, 10, nonce + k, CID);
+                if nonce + k > 0 { tx.without_pk() } else { tx }
+            };
+            let txs: Vec<Tx> = std::thread::scope(|s| {
+                let parts: Vec<_> = (users.chunks(users.len().div_ceil(cores)))
+                    .map(|part| {
+                        s.spawn(move || {
+                            let all = part.iter().flat_map(|u| (0..5).map(move |k| sign(u, k)));
+                            all.collect::<Vec<Tx>>()
+                        })
+                    })
+                    .collect();
+                parts.into_iter().flat_map(|p| p.join().unwrap()).collect()
+            });
+            nonce += 5;
+            let (b, d) = next(&c, &vals, &txs, &[0, 1, 2, 3]);
+            assert!(d.is_empty(), "{:?}", d[0]);
+            c.commit(b.clone()).unwrap();
+            c.blocks.note_written(b.header.height as usize);
+            if let Some(mut p) = last.replace(b) {
+                p.votes = vec![]; // the next block carries them
+                w.block(&p).unwrap();
+            }
+        }
+        w.block(&last.unwrap()).unwrap();
+        let (io, s) = w.finish().unwrap();
+        io.into_inner().unwrap().sync_all().unwrap();
+        println!("{} blocks, {} bytes", s.blocks, s.bytes);
+    }
+
     /// Found by the fuzz target `backup_read`: a genesis no chain can start from is an error, not a crash.
     #[test]
     fn an_impossible_genesis_is_refused() {
@@ -1214,28 +1324,35 @@ mod tests {
             height: 5,
         };
         let later = 9_000_000; // this computer's clock when the blocks come
-        assert_eq!(hold.on_block(1_000_000, later), Step::Wait);
+        assert_eq!(hold.on_block(990_000, 1_000_000, later), Step::Wait);
         // a proposer's clock may be 15 s ahead: such a block can have been final before the restore
-        assert_eq!(hold.on_block(1_015_000, later), Step::Wait);
-        assert_eq!(hold.on_block(1_030_000, later), Step::Wait);
-        assert_eq!(hold.on_block(1_030_001, later), Step::End);
+        assert_eq!(hold.on_block(1_000_000, 1_015_000, later), Step::Wait);
+        assert_eq!(hold.on_block(1_029_000, 1_030_000, later), Step::Wait);
+        // the block before it says nothing about a second node with this key: one more
+        assert_eq!(hold.on_block(1_015_000, 1_030_001, later), Step::Wait);
+        assert_eq!(hold.on_block(1_015_001, 1_030_001, later), Step::End);
+        // such a node signs: not for a block that can be from before the restore, but for a later one
+        assert!(!hold.from_elsewhere(1_015_000) && hold.from_elsewhere(1_015_001));
+        hold.again(1_020_000);
+        assert_eq!(hold.on_block(1_049_000, 1_050_000, later), Step::Wait);
+        assert_eq!(hold.on_block(1_049_000, 1_050_001, later), Step::End);
         // this clock is 5 minutes slow: the chain's newest blocks, made before the restore, look later than it
         let mut hold = Hold {
             restored_ms: 1_000_000,
             height: 5,
         };
         for real in [1_300_000, 1_310_000, 1_400_000] {
-            assert_eq!(hold.on_block(real, real - 300_000), Step::ClockSlow);
+            assert_eq!(hold.on_block(real, real, real - 300_000), Step::ClockSlow);
             assert_eq!(hold.restored_ms, real);
         }
         // set right again: it goes on from the last block seen, not from the wrong time of the restore
-        assert_eq!(hold.on_block(1_401_000, 1_401_000), Step::Wait);
-        assert_eq!(hold.on_block(1_430_001, 1_430_001), Step::End);
+        assert_eq!(hold.on_block(1_400_000, 1_401_000, 1_401_000), Step::Wait);
+        assert_eq!(hold.on_block(1_420_000, 1_430_001, 1_430_001), Step::End);
         let mut last = Hold {
             restored_ms: u64::MAX,
             height: 1,
         };
-        assert_eq!(last.on_block(u64::MAX, u64::MAX), Step::Wait);
+        assert_eq!(last.on_block(u64::MAX, u64::MAX, u64::MAX), Step::Wait);
         let d = tmp("hold");
         assert_eq!(Hold::read(&d), Ok(None));
         Hold::write(&d, 77, 9).unwrap();

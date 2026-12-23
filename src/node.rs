@@ -245,7 +245,10 @@ static NEXT_PID: AtomicU64 = AtomicU64::new(1);
 
 /// Networking state shared between the node loop and connection/dialer threads.
 struct Net {
-    key: Arc<Keypair>,
+    /// Who this node says it is to its peers: its key, but a key made for the occasion while it holds back after a restore.
+    /// Peers keep one connection per identity. If the old machine still ran with this node's key, the two would push
+    /// each other out, and this one would see too little of what the other signs.
+    id: Mutex<Arc<Keypair>>,
     chain_id: u32,
     ev: Sender<Ev>,
     connected: Mutex<HashSet<String>>,
@@ -261,6 +264,9 @@ struct Net {
 }
 
 impl Net {
+    fn id(&self) -> Arc<Keypair> {
+        self.id.lock().unwrap().clone()
+    }
     fn is_banned(&self, a: &Address) -> bool {
         self.banned
             .lock()
@@ -307,14 +313,15 @@ impl Net {
 /// Run one connection until it ends. Returns whether the handshake succeeded with another node.
 fn run_conn(s: TcpStream, dial_addr: Option<String>, net: Arc<Net>) -> bool {
     let dial = dial_addr.is_some();
+    let id = net.id();
     let hs = if dial {
-        p2p::connect(s, &net.key, net.chain_id)
+        p2p::connect(s, &id, net.chain_id)
     } else {
         if net.handshakes.fetch_add(1, Ordering::Relaxed) >= MAX_CONCURRENT_HANDSHAKES {
             net.handshakes.fetch_sub(1, Ordering::Relaxed);
             return false; // busy: drop the connection before doing any work for it
         }
-        let r = p2p::accept(s, &net.key, net.chain_id);
+        let r = p2p::accept(s, &id, net.chain_id);
         net.handshakes.fetch_sub(1, Ordering::Relaxed);
         r
     };
@@ -336,7 +343,7 @@ fn run_conn(s: TcpStream, dial_addr: Option<String>, net: Arc<Net>) -> bool {
         }
     };
     let addr = address_of(&pk);
-    if addr == net.key.address() {
+    if addr == id.address() {
         if let Some(a) = dial_addr {
             net.self_addrs.lock().unwrap().insert(a); // dialed ourselves; never again
         }
@@ -584,6 +591,8 @@ struct Node {
     genesis_keys: HashSet<Address>,
     /// restored from a backup and not signing yet
     hold: Option<crate::backup::Hold>,
+    /// the newest height another node was seen to sign for with this node's key, while this one held back
+    key_elsewhere: Option<u64>,
     faucet: Option<Keypair>,
     faucet_given: HashMap<String, u64>,
 }
@@ -1251,6 +1260,7 @@ impl Node {
         let before = self.chain.state.validators.clone();
         let old = (self.mirror.is_some()).then(|| self.chain.state.clone());
         let tip = self.chain.tip().header.hash();
+        let before_ms = self.chain.tip().header.time;
         let res = match self.valid_states.remove(&hash) {
             // executed against this very tip already: only re-check bindings + certificate
             Some((t, st)) if t == tip => self.chain.commit_validated(b.clone(), st),
@@ -1374,7 +1384,15 @@ impl Node {
         self.late_round = b.votes.first().map(|v| v.round).unwrap_or(0);
         if let Some(mut hold) = self.hold {
             use crate::backup::{Hold, Step};
-            let r = match hold.on_block(b.header.time, now_ms()) {
+            let me = self.me;
+            let signed = |v: &[Vote]| v.iter().any(|v| v.validator == me);
+            if (signed(&b.votes) && hold.from_elsewhere(b.header.time))
+                || (signed(&b.last_commit) && hold.from_elsewhere(before_ms))
+            {
+                self.key_used_elsewhere(b.header.height);
+                hold = self.hold.unwrap_or(hold);
+            }
+            let r = match hold.on_block(before_ms, b.header.time, now_ms()) {
                 Step::Wait => Ok(()),
                 Step::ClockSlow => {
                     self.log(format!(
@@ -1388,6 +1406,12 @@ impl Node {
                 }
                 Step::End => {
                     self.hold = None;
+                    self.key_elsewhere = None;
+                    // from now on this node is itself to its peers: they connect again
+                    *self.net.id.lock().unwrap() = self.key.clone();
+                    for pid in self.peers.keys().copied().collect::<Vec<_>>() {
+                        self.drop_peer(pid);
+                    }
                     self.log(format!(
                         "block {} was made after this node was restored from a backup: it may sign again from the \
                          next one on",
@@ -1804,8 +1828,34 @@ impl Node {
         self.tell_engine(round, hash, pol, valid);
     }
 
+    /// This node holds back after a restore, and yet its key signs for blocks made since: another node runs with it. Say so, and
+    /// wait again from here: this node must not become the second one that signs.
+    fn key_used_elsewhere(&mut self, h: u64) {
+        let Some(mut hold) = self.hold else { return };
+        hold.again(self.chain.tip().header.time);
+        self.hold = Some(hold);
+        self.key_elsewhere = Some(h);
+        self.log(format!(
+            "ERROR: ANOTHER NODE RUNS WITH THIS KEY: it signed for block {h}, and this node, restored from a backup, has signed \
+             nothing. Turn one of the two off, for good: two nodes with one key lose the whole stake. This one goes on \
+             waiting for as long as it sees the other"
+        ));
+        if let Err(e) = hold.save(&self.data) {
+            storage_fatal(crate::backup::Hold::FILE, e);
+        }
+    }
+
     fn on_vote(&mut self, sv: SignedVote, from: u64) {
         let tip_h = self.chain.height();
+        if let Some(hold) = self.hold
+            && sv.validator == self.me
+            && (sv.height == tip_h || sv.height == tip_h + 1)
+            && hold.from_elsewhere(self.chain.tip().header.time)
+            && (self.chain.state.validators.get(&self.me))
+                .is_some_and(|vi| sv.verify_with(&vi.pk, self.chain.chain_id))
+        {
+            self.key_used_elsewhere(sv.height);
+        }
         // late precommit for the block we just finalized: feeds the next block's last_commit
         if sv.height == tip_h && sv.kind == VoteKind::Precommit {
             if sv.hash == Some(self.chain.tip().header.hash())
@@ -2317,8 +2367,9 @@ impl Node {
                 let addr = address_of(&pk);
                 // one connection per peer: if both sides dialed, keep the one opened by the lower address
                 if let Some((&old, _)) = self.peers.iter().find(|(_, p)| p.addr == addr) {
-                    let opener = if dial { self.me } else { addr };
-                    if opener == self.me.min(addr) {
+                    let me = self.net.id().address();
+                    let opener = if dial { me } else { addr };
+                    if opener == me.min(addr) {
                         self.drop_peer(old);
                     } else {
                         return; // dropping `tx` closes the new connection
@@ -2669,6 +2720,7 @@ impl Node {
                         "waited_ms": ms(m.times.waited),
                     })),
                     "restored_waiting": self.hold.is_some(),
+                    "key_used_elsewhere": self.key_elsewhere,
                     "stored_blocks": self.scrub.as_ref().map(|s| {
                         let s = s.lock().unwrap();
                         serde_json::json!({
@@ -3882,6 +3934,10 @@ pub fn run(dir: &Path, mut o: NodeOpts) {
             std::process::exit(3);
         }
     };
+    // written again: whatever keeps older versions off this directory is in place
+    if let Some(Err(e)) = hold.map(|h| h.save(&data)) {
+        storage_fatal(crate::backup::Hold::FILE, e);
+    }
     if hold.is_some() && is_val {
         println!(
             "[{}] restored from a backup: following the chain and signing nothing until a block made after \
@@ -3933,7 +3989,11 @@ pub fn run(dir: &Path, mut o: NodeOpts) {
     }
     let (evtx, evrx) = channel::<Ev>();
     let net = Arc::new(Net {
-        key: key.clone(),
+        id: Mutex::new(if hold.is_some() {
+            Arc::new(Keypair::generate())
+        } else {
+            key.clone()
+        }),
         chain_id: g.chain_id,
         ev: evtx.clone(),
         connected: Mutex::new(HashSet::new()),
@@ -4076,6 +4136,7 @@ pub fn run(dir: &Path, mut o: NodeOpts) {
             .map(|(pk, _)| crate::crypto::address_of(pk))
             .collect(),
         hold,
+        key_elsewhere: None,
         faucet,
         faucet_given: HashMap::new(),
     };

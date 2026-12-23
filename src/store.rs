@@ -28,6 +28,9 @@ use std::sync::Mutex;
 
 /// Directory layout version written to `STORAGE` and `meta`.
 pub const FORMAT: u32 = 1;
+/// The same layout in a directory restored from a backup that must not sign yet (`backup::Hold`). Versions that do
+/// not know the `RESTORED` file (v0.21 to v0.23) refuse a format above their own, so none of them signs with it.
+pub const FORMAT_HELD: u32 = 2;
 /// A segment is sealed once it holds this many bytes.
 pub const SEGMENT_MAX: u64 = 256 << 20;
 /// Default MiB of redb's page cache (`--db-cache-mb`); the value v0.21.0 used, unchanged.
@@ -517,9 +520,18 @@ impl Store {
                 return Ok(s);
             }
         };
-        if sf.format > FORMAT {
+        if sf.format == FORMAT_HELD && !dir.join(crate::backup::Hold::FILE).exists() {
             return Err(format!(
-                "this node directory uses storage format {} and this qchain {} reads format {FORMAT}: \
+                "STORAGE says that {} was restored from a backup and must not sign yet, but its file {} is gone. \
+                 Without it a validator could sign a height twice and lose its whole stake: restore it again from the \
+                 backup",
+                dir.display(),
+                crate::backup::Hold::FILE
+            ));
+        }
+        if sf.format > FORMAT_HELD {
+            return Err(format!(
+                "this node directory uses storage format {} and this qchain {} reads up to format {FORMAT_HELD}: \
                  use a newer qchain",
                 sf.format,
                 env!("CARGO_PKG_VERSION")
@@ -1335,7 +1347,7 @@ mod tests {
         assert!(Store::open(&d, CID, [7; 32], None, true).is_err());
         let sf = StorageFile::read(&d).unwrap().unwrap();
         StorageFile {
-            format: FORMAT + 1,
+            format: FORMAT_HELD + 1,
             ..sf.clone()
         }
         .write(&d)

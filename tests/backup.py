@@ -10,8 +10,11 @@
   D. An rpc node from a backup has the same indexes; a whole network goes back to a backup and runs on.
   E. Backups and restores killed at random moments: no half file has the name asked for, no half directory the name of a
      node, and the next try works.
+  F. The old machine still runs with the same key: the restored node sees its signatures and signs nothing for as long as it
+     runs; when it is off, the restored node takes over. Nobody is slashed.
+  G. Older versions (binaries named in OLD, separated by spaces) do not start on a restored directory that must not sign.
 
-usage: python3 tests/backup.py [A B C D E]    needs: cargo build --release; exit 1 on a failure
+usage: [OLD="<binary> ..."] python3 tests/backup.py [A B C D E F G]    needs: cargo build --release; exit 1 on a failure
 """
 import json, os, random, re, shutil, signal, subprocess, sys, time
 
@@ -219,6 +222,80 @@ def e():
     ok(c == 2 and "must not sign yet" in o, "no way back to an older version while it must not sign")
 
 
-for name in sys.argv[1:] or ["A", "B", "C", "D", "E"]:
-    {"A": a, "B": b, "C": c_, "D": d, "E": e}[name.upper()]()
+def f():
+    print("F. the old machine still runs with the same key")
+    n = up("f")
+    me = n.addr(3)
+    c, o = run("db", "backup", "--dir", n.d, "--key", "val3", "--out", f"{n.d}/v3.qbak")
+    assert c == 0, o
+    old = f"{n.d}/old-machine"
+    os.makedirs(old)
+    shutil.copy(f"{n.d}/genesis.bin", old)
+    shutil.copytree(f"{n.d}/keys", f"{old}/keys")
+    n.stop(3)
+    os.rename(f"{n.d}/node-val3", f"{old}/node-val3")
+    n.start(4, d=old, key="val3")  # it comes back up while the operator restores the new one
+    c, o = run("db", "restore", "--from", f"{n.d}/v3.qbak", "--dir", n.d, "--key", "val3", "--role", "validator")
+    assert c == 0, o
+    n.start(3, fresh_log=True)
+    ok(n.wait("seen", lambda: (n.api(3, "status") or {}).get("key_used_elsewhere"), 60), "the restored node sees that its key signs elsewhere")
+    ok("ANOTHER NODE RUNS WITH THIS KEY" in n.log(3), "and says so")
+    time.sleep(70)
+    s = n.api(3, "status")
+    ok(s["restored_waiting"] and "] propose" not in n.log(3), "70 s later it still waits and has proposed nothing")
+    ok(n.h(3) >= n.h(0) - 1 and n.slashed() == 0, f"it follows the chain (block {n.h(3)}); nobody is slashed")
+    n.stop(4)
+    off = n.h(0)
+    ok(n.wait("sign", lambda: n.api(3, "status")["restored_waiting"] is False, 150), f"the old machine is off after block {off}: the wait ends")
+    first = n.h(0)
+    n.wait("signed", lambda: n.h(0) >= first + 6)
+    signed = [h for h in range(off + 3, first + 5) if me in (n.api(0, f"block/{h}")["voters"] or [])]
+    ok(signed and min(signed) >= first - 1, f"it signs again from block {min(signed or [0])} on, not before")
+    st = stake(n, 3)
+    ok(n.slashed() == 0 and "EQUIVOCATION" not in "".join(n.log(i) for i in range(4)) and "SLASH" not in st[1], f"no double signature seen by anyone; stake {st}")
+    n.end()
+
+
+def g():
+    print("G. older versions on a restored directory")
+    olds = os.environ.get("OLD", "").split()
+    if not olds:
+        print("  not run: no older binaries given (OLD)")
+        return
+    n = up("g")
+    n.wait("blocks", lambda: n.h(0) >= 6)
+    c, o = run("db", "backup", "--dir", n.d, "--key", "val3", "--out", f"{n.d}/v3.qbak")
+    assert c == 0, o
+    n.stop(3)
+    os.rename(f"{n.d}/node-val3", f"{n.d}/lost-disk")
+    c, o = run("db", "restore", "--from", f"{n.d}/v3.qbak", "--dir", n.d, "--key", "val3", "--role", "validator")
+    assert c == 0, o
+    tree = lambda: {f"{r}/{x}"[len(n.d) + 11:]: open(f"{r}/{x}", "rb").read() for r, _, fs in os.walk(f"{n.d}/node-val3") for x in fs}
+    before = tree()
+    for q in olds:
+        v = subprocess.run([q, "--version"], capture_output=True, text=True).stdout.strip() or os.path.basename(q)
+        x = subprocess.Popen([q, "node", "--dir", n.d, "--key", "val3", "--listen", f"127.0.0.1:{P+3}", "--seeds", f"127.0.0.1:{P}", "--http",
+                              f"127.0.0.1:{P+103}"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
+        try:
+            out = x.communicate(timeout=20)[0]
+        except subprocess.TimeoutExpired:
+            x.kill()
+            out = x.communicate()[0]
+            ok(False, f"{os.path.basename(q)} started: {out[-300:]}")
+            continue
+        ok(x.returncode != 0 and "FINAL" not in out, f"{os.path.basename(q)} does not start: {([l for l in out.splitlines() if re.search("refus|FATAL|panicked|rror", l)] or [out.strip()])[0][:170]}")
+        now = tree()
+        new = {x: len(now[x]) for x in now if x not in before}
+        ok(all(now.get(x) == before[x] for x in before) and not any(new.values()),
+           f"{os.path.basename(q)} changed no file" + (f"; it left an empty {list(new)}" if new else ""))
+        before = now
+    n.start(3, fresh_log=True)
+    ok(n.wait("up", lambda: n.h(3) >= n.h(0) - 1 > 0) and n.api(3, "status")["restored_waiting"], "this version starts on it and waits")
+    ok(n.wait("sign", lambda: n.api(3, "status")["restored_waiting"] is False, 120), "and signs again later")
+    ok(not os.path.exists(f"{n.d}/node-val3/blocks.bin"), "what kept older versions off is gone then")
+    n.end()
+
+
+for name in sys.argv[1:] or ["A", "B", "C", "D", "E", "F", "G"]:
+    {"A": a, "B": b, "C": c_, "D": d, "E": e, "F": f, "G": g}[name.upper()]()
 finish("BACKUP")

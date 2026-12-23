@@ -3,7 +3,6 @@
 #  2. writes backups\<chain>-<date>.qbak with the new qchain, and executes it again from genesis
 # Nothing is changed or deleted. A backup holds no keys: keys\ and secrets\ must be kept separately.
 $ErrorActionPreference = 'Stop'
-$Ver = '0.24.0'
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $LogDir = Join-Path $Root 'logs'
 $Log = Join-Path $LogDir 'backup.log'
@@ -15,23 +14,9 @@ trap { Say ("SCRIPT ERROR: " + $_.Exception.Message + " (line " + $_.InvocationI
 KeepAwake
 
 $Exe = $env:QCHAIN_EXE
-$Src = Join-Path $Root "qchain-v$Ver"
-if (-not $Exe) {
-    $Exe = Join-Path $Src 'target\release\qchain.exe'
-    if (-not (Test-Path $Exe)) {
-        if (-not (Test-Path $Src)) {
-            Push-Location $Root; tar -xzf "qchain-v$Ver.tar.gz"; $rc = $LASTEXITCODE; Pop-Location
-            if ($rc -ne 0) { throw "qchain-v$Ver.tar.gz could not be extracted" }
-        }
-        $Tc = 'stable-x86_64-pc-windows-gnu'
-        $env:PATH = "$env:USERPROFILE\.rustup\toolchains\$Tc\lib\rustlib\x86_64-pc-windows-gnu\bin\self-contained;$env:USERPROFILE\.cargo\bin;$env:PATH"
-        Say "qchain v$Ver ban raha hai (5-8 minute)..."
-        Push-Location $Src
-        cmd /c "cargo +$Tc build --release > `"$LogDir\backup-build.log`" 2>&1"
-        $rc = $LASTEXITCODE; Pop-Location
-        if ($rc -ne 0) { throw 'build failed, see logs\backup-build.log' }
-    }
-}
+if (-not $Exe) { $Exe = BuildQchain }
+# a chain in the v0.20 layout has no lock that shows a running node
+if (@(Get-Process qchain -ErrorAction SilentlyContinue).Count) { throw 'qchain is running: stop the testnet first (testnet-down.bat)' }
 $To = Join-Path $Root 'backups'
 New-Item -ItemType Directory -Force $To | Out-Null
 $day = Get-Date -Format 'yyyyMMdd-HHmmss'
