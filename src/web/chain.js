@@ -51,7 +51,8 @@ const Chain = (() => {
       const [front, left] = b.txs ? ['#f3a712', '#b97408'] : ['#2a6c74', '#1a4f56'];
       let g = '';
       // the link to the block before
-      if (i < blocks.length - 1) g += face(m('#1a4f56'), [x + 1, 0.4, 0.09], [x + STEP, 0.4, 0.09], [x + STEP, 0.4, 0], [x + 1, 0.4, 0]) + face(m('#3f8a91'), [x + 1, 0.4, 0.09], [x + STEP, 0.4, 0.09], [x + STEP, 0.6, 0.09], [x + 1, 0.6, 0.09]);
+      const joint = (c) => mix(c, focus === null ? t : 0.25);
+      if (i < blocks.length - 1) g += face(joint('#23626a'), [x + 1, 0.4, 0.09], [x + STEP, 0.4, 0.09], [x + STEP, 0.4, 0], [x + 1, 0.4, 0]) + face(joint('#3f8a91'), [x + 1, 0.4, 0.09], [x + STEP, 0.4, 0.09], [x + STEP, 0.6, 0.09], [x + 1, 0.6, 0.09]);
       g += face(m(left), [x, 0, 0], [x, 1, 0], [x, 1, z], [x, 0, z]) + face(m(front), [x, 0, 0], [x + 1, 0, 0], [x + 1, 0, z], [x, 0, z]) + face(m('#0e3d44'), [x, 0, z], [x + 1, 0, z], [x + 1, 1, z], [x, 1, z]);
       const c = 1 / n, gap = n > 5 ? 0.015 : 0.035;
       for (let k = 0; k < Math.min(validators, n * n); k++) {
