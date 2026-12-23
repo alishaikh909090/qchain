@@ -1,0 +1,48 @@
+# Roadmap
+
+Status on 2026-12-23, v0.23.0. A prototype, not audited. The order is a plan, not a promise: a phase starts when the one
+before it has passed its tests. What is done is in RELEASE_NOTES.md; nothing below is implemented unless it says so.
+
+| | Work | New chain needed? | Status |
+|---|---|---|---|
+| 1 | Blocks on disk, indexes (storage Phase 1) | no | Done, v0.21 |
+| 2 | State on disk, `--low-memory` (storage Phase 2) | no | Done, v0.22.0, experimental, off by default |
+| 3 | Slow lines: blocks as lists, transactions fetched once | no | Done, v0.23.0; second test between two homes is open |
+| 4 | Storage Phase 3: backup and restore, checking old blocks in the background, archive role (STORAGE.md) | no | Next |
+| 5 | **Contracts, part A** (below) | no | Open |
+| 6 | **Contracts, part B, and the other rule changes: protocol 4** (below) | **yes** | Open; read prices proposed in PROPOSAL_READ_GAS.md |
+| 7 | Public testnet with independent operators (TESTNET_PLAN.md) | starts on protocol 4 | Open |
+| 8 | Outside audit, then a decision about a mainnet | – | Open |
+
+## Contracts today (protocol 3)
+
+Deploy, call, upgrade by an admin, calls between contracts, gas, events, receipts, free reads; a Rust SDK, a wallet tab and an
+explorer view; examples `counter`, `token`, `piggybank`, `dripper` (contracts/README.md).
+
+## Contracts, part A: no rule changes, works on today's chains
+
+1. **A token standard.** The example token can only `transfer`. Missing: an allowance (`approve`, `transfer_from`), minting and burning
+   by an owner, `decimals` and `symbol`, and fixed events, written down so that wallets can rely on it.
+2. **Tokens in the wallet and explorer.** Balances and sending like coins, instead of typing a method and bytes.
+3. **More reference contracts**, each with tests for misuse: multi-signature wallet, time lock or vesting, NFT, escrow, a simple exchange
+   between two tokens.
+4. **Tools for contract authors:** a project template, tests on one's own machine without a network, a description of a contract's
+   methods (names and argument types) that the wallet and explorer can read, clear error messages.
+5. **Source check:** rebuild a contract from its source and compare it with the code on the chain.
+6. **A contract security guide** and a review of the examples; fuzzing of the examples, not only of the engine.
+
+## Contracts, part B: rules, so only for a new chain (protocol 4)
+
+Decided and tested together, once, before the public testnet's first block, so that there is one new chain and not several.
+
+1. **Read prices** by the byte (AUDIT_PREP O26), and calls about twice as expensive (O11), measured again on several machines.
+2. **What a contract can ask for:** the block's time, and checking an ML-DSA signature. Both need a design first: time is chosen by
+   the leader within limits, and a signature check must have a price.
+3. **To decide:** storage rent or a deposit for stored data, refund of unused gas, passing a callee's error text on (O15).
+4. **Fees:** ordering by fee and a full mempool (O2, O18). Most of it is node policy and can come earlier.
+5. A new measurement of the worst case of a full block, on the slowest machine that is meant to be a validator.
+
+## Open for later
+
+Votes are 3.3 KB each and are not aggregated, so bandwidth grows roughly with the square of the number of validators (O17). This limits a network
+to a small set of validators until it is solved, and it may need rule changes: decide before protocol 4 is fixed.

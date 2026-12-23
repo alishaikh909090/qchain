@@ -149,6 +149,7 @@ script sets `RUSTC_BOOTSTRAP=1`).
 - windows/: scripts for running a node and testnet on Windows (setup, update, persistent testnet, demo contracts, gas benchmark, load test, Cloudflare link); see windows/README.txt
 
 ## Known gaps (next steps)
+What comes next, contracts included: docs/ROADMAP.md
 Full internal pre-audit review, fixed and open findings: docs/AUDIT_PREP.md
 - `init --validators N` generates every genesis key on one machine (testnet only); use `init --pubkeys` so each operator keeps their own key
 - Validator set capped at 100; protocol-1 chains still pay delegators one by one each block (protocol 2 and later use a reward index)
