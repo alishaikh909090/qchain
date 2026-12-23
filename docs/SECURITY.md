@@ -52,8 +52,7 @@ Consensus
 - **Validator-set changes are only applied at block boundaries**; the active set is capped at 100 by stake, and
   votes are not aggregated (every vote is 3.3 KB, so a full certificate is up to ~330 KB).
 - **Bandwidth grows with the validator set squared.** Votes are not aggregated: each is a 3,309-byte
-  signature relayed once to every peer, and a node re-sends its own votes every 1.5 s (after 6 s without
-  progress, every vote of the recent rounds). Measured with 4 validators: ~168 KB sent per validator per idle
+  signature relayed once to every peer (to peers of v0.22.0 and older, a node also re-sends its own votes every 1.5 s). Measured with 4 validators: ~168 KB sent per validator per idle
   block (docs/BENCHMARKS.md). Large validator sets need aggregation or announce-then-fetch gossip first.
 - A malicious leader can still propose up to 1,000 transactions per block (the consensus cap), more than the
   300 honest leaders use; measured on 2 cores, about 1,450 transactions cost three rounds.

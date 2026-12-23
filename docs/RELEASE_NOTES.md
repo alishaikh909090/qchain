@@ -1,5 +1,33 @@
 # Release notes
 
+## Unreleased — blocks and transactions cross a slow line once (no protocol change)
+
+Not audited. Consensus rules and block encoding are unchanged, no migration. New nodes use new messages
+between themselves and the old ones with v0.22.0 and older nodes, so both run in one network. **On a slow line the
+gain comes only when the nodes on both sides are updated.**
+
+- **Why:** the first test between two countries (Pakistan and India, 2026-12-23, v0.22.0, two validators on
+  each laptop) passed, but one block took 25 s under load. Rebuilt here with a 10 Mbit/s line, v0.22.0 stopped for good
+  under load: each full block (1.6 MB) crossed the line several times, votes waited behind it, rounds timed out, and
+  each timeout sent more (BENCHMARKS.md, "Slow lines").
+- **Blocks go out as lists of transaction ids** (`src/compact.rs`). A node puts the block together from the
+  transactions it has and asks for the ones it lacks. The result is checked against the header.
+- **Transactions are announced by id** and fetched from one peer at a time, as many at once as the line carries
+  (`src/relay.rs`). Two nodes in one place share the work of fetching.
+- **Votes and blocks go before transactions** in what waits for a peer (`src/outbox.rs`).
+- **What was lost is asked for** instead of everything being sent again every 1.5 s (`src/here.rs`).
+- **Leaders** prefer transactions the other validators have already, and make smaller blocks when blocks take long.
+- **Measured:** with 2,016 transfers at 10 Mbit/s: v0.22.0 halts, now all final in 21 s. On one machine the speed is the same
+  (201 transfers per second, v0.22.0: 202) and the four nodes together send 4.6 MB per full block instead of 39.
+- **F54 (Medium, liveness):** any peer could make a node refuse a good block by sending it a changed copy first. Fixed.
+- **F55 (Medium, stored data):** any peer could make a node store a final block with a public key left out, so that the
+  node could not rebuild its state from its own blocks. Fixed. Both faults are in every earlier version; neither could change
+  a balance or make two nodes disagree on a block. New test `tests/evil_relay.py` shows both on v0.22.0.
+- **Tests so far:** 160 unit tests (release and debug), clippy, selftest, `cargo audit`, JavaScript vectors; all live network
+  scripts, `net_faults.py`, storage crash, roles, corruption and `state_db.sh`; 3 minutes of fuzzing the decoder with the new
+  messages; 33 minutes of load with 13 faults, and 24 minutes with 9 faults where one validator ran v0.22.0: no failure.
+  Not yet: the other fuzz targets, Windows, and a second test between two homes with this code.
+
 ## v0.22.0 — accounts and contracts on disk (experimental), faster block checks (no protocol change)
 
 Not audited. Consensus rules, block encoding and wire format are unchanged; v0.22.0 nodes run together with

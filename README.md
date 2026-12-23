@@ -77,6 +77,8 @@ Closes the long-range attack: old validators who unstaked could secretly sign a 
     ROLE0=rpc bash tests/memory_plateau.sh   # node memory under sustained load, per role
     windows\migrate-test.bat          # Windows: migration test on copies of the laptop's chain folders
     windows\disk-test.bat             # Windows: how long a block waits for its state on this disk, then state-db-test
+    sudo MBIT=4 python3 tests/slow_link.py     # two homes joined by a slow line (two network namespaces): load, longest wait for a block, bytes
+    python3 tests/evil_relay.py                # a peer that changes blocks on the way (needs: cargo build --release --example evil_relay)
     windows\duo-test.bat              # two laptops anywhere in the world, two validators each, over a Cloudflare quick tunnel
     windows\state-db-test.bat         # Windows: --state-db on a new local test chain, with kills and a benchmark
     qchain db verify --dir <dir> --key <key> [--deep]  # check a stopped node's files (also: db migrate, export-legacy, rebuild)
@@ -153,7 +155,7 @@ Full internal pre-audit review, fixed and open findings: docs/AUDIT_PREP.md
 - Anchors are published manually; one is on Bitcoin testnet4, none on mainnet. Confirmation is checked by SPV proof (see above), not by a full Bitcoin node
 - Contracts (protocol 3): gas table benchmarked on one machine only
 - Consensus: lock violations (amnesia) are not slashable; large validator sets need vote aggregation (full list in docs/SECURITY.md)
-- Blocks are capped at 1,000 txs by consensus (honest leaders propose at most 300). Load and fault tests so far ran all validators on one 2-core machine; see docs/BENCHMARKS.md
+- Blocks are capped at 1,000 txs by consensus (honest leaders propose at most 300). Most load and fault tests ran all validators on one 2-core machine; one ran between two laptops in two countries (docs/BENCHMARKS.md)
 - By default the state is in memory and grows with accounts and contracts (`--low-memory` is experimental; docs/STORAGE.md); vote bandwidth grows with validators² (AUDIT_PREP.md O16, O17)
 - The running laptop testnet has one operator; the path to an independently operated testnet is docs/TESTNET_PLAN.md
 - Signatures are still 3.3 KB each; see COMPRESSION.md (votes now stored once; next ML-DSA-44, Falcon, then STARK aggregation)

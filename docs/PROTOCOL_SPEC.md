@@ -371,8 +371,27 @@ Messages: `encode(Msg)`, variants in index order: [0] `Hello { height: u64, list
 [5] `Vote(SignedVote)`, [6] `Commit(Block)`, [7] `GetBlocks { from: u64 }`, [8] `Blocks(Vec<Block>)`,
 [9] `GetAccount(Address)`, [10] `Account { acct, height }`, [11] `GetStatus`, [12] `Status { height,
 tip, round, mempool, peers, active, power }`, [13] `GetValidators`, [14] `Validators { height, tip,
-list, unbonding, delegations, minted, burned }`, [15] `Ack(String)`. A peer that sends `Hello` is a node
-(it receives gossip); others are clients.
+list, unbonding, delegations, minted, burned }`, [15] `Ack(String)`, [16] `GetReceipt(Hash)`,
+[17] `Receipt(Option<(u64, Receipt)>)`, [18] `View { contract, method, input, caller }`, [19] `ViewResult { ok, ret,
+gas_used, error, height }`. A peer that sends `Hello` is a node (it receives gossip); others are clients.
+
+**Messages added after v0.22.0.** A node that knows them sends `Peers(["+compact1"])` after its `Hello`. That is no
+address, so older nodes ignore it. The messages below go only to peers that sent it; an older node could not
+decode them and would close the connection. All others get [3] to [6] as before.
+
+- [20] `CompactProposal { c: Compact, round, pol_round, sig }` and [21] `CompactCommit(Compact)`: as [4] and [6], with
+  `Compact { block: Block /* txs empty */, txs: Vec<(Hash, bool)> }` in place of the block: each
+  transaction's id, and whether it carries its sender's public key. The receiver checks `tx_root` and
+  `last_commit_root` against the list, takes the transactions it has, and asks for the rest with
+  [22] `GetBlockTxs { block: Hash, want: Vec<u32> }`, answered by [23] `BlockTxs { block, txs: Vec<(u32, Tx)> }`. It must check
+  that the block it put together carries each public key the chain does not have yet, since the header does not cover
+  keys, and must never treat a block as invalid because of a copy that fails these checks.
+- [24] `HaveTxs(Vec<Hash>)`: pending transactions the sender has (at most 1,000 are read). [25] `GetTxs(Vec<Hash>)` asks for
+  some, [26] `Txs(Vec<Tx>, Vec<Hash>)` brings them, with the ids of those the sender no longer has.
+- [27] `Here(Here { height, round, votes: Vec<Held { kind, round, hash: Option<Hash>, who: Vec<u8> }>, proposals: Vec<u32> })`,
+  about every 1.5 s: the height a node works on and what it has of it. Bit `i` of `who` is the `i`-th validator
+  of the active set (§8 order). The receiver sends the votes and proposals that are missing, or the final block if the
+  sender is behind; the same thing again to the same peer only after 2 s, then 4 s, up to 32 s.
 
 ## 11. Storage and sync
 
@@ -438,7 +457,8 @@ node refuse any block at those heights with another hash.
 
 These are local choices of the reference node; another client may differ without breaking consensus.
 Mempool: minimum fee 1 (evidence and unjail exempt), 10,000 transactions, 64 per sender. A leader
-proposes at most 300 transactions. A node does not vote for a proposal timed more than 15 s ahead of its
+proposes at most 300 transactions. After v0.22.0 it proposes fewer when blocks take long (at least 20), and first those
+that all validators it is connected to have; after 5 s those that validators with 2/3 of their stake have. A node does not vote for a proposal timed more than 15 s ahead of its
 clock. Peers: 128 inbound connections (8 per IP), 16 outbound dials, handshakes 6 per IP then one per 2 s
 and 32 in progress at most, message rate limits per peer (a `View` costs 10 messages, `GetBlocks` 20,
 `GetValidators` 5); per-IP limits count IPv6 per /64. A node peer quiet for 5 s is sent `GetStatus`;

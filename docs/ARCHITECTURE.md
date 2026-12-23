@@ -46,11 +46,26 @@ Conflict ─► Evidence tx from the two signatures ─► mempool ─► includ
 Decide ─► certificate = stored precommits of that round ─► Chain::commit ─► Msg::Commit ─► new height
 ```
 
-Votes and proposals are relayed on first receipt. Every 1.5 s each validator also re-sends its own recent
-votes, its proof-of-lock prevotes and the current proposal; after 6 s without a new block it re-sends every
-vote it holds for the current and previous round. That is what makes the protocol live over a lossy network
-(votes that were dropped are eventually repeated); the bandwidth cost grows with validator count and is a
-known limitation for large sets.
+Votes and proposals are relayed on first receipt. Since a full block is 1.6 MB and every peer has had its
+transactions already, nodes after v0.22.0 send each other blocks as lists of ids:
+
+```
+new tx ─► HaveTxs(id) ─► peer lacks it ─► GetTxs ─► Txs ─► mempool ─► HaveTxs(id) to its peers
+proposal ─► CompactProposal (header, votes, ids) ─► put together from the mempool ─► GetBlockTxs for the rest ─► on_block
+stuck? ─► Here (height, round, votes and proposals held) every 1.5 s ─► peer sends what is missing
+```
+
+| File | Part |
+|---|---|
+| `src/compact.rs` | taking a block apart and putting it together; which body fits a header |
+| `src/relay.rs` | which announced transactions to ask of which peer, and how many at once |
+| `src/outbox.rs` | what waits for one peer: transactions go last |
+| `src/here.rs` | what a node has of a height, and what was sent to whom when |
+
+To older peers a node sends whole blocks and transactions, and every 1.5 s its own recent votes, its proof-of-lock prevotes
+and the current proposal again; after 6 s without a new block every vote it holds for the current and previous
+round. Repeating is what makes the protocol live over a lossy network. Every vote still crosses every
+connection at least once, so the bandwidth grows with the validator count: a known limitation for large sets.
 
 Late precommits for the block just committed are collected and (same round only) included in the next
 block's `last_commit` so downtime tracking sees them.

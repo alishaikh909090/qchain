@@ -94,7 +94,7 @@ def main():
     subprocess.run(["cargo", "build", "--release", "-q"], cwd=nf.ROOT, check=True)
     shutil.rmtree(nf.W, ignore_errors=True)
     os.makedirs(nf.W)
-    shutil.copy(f"{nf.ROOT}/target/release/qchain", f"{nf.W}/qchain")
+    shutil.copy(os.environ.get("B", f"{nf.ROOT}/target/release/qchain"), f"{nf.W}/qchain")
     os.chmod(nf.W, 0o755)
     nf.sh(f"{nf.W}/qchain", "init", "--plaintext", "--dir", f"{nf.W}/gen", "--validators", str(nf.N),
           "--wallets", "alice,bob")

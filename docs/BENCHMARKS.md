@@ -1,10 +1,10 @@
-# Benchmarks (v0.19.2 – v0.21.2)
+# Benchmarks (v0.19.2 – v0.22.0 and after)
 
 Every number here was measured and the raw output is kept next to this file. None of it is a claim about
 a network of separate machines: **all four validators and the load client ran on one 2-vCPU machine**, so
-network latency between validators was ~0 and the processes shared two cores. The multi-machine
-measurements are part of the public-testnet plan (TESTNET_PLAN.md, steps 2, 4 and 7) and have not been
-done yet.
+network latency between validators was ~0 and the processes shared two cores. The exception is the test
+between two laptops in two countries (2026-12-23, below). Measurements with more machines are part of the
+public-testnet plan (TESTNET_PLAN.md, steps 2, 4 and 7) and have not been done yet.
 
 ## Cloud machine, 4 validators, Dec 2026
 
@@ -502,6 +502,65 @@ For the accounts:
 - **Live**, 4 validators, 380,000 accounts in genesis (none with a key), after 5,056 transfers at 171 tx/s, all on
   the same block: 264 MB in memory, 189 and 190 MB with `--low-memory` (peak 266 MB while the genesis state is built
   at a start). With so few keys most of what is left are caches.
+
+## Two laptops, two countries (2026-12-23, v0.22.0)
+
+`windows/duo-test.bat`: a laptop in Pakistan and one in India on home internet, two validators on each, joined through a
+Cloudflare quick tunnel. One real run; all checks on the first laptop passed.
+
+| | Result |
+|---|---|
+| Blocks / transactions | 498 / 2,051, in 15.7 minutes; 494 blocks in round 0; the friend's validators proposed 244 |
+| Time per block | median 1.42 s |
+| 2,016 transfers | all final in 51.1 s (39.4 per second) |
+| One full block under load (300 transfers, 1.64 MB) | 2.2 to 2.7 s mostly, **once 10.0 s and once 25.1 s** |
+| Contract deployed and called | yes |
+| The friend's WiFi switched off | no block without him: the chain stopped at block 105, no fork |
+| WiFi on again | it went on by itself; 99 s from asking him to switch it on |
+| Then 10 minutes without load | 389 blocks, longest wait 5.5 s |
+| `db verify --deep` after | no problem on both nodes of the first laptop, and none here on a copy |
+
+- Both sides show block 498 as the last. The friend's side did not run its own check at the end, so his two copies were
+  not compared by hash with the first laptop's.
+- Not tested: more than two places, a mobile connection, days instead of minutes.
+
+## Slow lines (2026-12-23, cloud machine)
+
+What happened to the two slow blocks above: `tests/slow_link.py` rebuilds the test with two network namespaces joined by one
+TCP forwarder with limited bandwidth in each direction and 60 ms delay. Validators 0 and 1 are on one side, 2 and 3 on
+the other. 2,016 transfers go to validator 0 (504 at 1 Mbit/s). "After" is the code after v0.22.0 (RELEASE_NOTES.md).
+One run each; times differ by some tens of percent from run to run.
+
+| Line | | v0.22.0 | After |
+|---|---|---|---|
+| 10 Mbit/s | All transfers final | **never: the chain stands still for good** | 20.9 s |
+| | Longest wait for a block | – | 3.8 s |
+| | Sent over the line, out / back | 80 MB and more, without end | 21.5 / 2.4 MB |
+| 4 Mbit/s | All transfers final | not measured to the end | 60.8 s |
+| | Longest wait for a block | | 6.4 s |
+| | Sent over the line, out / back | | 24.1 / 4.3 MB |
+| 1 Mbit/s, 504 transfers | All final | not run | 89.7 s |
+| | Longest wait for a block | | 34.1 s |
+
+- **1 Mbit/s is too little** for a validator under load: blocks still come, but rounds time out, and in one of the runs
+  with the same code family not all 504 transfers were final after 150 s.
+- **Both sides must be updated.** With v0.22.0 on either side the 10 Mbit/s line stops the chain as before. At 100 Mbit/s
+  such a mixed network works (2,016 transfers in 13.6 s with v0.22.0 on the far side).
+- An idle block still costs about 168 KB of sending per validator: the votes, 3.3 KB each, are not aggregated.
+
+On one machine without a slow line (`net_bench.py`, as in the first section, 20,032 transfers):
+
+| | v0.22.0 | After |
+|---|---|---|
+| Throughput | 202.3 per second | 200.9 per second |
+| Sent per full block by the validator that takes the transfers in | 10.7 MB | 3.9 MB |
+| Sent per full block by each other validator | 9.4 to 9.5 MB | 0.24 to 0.25 MB |
+| CPU per validator under load | 21 to 22% of a core | 16 to 20% |
+| Highest memory per validator | 149 to 164 MB | 119 to 122 MB |
+| Finality latency, idle, median | 1.11 s | 1.02 s |
+
+One run each. The version field says 0.22.0 in both: the number is raised at the release. Raw:
+`docs/bench-v0.22.0-cloud.json`, `docs/bench-compact-cloud.json`.
 
 ## Two hours of load with faults (2026-12-22)
 

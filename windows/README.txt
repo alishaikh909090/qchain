@@ -46,3 +46,5 @@ duo-test.bat              a new test chain between this laptop (2 validators) an
                           own keys; only public keys are exchanged. While it runs, one node port of this test chain is
                           reachable through a Cloudflare quick tunnel with a random address; no router port is opened.
                           The friend needs Windows 10/11 and cloudflared. Result: logs\duo-test.log
+                          Done once between Pakistan and India on 2026-12-23, all checks passed (docs/BENCHMARKS.md).
+                          Windows may block the unsigned qchain.exe on the friend's side (Smart App Control).
