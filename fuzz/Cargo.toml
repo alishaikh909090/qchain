@@ -74,3 +74,7 @@ overflow-checks = true
 
 [workspace]
 members = ["."]
+
+# one changed condition, so that connections that come together are all answered: vendor/README.md
+[patch.crates-io]
+tiny_http = { path = "../vendor/tiny_http" }

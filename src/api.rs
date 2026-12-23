@@ -565,6 +565,31 @@ mod tests {
         assert!(!l.allow(None), "no peer address: refused");
     }
 
+    /// A browser opens several connections at once and keeps them open. Each must be answered, on a node that has just started too.
+    #[test]
+    fn burst_of_connections_is_answered() {
+        use std::io::{Read, Write};
+        use std::net::{TcpListener, TcpStream};
+        let free = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = free.local_addr().unwrap();
+        drop(free);
+        let (tx, _rx) = channel();
+        serve(&addr.to_string(), tx);
+        thread::sleep(Duration::from_millis(300)); // the library's threads are idle now
+        let mut open: Vec<TcpStream> = (0..24).map(|_| TcpStream::connect(addr).unwrap()).collect();
+        for c in &mut open {
+            c.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            c.write_all(b"GET /ui/ui.css HTTP/1.1\r\nHost: x\r\n\r\n")
+                .unwrap();
+        }
+        for (i, c) in open.iter_mut().enumerate() {
+            let mut start = [0u8; 15];
+            c.read_exact(&mut start)
+                .unwrap_or_else(|e| panic!("connection {i} was not answered: {e}"));
+            assert_eq!(&start, b"HTTP/1.1 200 OK");
+        }
+    }
+
     /// The pages load nothing from other sites and have no script written into them: with `PAGE_RULES` a browser
     /// would refuse either, and the page would not work.
     #[test]
