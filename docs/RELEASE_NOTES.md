@@ -2,12 +2,13 @@
 
 ## Unreleased: a new explorer and wallet (no protocol change)
 
-- **Explorer:** the newest final block and the chain behind it at a glance, with a seal for each validator that signed; payments
-  shown as from, amount, to; pages for phones; light and dark.
+- **Explorer:** the newest blocks stand in a row as solid blocks: higher when they are fuller, amber when they carry transactions, and
+  on top one cell for each validator, lit when it signed. Payments are shown as from, amount, to; the validators' page
+  shows whose turn each block was; pages for phones; light and dark.
 - **Wallet:** every transaction is shown before it is signed: amount, whole address, fee, what is left. It warns when
   nobody has used the address yet (addresses have no checksum, so a wrong letter loses the coins), says in which
   block a payment became final, shows the address as a QR code, and locks itself after 15 minutes.
-- **Marks:** each address has a small lattice drawn from its bytes, to recognise it by. It proves nothing.
+- **Stones:** each address has a cut stone drawn from its bytes, to recognise it by. It proves nothing.
 - **Safer pages:** both pages load nothing from other sites (the explorer used Google Fonts before), and a Content Security
   Policy allows scripts from the node only, none written into a page. The recovery words are no longer shown after typing
   the password into a visible browser prompt.

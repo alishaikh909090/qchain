@@ -12,6 +12,17 @@
 .gate .panel{padding:28px;display:grid;gap:18px}
 .gate p{color:var(--muted);max-width:60ch}
 .gate ul{margin:0;padding:0 0 0 20px;color:var(--muted);display:grid;gap:6px}
+.hello{display:grid;grid-template-columns:minmax(0,1fr) minmax(280px,420px);gap:30px 70px;align-items:center;max-width:none;margin:0 0 36px;background:var(--band);color:var(--band-ink);border-radius:20px;padding:clamp(28px,5vw,68px)}
+.hello h1{font-size:clamp(38px,5.4vw,66px);line-height:1;letter-spacing:-.035em}
+.hello p{color:var(--band-muted);font-size:18px}
+.hello .txt{display:grid;gap:22px;justify-items:start}
+.stone{display:grid;justify-items:center;gap:14px;color:var(--band-muted);text-align:center}
+.stone .mark{width:100%;height:auto;max-width:360px}
+.stone>div{width:100%;display:grid;justify-items:center;transition:opacity .5s,transform .5s}
+.stone>div.gone{opacity:0;transform:scale(.96)}
+@media (max-width:860px){.hello{grid-template-columns:minmax(0,1fr);padding:32px 24px}.stone .mark{max-width:230px}}
+.yours{display:flex;align-items:center;gap:18px}
+.yours p{max-width:44ch}
 .btns{display:flex;gap:10px;flex-wrap:wrap}
 label{display:grid;gap:6px;font-weight:500}
 label.check{display:flex;gap:12px;font-weight:400;align-items:flex-start;cursor:pointer}
@@ -25,8 +36,9 @@ label.check{display:flex;gap:12px;font-weight:400;align-items:flex-start;cursor:
 /* the balance, on the lattice that belongs to this address */
 .purse{position:relative;overflow:hidden;background:var(--band);color:var(--band-ink);border-radius:16px;padding:24px;min-height:290px;display:flex;flex-direction:column}
 .purse>*{position:relative}
-.purse #field{position:absolute;inset:0;overflow:hidden}
-.purse svg.field{position:absolute;right:-90px;bottom:-110px;width:340px;height:340px;opacity:.55;overflow:visible}
+.purse #field{position:absolute;right:-104px;top:86px}
+@media (max-width:900px){.purse #field{right:-70px}}
+@media (max-width:480px){.purse #field{right:-138px}}
 .purse .bal{font-size:clamp(40px,6vw,54px);font-weight:600;letter-spacing:-.03em;line-height:1.05;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .purse .soft{color:var(--band-muted)}
 .purse .locked{margin-top:14px;display:grid;gap:2px}
@@ -46,7 +58,7 @@ label.check{display:flex;gap:12px;font-weight:400;align-items:flex-start;cursor:
 .field-row{display:flex;gap:8px}
 .big-in{font-size:26px;font-weight:600;min-height:58px}
 .to-line{display:flex;align-items:center;gap:10px;font-weight:400;min-height:26px;font-size:14.5px;color:var(--muted)}
-.act{padding:14px 24px 22px;min-height:22px}
+.act{padding:18px 24px 24px;min-height:22px}
 .msg{overflow-wrap:anywhere}
 .msg.ok{color:var(--final)}.msg.bad{color:var(--bad)}
 .msg.box{padding:11px 14px;border-radius:9px;background:var(--sunk)}
@@ -55,6 +67,11 @@ label.check{display:flex;gap:12px;font-weight:400;align-items:flex-start;cursor:
 details{border-top:1px solid var(--line);padding-top:14px}
 summary{cursor:pointer;font-weight:500}
 details>div{display:grid;gap:14px;padding:14px 0 6px}
+.way{display:flex;gap:4px;margin-bottom:9px}
+.way i{width:22px;height:22px;border-radius:4px;background:var(--line)}
+.way i.y{background:#1fa396}
+.way i.now{animation:wait 1s ease-in-out infinite alternate;background:#1fa396}
+@keyframes wait{from{opacity:.25}to{opacity:.8}}
 .list>*{display:flex;align-items:center;gap:14px;padding:13px 24px;border-top:1px solid var(--line)}
 .list .grow{flex:1;min-width:0}
 .list .sub{color:var(--muted);font-size:14.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -78,18 +95,22 @@ dialog form{display:grid;gap:18px;padding:26px}
   <div class="end"><button class="icon-btn" id="theme" type="button" aria-label="Light or dark"></button><a class="btn small" href="/">Explorer</a><button class="btn small hide" id="b-lock">Lock</button></div>
 </div>
 
-<div class="gate hide" id="v-welcome">
-  <h1>A wallet made for the age of quantum computers</h1>
-  <p>Your key is made in this browser and is never sent anywhere. The page itself comes from the node you opened, so use one you trust.</p>
-  <div class="note bad hide" id="insecure">This browser will not make keys on a page opened over plain http. Open the wallet through its https link, or on the computer that runs the node.</div>
-  <div class="btns"><button class="btn go" id="b-new">Create a wallet</button><button class="btn" id="b-import">I have 24 words</button></div>
-  <div class="note">A test network. The coins have no value and the software has not been audited.</div>
-</div>
+<div class="hide" id="v-welcome"><div class="hello">
+  <div class="txt">
+    <h1>A wallet made for the age of quantum computers</h1>
+    <p>Your key is made in this browser and is never sent anywhere. The page itself comes from the node you opened, so use one you trust.</p>
+    <div class="note bad hide" id="insecure">This browser will not make keys on a page opened over plain http. Open the wallet through its https link, or on the computer that runs the node.</div>
+    <div class="btns"><button class="btn go" id="b-new">Create a wallet</button><button class="btn" id="b-import">I have 24 words</button></div>
+    <p style="font-size:15px">A test network. The coins have no value and the software has not been audited.</p>
+  </div>
+  <div class="stone"><div id="stones"></div><span>Every address has a stone of its own</span></div>
+</div></div>
 
 <div class="gate hide" id="v-create">
   <h1>Write down these 24 words</h1>
   <p>They are your wallet. Whoever has them can take your coins. If you lose them and this browser's data, nobody can bring the coins back.</p>
   <div class="words" id="words"></div>
+  <div class="yours"><span id="new-mark"></span><p>This is your stone, cut from your new address. Look for it when you unlock the wallet or bring it back.</p></div>
   <div class="panel">
     <label class="check"><input type="checkbox" id="saved"> I have written the words down, in order, where only I can find them</label>
     <label>Password for this browser <input type="password" id="pw1" autocomplete="new-password"><span class="hint">At least 8 characters. It locks the wallet on this device; it does not replace the 24 words.</span></label>
@@ -110,9 +131,8 @@ dialog form{display:grid;gap:18px;padding:26px}
 </div>
 
 <div class="gate hide" id="v-unlock">
-  <h1>Welcome back</h1>
+  <div class="yours"><span id="u-mark"></span><div><h1>Welcome back</h1><p class="mono break" id="u-addr" style="margin-top:8px"></p></div></div>
   <div class="panel">
-    <div class="to-line"><span id="u-mark"></span><span class="mono break" id="u-addr"></span></div>
     <label>Password <input type="password" id="upw" autocomplete="current-password"></label>
     <div class="msg box bad" id="m-unlock" role="alert"></div>
     <div class="btns"><button class="btn go" id="b-unlock">Unlock</button></div>
@@ -128,7 +148,7 @@ dialog form{display:grid;gap:18px;padding:26px}
       <div class="bal"><span id="bal">…</span></div>
       <div class="soft" id="unit">test coins</div>
       <div class="locked soft" id="locked"></div>
-      <div class="me"><span id="me-mark"></span><div><div class="mono" id="addr-short"></div><span id="me-copy"></span><button type="button" class="copy" data-tab="receive">QR code</button></div></div>
+      <div class="me"><div><div class="mono" id="addr-short"></div><span id="me-copy"></span><button type="button" class="copy" data-tab="receive">QR code</button></div></div>
     </div>
     <button class="btn hide" id="b-faucet">Get free test coins</button>
     <div class="msg box" id="m-top" role="status"></div>

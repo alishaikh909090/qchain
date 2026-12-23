@@ -27,10 +27,11 @@ const EXPLORER: &str = include_str!("explorer.html");
 const WALLET: &str = include_str!("wallet.html");
 /// Style, scripts and typefaces of the two pages, all from this node: a page that holds keys loads nothing
 /// from another site. The typefaces' names carry a number, as browsers keep them for a year.
-const FILES: [(&str, &str, &[u8]); 7] = [
+const FILES: [(&str, &str, &[u8]); 8] = [
     ("/wallet.js", JS, include_bytes!("wallet.js")),
     ("/ui/ui.css", CSS, include_bytes!("web/ui.css")),
     ("/ui/ui.js", JS, include_bytes!("web/ui.js")),
+    ("/ui/chain.js", JS, include_bytes!("web/chain.js")),
     ("/ui/explorer.js", JS, include_bytes!("web/explorer.js")),
     (
         "/ui/wallet-page.js",

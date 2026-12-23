@@ -6,6 +6,8 @@ const REASONS = {DelegationTooSmall: 'A delegation needs at least 1,000 coins', 
   InsufficientFunds: 'Not enough coins', Tombstoned: 'This validator was punished for cheating and cannot come back', SelfDelegation: 'A validator cannot delegate to itself', NotAdmin: 'Only the contract\'s admin can do this', TooLarge: 'The contract, the values or the method name are too long', BadMethod: 'This method cannot be called', GasLimit: 'That is more gas than one transaction may use', FeeTooLow: 'The fee does not pay for so much gas'};
 const sentence = (t) => { t = String(t).trim(); t = REASONS[t] || t; return t ? t[0].toUpperCase() + t.slice(1) + (/[.!?…]$/.test(t) ? '' : '.') : t; };
 const say = (id, text, kind = '') => { const m = $(id); m.className = 'msg box ' + kind; m.textContent = text; };
+/** Three cells for the way of a transaction: signed, sent, final. `n` are done, the next one is under way. */
+const way = (n, text, kind = '') => { say('m-act', text, kind); $('m-act').insertAdjacentHTML('afterbegin', `<div class="way" aria-hidden="true">${[0, 1, 2].map((i) => `<i class="${i < n ? 'y' : i === n && !kind ? 'now' : ''}"></i>`).join('')}</div>`); };
 const show = (v) => { for (const x of ['welcome', 'create', 'import', 'unlock', 'main']) $('v-' + x).classList.toggle('hide', x !== v); $('b-lock').classList.toggle('hide', v !== 'main'); };
 const vault = () => { try { return JSON.parse(store.get('qchain.vault')); } catch { return null; } };
 const sum = (l) => l.reduce((s, d) => s + d.amount, 0);
@@ -16,7 +18,7 @@ const wordCells = (s) => s.split(' ').map((w) => `<span>${esc(w)}</span>`).join(
 function route() {
   const v = vault();
   if (!v) { $('insecure').classList.toggle('hide', !!(window.crypto && crypto.subtle)); return show('welcome'); }
-  if (!seed) { $('u-addr').textContent = v.address; $('u-mark').innerHTML = mark(v.address, 32); show('unlock'); $('upw').focus(); return; }
+  if (!seed) { $('u-addr').textContent = v.address; $('u-mark').innerHTML = mark(v.address, 96); show('unlock'); $('upw').focus(); return; }
   show('main');
 }
 function lock() {
@@ -28,7 +30,7 @@ function lock() {
 
 /* ---------- making, bringing back, opening ---------- */
 document.querySelectorAll('[data-go]').forEach((b) => { b.onclick = () => { pending = null; $('words').innerHTML = ''; show(b.dataset.go); }; });
-$('b-new').onclick = () => { pending = Q.newSeed(); $('words').innerHTML = wordCells(Q.seedToWords(pending)); $('saved').checked = false; $('pw1').value = $('pw2').value = ''; say('m-create', '', 'bad'); show('create'); scrollTo(0, 0); };
+$('b-new').onclick = () => { pending = Q.newSeed(); $('words').innerHTML = wordCells(Q.seedToWords(pending)); $('new-mark').innerHTML = mark(Q.keysFromSeed(pending).address, 96); $('saved').checked = false; $('pw1').value = $('pw2').value = ''; say('m-create', '', 'bad'); show('create'); scrollTo(0, 0); };
 $('b-import').onclick = () => { $('imp').value = $('ipw1').value = ''; say('m-import', '', 'bad'); show('import'); $('imp').focus(); };
 async function finish(s, pw, where) {
   if (pw.length < 8) return say(where, 'The password needs at least 8 characters.', 'bad');
@@ -102,12 +104,12 @@ async function send(kind, label, rows, {fee = FEE, spends = 0, warn, yes} = {}) 
     if (spends + fee > acct.balance) throw new Error(`Not enough coins: this needs ${fmt(spends + fee)}, you have ${fmt(acct.balance)}.`);
     say('m-act', '');
     if (!await review(label, [...rows, ['Network fee', plural(fee, 'coin')], ['You have after it', plural(acct.balance - spends - fee, 'coin')]], warn, yes) || !seed) return;
-    say('m-act', 'Signing…');
+    way(0, 'Signing…');
     await new Promise((r) => setTimeout(r, 30)); // lets the page draw before the signature takes the processor
     const nonce = acct.nonce + acct.pending;
     const tx = Q.buildTx(seed, kind, {fee, nonce, chainId, includePk: !acct.has_pubkey});
     await api('/api/tx', {method: 'POST', body: JSON.stringify({tx: tx.hex})});
-    say('m-act', 'Sent. Waiting for a block…');
+    way(2, 'Signed and sent. The validators are putting it into a block…');
     return {id: tx.id, nonce};
   } catch (e) { say('m-act', sentence(e.message), 'bad'); }
 }
@@ -118,7 +120,7 @@ async function settle(t, done) {
     await new Promise((r) => setTimeout(r, 700));
     try {
       const x = await api('/api/tx/' + t.id);
-      if (!x.pending) { say('m-act', `${done} Final in block ${fmt(x.height)}.`, 'ok'); refresh(); return true; }
+      if (!x.pending) { way(3, `${done} Final in block ${fmt(x.height)}.`, 'ok'); refresh(); return true; }
     } catch (e) { if (i > 5 && /storage role|index|not kept/i.test(e.message)) break; }
   }
   say('m-act', 'Sent, but no block has it yet. Look at your activity in a moment.'); refresh();
@@ -198,7 +200,7 @@ async function receipt(t, label) {
     await new Promise((r) => setTimeout(r, 800));
     let r; try { r = await api('/api/receipt/' + t.id); } catch { continue; }
     if (!r.ok) say('m-act', `${label} failed: ${r.error}. Only the fee was paid.`, 'bad');
-    else say('m-act', `${label} succeeded.${r.contract ? ` Contract address: ${r.contract}.` : ''}${r.return ? ` Answer: ${answer(r.return, r.return_text)}.` : ''}${r.events.length ? ` Events: ${r.events.map((e) => e.topic_text || e.topic).join(', ')}.` : ''}`, 'ok');
+    else way(3, `${label} succeeded.${r.contract ? ` Contract address: ${r.contract}.` : ''}${r.return ? ` Answer: ${answer(r.return, r.return_text)}.` : ''}${r.events.length ? ` Events: ${r.events.map((e) => e.topic_text || e.topic).join(', ')}.` : ''}`, 'ok');
     return refresh();
   }
   say('m-act', label + ': no result yet. Look at your activity in a moment.');
@@ -270,9 +272,9 @@ async function loadVals() {
   } catch {}
 }
 async function enter() {
-  keys = Q.keysFromSeed(seed); const a = keys.address, l = lattice(a);
-  $('field').innerHTML = `<svg class="field" viewBox="0 0 64 64" aria-hidden="true"><path fill="${l.colors[1]}" opacity=".5" d="${l.one}"/><path fill="${l.colors[2]}" opacity=".35" d="${l.two}"/><path d="${l.dots}" stroke="#e6f1ef" stroke-width="1.2" stroke-linecap="round" opacity=".55"/></svg>`;
-  $('me-mark').innerHTML = mark(a, 40); $('addr-short').textContent = short(a, 10, 8); $('me-copy').innerHTML = copyBtn(a, 'Copy address');
+  keys = Q.keysFromSeed(seed); const a = keys.address;
+$('field').innerHTML = mark(a, 290);
+  $('addr-short').textContent = short(a, 8, 6); $('me-copy').innerHTML = copyBtn(a, 'Copy address');
   $('addr').textContent = a; $('addr-copy').innerHTML = `<button type="button" class="btn" data-copy="${a}">Copy address</button>`; $('qr').innerHTML = qrSvg(a);
   $('more').href = '/#/address/' + a; say('m-top', ''); tab('send');
   const s = await api('/api/status'); chainId = s.chain_id;
@@ -331,4 +333,12 @@ function qrSvg(text) {
   m.forEach((r, y) => r.forEach((v, x) => { if (v) d += `M${x} ${y}h1v1h-1z`; }));
   return `<svg viewBox="0 0 37 37" shape-rendering="crispEdges" role="img" aria-label="QR code of your address"><path fill="#0a2a2f" d="${d}"/></svg>`;
 }
+/* the first page: the stones of random addresses, one after another */
+const cut = () => { $('stones').innerHTML = mark(Array.from(crypto.getRandomValues(new Uint8Array(8)), (x) => x.toString(16).padStart(2, '0')).join(''), 360); };
+cut();
+if (!matchMedia('(prefers-reduced-motion: reduce)').matches) setInterval(() => {
+  if ($('v-welcome').classList.contains('hide') || document.hidden) return;
+  $('stones').classList.add('gone');
+  setTimeout(() => { cut(); $('stones').classList.remove('gone'); }, 520);
+}, 4200);
 route();

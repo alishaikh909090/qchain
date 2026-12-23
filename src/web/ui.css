@@ -29,8 +29,8 @@ a:hover{text-decoration:underline;text-underline-offset:3px}
 .muted{color:var(--muted)}
 .num{text-align:right;font-variant-numeric:tabular-nums}
 .hide{display:none!important}
-.mark{border-radius:50%;flex:none;display:block}
-.mark.sq{border-radius:22%}
+.mark{flex:none;display:block;clip-path:polygon(29.7% 0,70.3% 0,100% 29.7%,100% 70.3%,70.3% 100%,29.7% 100%,0 70.3%,0 29.7%)}
+.mark.sq{clip-path:none;border-radius:20%}
 
 .top{display:flex;align-items:center;gap:6px 26px;padding:16px 0;flex-wrap:wrap}
 .brand{display:flex;align-items:center;gap:10px;color:var(--ink);font-size:21px;font-weight:600;letter-spacing:-.02em}

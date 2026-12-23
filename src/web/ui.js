@@ -25,31 +25,46 @@ function ago(ms) {
   return Math.floor(s / 86400) + ' d ago';
 }
 
-/* A mark for an address: a small crystal lattice whose shape and colours come from its bytes. It helps to recognise an
-   address and to notice a wrong one. It proves nothing: the full address is what counts. */
+/* A mark for an address: a cut stone with a crystal lattice inside, its shape and colours taken from the address's bytes. It
+   helps to recognise an address and to notice a wrong one. It proves nothing: the full address is what counts. */
 const DARKS = ['#0d5c63', '#7a1f36', '#1f3f8f', '#2f5d34', '#5a2f7d', '#8a4216', '#2c3e46', '#6d5a10'];
 const LIGHTS = ['#f3a712', '#8fd3cf', '#f6b3b0', '#a9caff', '#c3dc7a', '#dcb8f5', '#ffe9cf', '#ff8f6b'];
+const shade = (c, by) => '#' + [1, 3, 5].map((i) => { const v = parseInt(c.slice(i, i + 2), 16); return Math.round(by < 0 ? v * (1 + by) : v + (255 - v) * by).toString(16).padStart(2, '0'); }).join('');
 function lattice(hex) {
   const b = (hex.match(/../g) || []).slice(0, 8).map((x) => parseInt(x, 16) || 0);
   const t = (b[1] % 12) * Math.PI / 12, s = Math.PI * (1 / 3 + (b[2] % 4) / 18), n = 13 + (b[3] % 3) * 1.5;
   const u = [15 * Math.cos(t), 15 * Math.sin(t)], v = [n * Math.cos(t + s), n * Math.sin(t + s)];
   const p = (i, j) => (32 + i * u[0] + j * v[0]).toFixed(1) + ' ' + (32 + i * u[1] + j * v[1]).toFixed(1);
-  const cell = (i, j) => `M${p(i, j)}L${p(i + 1, j)}L${p(i + 1, j + 1)}L${p(i, j + 1)}Z`;
-  // half of the cells are chosen by the bytes, the others mirror them through the centre, as in a real lattice
-  let one = '', two = '', dots = '';
-  let k = 0;
-  for (let i = -2; i < 0; i++) for (let j = -2; j < 2; j++, k++) {
-    const both = cell(i, j) + cell(-1 - i, -1 - j);
-    if (b[4] >> k & 1) one += both; else if (b[5] >> k & 1) two += both;
-  }
-  if (!one && !two) one = cell(-1, -1) + cell(0, 0);
-  for (let i = -3; i < 4; i++) for (let j = -3; j < 4; j++) dots += `M${p(i, j)}h0`;
   const x = b[6] % 8, y = (x + 1 + b[7] % 7) % 8; // two different light colours
-  return {colors: [DARKS[b[0] % 8], LIGHTS[x], LIGHTS[y]], one, two, dots};
+  const colors = [DARKS[b[0] % 8], LIGHTS[x], LIGHTS[y]];
+  // a cell is two facets, one of them in shadow
+  const paths = {};
+  const cell = (i, j, c) => {
+    const flip = i + j & 1, add = (k, a, d, e) => { paths[k] = (paths[k] || '') + `M${a}L${d}L${e}Z`; };
+    add(shade(c, 0.1), p(i, j), p(i + 1, j), flip ? p(i, j + 1) : p(i + 1, j + 1));
+    add(shade(c, -0.17), flip ? p(i + 1, j) : p(i, j), p(i + 1, j + 1), p(i, j + 1));
+  };
+  // half of the inner cells are chosen by the bytes, the others mirror them through the centre, as in a real lattice
+  let k = 0, any = b[4] | b[5];
+  for (let i = -4; i < 0; i++) for (let j = -4; j < 4; j++) {
+    const inner = i >= -2 && j >= -2 && j < 2;
+    let c = colors[0];
+    if (inner) { if (b[4] >> k & 1 || (!any && k === 5)) c = colors[1]; else if (b[5] >> k & 1) c = colors[2]; k++; }
+    cell(i, j, c); cell(-1 - i, -1 - j, c);
+  }
+  return {colors, facets: Object.entries(paths).map(([c, d]) => `<path fill="${c}" stroke="${c}" stroke-width=".3" d="${d}"/>`).join('')};
 }
+const OCT = [[19, 0], [45, 0], [64, 19], [64, 45], [45, 64], [19, 64], [0, 45], [0, 19]];
 function mark(hex, size = 28, square = false) {
-  const l = lattice(hex), [bg, a, c] = l.colors;
-  return `<svg class="mark${square ? ' sq' : ''}" width="${size}" height="${size}" viewBox="0 0 64 64" aria-hidden="true"><path fill="${bg}" d="M0 0h64v64H0z"/><path fill="${a}" d="${l.one}"/><path fill="${c}" d="${l.two}"/><path d="${l.dots}" stroke="${c}" stroke-width="3" stroke-linecap="round" opacity=".75"/></svg>`;
+  const l = lattice(hex);
+  let edge = '';
+  if (!square && size >= 40) {
+    // the slanted rim of the stone, lit from the upper left
+    const f = size >= 160 ? 0.86 : 0.8, q = ([x, y]) => `${32 + (x - 32) * f} ${32 + (y - 32) * f}`;
+    const light = [0.34, 0.1, -0.12, -0.34, -0.46, -0.3, 0.02, 0.24];
+    edge = OCT.map((a, i) => { const b = OCT[(i + 1) % 8]; return `<path fill="${shade(l.colors[0], light[i])}" d="M${a.join(' ')}L${b.join(' ')}L${q(b)}L${q(a)}Z"/>`; }).join('');
+  }
+  return `<svg class="mark${square ? ' sq' : ''}" width="${size}" height="${size}" viewBox="0 0 64 64" aria-hidden="true">${l.facets}${edge}</svg>`;
 }
 const LOGO = `<svg width="30" height="30" viewBox="0 0 64 64" aria-hidden="true"><path fill="#0a3238" d="M12 0h40a12 12 0 0 1 12 12v40a12 12 0 0 1-12 12H12A12 12 0 0 1 0 52V12A12 12 0 0 1 12 0z"/><path fill="#f3a712" d="M22 18h20l-10 14z"/><path fill="#8fd3cf" d="M22 18 12 32h20zM32 32H12l10 14z"/><path fill="#e6f1ef" d="M42 18 32 32h20zM32 32 22 46h20zM32 32h20L42 46z"/></svg>`;
 
@@ -63,7 +78,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const b = $('theme');
   if (b) {
     b.innerHTML = '<svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5" fill="none" stroke="currentColor" stroke-width="2"/><path fill="currentColor" d="M10 2.5a7.5 7.5 0 0 1 0 15z"/></svg>';
-    b.onclick = () => { store.set('qchain.theme', document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'); setTheme(); };
+    b.onclick = () => { store.set('qchain.theme', document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'); setTheme(); dispatchEvent(new Event('themechange')); };
   }
 });
 
