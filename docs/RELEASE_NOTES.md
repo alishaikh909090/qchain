@@ -21,6 +21,9 @@ v0.19.2 and later. No migration is needed from v0.21 or later; a node with the r
   that a transaction may have arrived.
 - `windows/testnet-up.bat` waits until the nodes answer before it writes their status. After an update the first start reads the whole chain (33 s for
   6,707 blocks on a laptop), and the script had asked after 12 s.
+- **Checks:** all 49 of `tests/run-all.sh`, all passed in the end; two had failed first. The explorer test found that the address page waited for two round trips one after the
+  other, which is fixed. `tests/net_faults.py` failed check C once (3 blocks in 15 s, at least 5 wanted): the stopped validator was the leader of three heights in a
+  row, 4 s each, as designed (O23). It then passed 6 of 6 times; the check is unchanged.
 
 ## v0.24.1 — clocks that differ no longer cost blocks (no protocol change)
 
