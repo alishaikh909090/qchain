@@ -50,6 +50,19 @@ transfer about 160,000. Small contracts are cheaper to call.
 
 ## Writing one
 
+Copy the folder `template/`: a whole small contract, a tip jar, with its description and tests that run on your computer without a network.
+
+    cp -r contracts/template ~/jar && cd ~/jar
+    ./build.sh && (cd test && cargo test --release)
+    qchain about --wasm jar.wasm                    # what the wallet and the explorer will show ([ABOUT.md](ABOUT.md))
+    qchain deploy --dir net --node 127.0.0.1:9100 --from alice --wasm jar.wasm --name jar
+
+The tests use `qchain::local::Local`: a chain in memory with three people, the same interpreter, gas and fees as a network, and blocks that go by when you say so.
+
+Before other people's money goes in: [SECURITY_GUIDE.md](SECURITY_GUIDE.md). So that others can see what you put on the chain: [SOURCE_CHECK.md](SOURCE_CHECK.md).
+
+What a method looks like:
+
 ```rust
 #![no_std]
 qchain_sdk::setup!();                       // allocator and panic handler
@@ -119,8 +132,8 @@ receiver, three block heights and whether the lock can be cancelled:
   so 100,000 blocks are something between one day and five weeks. Do not use it for a promise with a date.
 - **Never send coins to it with an ordinary payment:** nobody could take them out again.
 
-Gas with these builds: multisig propose, approve and execute 230,000 to 260,000 each; time lock `lock_coins` 312,000, `claim` 261,000, `lock_tokens` 891,000,
-claim of tokens 465,000. Tests: `src/wallet_contract_tests.rs` (every refusal, 1,000 and 500 random calls against models).
+Gas with these builds: multisig propose, approve and execute 230,000 to 260,000 each; time lock `lock_coins` 326,000, `claim` 276,000, `lock_tokens` 961,000,
+claim of tokens 498,000. Tests: `src/wallet_contract_tests.rs` (every refusal, 1,000 and 500 random calls against models).
 
 A contract of your own that takes in and pays out other people's coins or tokens: `qchain_token::keep` has the few functions for it that these use.
 
@@ -172,8 +185,8 @@ is paid in stays there, for those who filled it. Their shares are tokens of the 
 - **A pool is as good as its worse token.** One that lies, or whose admin changes it, can empty its own pool (not others). Look at the token's page first.
 - Never send coins or tokens to it with an ordinary payment: they do not move the price and nobody can take them out.
 
-Gas with these builds: escrow `open` 443,000 (tokens: 1,030,000), `accept`, `dispute`, `decide` 260,000 to 280,000, `release` of tokens 459,000; exchange deploy 1.87 million, `add`
-1,036,000, `swap` 551,000 with coins and 936,000 with tokens, `take_out` 630,000. Tests: `src/market_contract_tests.rs` (every refusal; 900 and 600 random calls against models).
+Gas with these builds: escrow `open` 465,000 (tokens: 1,100,000), `accept`, `dispute`, `decide` 280,000 to 300,000, `release` of tokens 497,000; exchange deploy 2.03 million, `add`
+1,110,000, `swap` 591,000 with coins and 1,010,000 with tokens, `take_out` 670,000. Tests: `src/market_contract_tests.rs` (every refusal; 900 and 600 random calls against models).
 
 ## Things that exist once
 
@@ -198,7 +211,7 @@ Without the wasm target, `build.sh` compiles Rust's core library from source ins
 
 `--arg` values are joined in order: `u64:N` (8 bytes little-endian), `addr:<hex or wallet name>`
 (32 bytes), `str:TEXT` (UTF-8) or `hex:BYTES`. `view` is free and changes nothing. `call` and `deploy`
-print the receipt: success or the error, gas used, returned bytes and events.
+print the receipt: success or the error, gas used, returned bytes and events. `deploy` buys enough gas for the size of the file unless you say `--gas`.
 
 The browser wallet (`/wallet`, Contracts tab) does the same: read for free, call, or deploy a `.wasm`
 file (optionally upgradeable by you); as a contract's admin it can also upgrade it, hand the role to

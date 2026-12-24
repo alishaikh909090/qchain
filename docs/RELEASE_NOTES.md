@@ -1,5 +1,28 @@
 # Release notes
 
+## v0.28.0 — contracts that describe themselves, and a project to copy (no protocol change)
+
+Not audited. Consensus rules, gas, block encoding and wire messages are unchanged, so it works on today's chains and nodes run in one network with v0.19.2 and
+later. No migration is needed from v0.21 or later.
+
+- **A contract can say what its methods are for** (contracts/ABOUT.md): a text in its file with names, types and a sentence for each. The explorer and the wallet then show a form
+  for each method, and answers, inputs and transactions by name instead of hex. Pages say that these are the contract's own words. `escrow`, `exchange`, `collection`,
+  `standard_token` and `timelock` have one; it makes each call about 15,000 to 25,000 gas dearer. A contract without one is used as before.
+- `/api/contract/<address>` has it as `about`; `qchain about --wasm <file>` shows it and says what is wrong with it.
+- **A project to copy** (contracts/template): a small contract with its description and its tests. The tests run on `qchain::local`, a chain in memory with the interpreter, gas and
+  fees of a real one, without a network.
+- **Is it really made from that source?** `contracts/source-check.sh` builds a source and compares it with the code on the chain (contracts/SOURCE_CHECK.md). The node, the explorer and the
+  wallet name a contract whose code is exactly one of the examples of this repository (`known` in `/api/contract/<address>`, contracts/known.txt).
+- **A guide for contracts that keep other people's money** (contracts/SECURITY_GUIDE.md), with a review of the examples by their author. With this, part A of the
+  contracts in docs/ROADMAP.md is done, except for pages of their own.
+- **The explorer's form for reading a contract did nothing** when its page was reached by a link inside the explorer, because the page appears with an animation and the
+  form was connected before that. Fixed. Turning a phone no longer empties a half-filled form.
+- **F60 (Low, only with the experimental `--state-db` or `--low-memory`):** a start that found the state file damaged could end in a panic of the database library while closing that file, instead of
+  writing it again from the blocks. A broken file is no longer closed by the library; it is given up and set aside.
+- `qchain deploy`, `qchain upgrade` and the wallet buy enough gas for the size of the file. The exchange needs 2.03 million, and the old default was 2 million.
+- Tests: `tests/about_ui.py` in a browser, with a contract whose words try to be HTML; `tests/template.sh`; `tests/source_check.sh`; `contracts_describe_themselves_correctly` asks every reading method of five
+  contracts and compares the answer with the description; 100,000 files damaged at random.
+
 ## v0.27.0 — dealing with strangers: escrow, exchange, and things that exist once (no protocol change)
 
 Not audited. Consensus rules, gas, block encoding and wire messages are unchanged, so it works on today's chains and nodes run in one network with v0.19.2 and

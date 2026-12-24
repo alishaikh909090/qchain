@@ -14,6 +14,7 @@
 //! Do not send coins or tokens here with an ordinary payment: they would belong to nobody.
 #![no_std]
 qchain_sdk::setup!();
+qchain_sdk::about!("../about.txt");
 qchain_token::standard_token!();
 use qchain_sdk::{
     Address, Reader, abort, caller, emit, get, get_u64, height, require, ret, set, set_u64, value,

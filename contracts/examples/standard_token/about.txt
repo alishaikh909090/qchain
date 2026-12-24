@@ -1,0 +1,17 @@
+qchain-about 1
+A token of the standard QTS-1. Amounts are in its smallest unit: with 2 decimals, 1250 is 12.50.
+write init(supply u64, decimals u64, mintable u64, symbol_and_name text)
+read standard() -> standard text
+read name() -> name text
+read symbol() -> symbol text
+read decimals() -> decimals u8
+read total_supply() -> supply u64
+read balance_of(who address) -> balance u64
+read allowance(owner address, spender address) -> allowance u64: What the spender may still take from the owner
+write transfer(to address, amount u64): Give away your own
+write approve(spender address, now u64, new u64): Let somebody take up to the new amount. Now is what they may take at the moment
+write transfer_from(from address, to address, amount u64): Move what the owner lets you take
+write burn(amount u64): Destroy your own
+read owner() -> owner address?: Who can make more; nothing if nobody can
+write mint(to address, amount u64): Owner only
+write set_owner(new address?): Owner only. Without an address nobody can ever make more

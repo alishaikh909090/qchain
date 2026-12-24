@@ -99,20 +99,21 @@ else
 fi
 for i in 0 1 2 3; do stop $i; done; verify 0; rc=$?
 ok "clean again" "[ $rc = 0 ] && grep -q 'state on disk equals' $D/verify0.txt"
-echo "the database file itself broken: cut to half, then random bytes"
-for how in cut random; do
+echo "the database file itself broken: cut to half, then random bytes, four times"
+for how in cut random random2 random3 random4; do # other bytes each time: what the damage does depends on where it hits
   if [ $how = cut ]; then truncate -s $(( $(stat -c %s $D/node-val1/trees.redb) / 2 )) $D/node-val1/trees.redb
   else python3 - $D/node-val1/trees.redb <<'PY'
 import os,random,sys
-random.seed(3); n=os.path.getsize(sys.argv[1]); f=open(sys.argv[1],'r+b')
+n=os.path.getsize(sys.argv[1]); f=open(sys.argv[1],'r+b')
 for _ in range(200): f.seek(random.randrange(n)); f.write(os.urandom(1))
 PY
   fi
   verify 1; rc=$?; ok "$how: verify reports it" "[ $rc = 1 ] && grep -q 'PROBLEM.*state-db' $D/verify1.txt"
   start 1 $MODE; for i in 0 2 3; do start $i; done; up 1; echo "  $(grep 'not used to start' $D/log1.txt | tail -1 | cut -c1-150)"; echo "  $(last 1)"
+  ok "$how: the node runs" "kill -0 $(cat $D/pid1) 2>/dev/null"
   ok "$how: the node starts, and writes the state again" "last 1 | grep -q 'none stored yet; wrote' && grep -q 'not used to start' $D/log1.txt"
   for i in 0 1 2 3; do stop $i; done; verify 1; rc=$?
-  ok "$how: clean again" "[ $rc = 0 ] && grep -q 'state on disk equals' $D/verify1.txt"
+  ok "$how: clean again" "[ $rc = 0 ] && grep -q 'state on disk equals' $D/verify1.txt"; [ $rc = 0 ] || cat $D/verify1.txt
 done
 ok "no node switched the state on disk off at any time" "[ $(errs) = 0 ]"
 [ $FAILED = 0 ] && echo "STATE DB: ALL PASS" || echo "STATE DB: FAILED"

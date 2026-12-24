@@ -1,0 +1,22 @@
+# A contract of your own. Copy this folder anywhere, change the name here and in test/Cargo.toml, and write.
+[workspace]
+
+[package]
+name = "jar"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+qchain-sdk = { git = "https://github.com/alishaikh909090/qchain" }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+overflow-checks = true # a sum that is too large ends the call instead of starting again at 0

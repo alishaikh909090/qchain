@@ -45,7 +45,7 @@ with sync_playwright() as pw:
     n=int(p.inner_text("#card b").split()[1].replace(",","")); b=api(f"block/{n}"); assert ("No transactions" if not b["txs"] else f"{b['txs']:,} transaction") in p.inner_text("#card"),p.inner_text("#card")
     p.mouse.click(*spot); until(p,"location.hash.startsWith('#/block/')"); p.mouse.move(5,5)
     # the arrow keys, and the ends of the chain
-    p.goto(A+f"/#/block/{big}"); p.wait_for_timeout(700); p.keyboard.press("ArrowRight"); until(p,f"document.querySelector('#stage h1').textContent==='Block '+({big}-1).toLocaleString('en-US')"); p.keyboard.press("ArrowLeft"); until(p,f"document.querySelector('#stage h1').textContent==='Block '+({big}).toLocaleString('en-US')")
+    p.goto(A+f"/#/block/{big}"); p.wait_for_timeout(700); p.keyboard.press("ArrowRight"); until(p,f"document.querySelector('#stage h1')?.textContent==='Block '+({big}-1).toLocaleString('en-US')"); p.keyboard.press("ArrowLeft"); until(p,f"document.querySelector('#stage h1')?.textContent==='Block '+({big}).toLocaleString('en-US')")
     p.goto(A+"/#/block/0"); p.wait_for_timeout(600); p.keyboard.press("ArrowRight"); p.wait_for_timeout(400); assert p.url.endswith("/block/0")
     # a long list shows its beginning first
     p.goto(A+f"/#/block/{big}"); p.wait_for_timeout(600); assert p.locator("#page tbody tr").count()==50; p.click("#all"); assert p.locator("#page tbody tr").count()==api(f"block/{big}")["txs"]
@@ -53,7 +53,7 @@ with sync_playwright() as pw:
     p.goto(A+"/#/tx/"+pay["id"]); p.wait_for_timeout(700); assert p.inner_text(".flow .mid b")==f"{pay['kind']['amount']:,}" and p.locator(".steps .y").count()==3
     p.click(".flow .end:last-child a"); until(p,"location.hash.startsWith('#/address/') && !!document.querySelector('#stage .worth')"); a=pay["kind"]["to"]; x=api("account/"+a); assert p.url.endswith(a)
     want=x["balance"]+x["stake"]+sum(d["amount"] for d in x["delegations"])+sum(u["amount"] for u in x["unbonding"]); got=int(p.inner_text(".worth").split()[0].replace(",","")); assert abs(got-want)<=5000,(got,want)
-    p.go_back(); until(p,"document.querySelector('#stage h1').textContent==='Payment'")
+    p.go_back(); until(p,"document.querySelector('#stage h1')?.textContent==='Payment'")
     # search
     p.keyboard.press("/"); p.keyboard.type(str(big)); p.keyboard.press("Enter"); until(p,f"location.hash==='#/block/{big}'"); p.fill("#q",a); p.keyboard.press("Enter"); until(p,f"location.hash==='#/address/{a}'")
     p.fill("#q","<img src=x onerror=BAD=1>"); p.keyboard.press("Enter"); until(p,"!!document.getElementById('none')"); assert "<img" in p.inner_text("#none")
@@ -66,8 +66,8 @@ with sync_playwright() as pw:
     p.goto(A+"/"); p.wait_for_timeout(900); assert p.locator("#none").count()==0 and p.input_value("#q")==""
     p.fill("#q","nothing here"); p.keyboard.press("Enter"); until(p,"!!document.getElementById('none')"); h=api("status")["height"]; until(p,f"!document.getElementById('tip').textContent.includes('{h:,}')"); p.wait_for_timeout(300); assert p.locator("#none").count()==1,"a new block wiped the answer"
     p.fill("#q",str(big)); p.keyboard.press("Enter"); until(p,f"location.hash==='#/block/{big}'"); until(p,"!document.getElementById('none')")
-    for u in ("/#/address/zz","/#/block/999999999","/#/tx/12"): p.goto(A+u); until(p,"document.querySelector('#stage h1').textContent==='Not found'")
-    p.goto(A+"/#/constructor"); until(p,"document.querySelector('#stage h1').textContent.includes('no such page')")
+    for u in ("/#/address/zz","/#/block/999999999","/#/tx/12"): p.goto(A+u); until(p,"document.querySelector('#stage h1')?.textContent==='Not found'")
+    p.goto(A+"/#/constructor"); until(p,"document.querySelector('#stage h1')?.textContent?.includes('no such page')")
     # text from contracts stays text
     for t in hostile:
         for u in ("/#/tx/"+t["id"],"/#/address/"+t["kind"]["to"],"/#/block/%d"%api("tx/"+t["id"])["height"]):

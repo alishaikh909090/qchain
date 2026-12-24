@@ -9,6 +9,7 @@
 //! comes from. The link may stop working one day.
 #![no_std]
 qchain_sdk::setup!();
+qchain_sdk::about!("../about.txt");
 qchain_nft::standard_collection!();
 use qchain_nft as nft;
 use qchain_sdk::{Reader, abort, caller, get_u64, require, ret, set_u64};

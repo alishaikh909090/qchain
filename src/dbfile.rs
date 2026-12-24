@@ -13,6 +13,7 @@ use std::fs::File;
 use std::ops::Bound;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, RwLock};
 use std::time::Instant;
 
 /// Calls, bytes, total and slowest time of one kind of operation, over every database in the process.
@@ -204,5 +205,65 @@ impl StorageBackend for DbFile {
     }
     fn query_lock_range(&self, a: Bound<u64>, b: Bound<u64>) -> Result<bool, BackendError> {
         self.file.query_lock_range(a, b)
+    }
+}
+
+/// The same file, which its owner can close under the database: afterwards every use of it is an error, and the file is free for others.
+/// For a database that is broken and must not be closed the usual way (`StateFile::give_up`).
+#[derive(Clone, Debug)]
+pub struct Closable(Arc<RwLock<Option<DbFile>>>);
+impl Closable {
+    pub fn new(f: DbFile) -> Closable {
+        Closable(Arc::new(RwLock::new(Some(f))))
+    }
+    pub fn close_now(&self) {
+        *self.0.write().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+    fn with<T>(
+        &self,
+        f: impl FnOnce(&DbFile) -> Result<T, BackendError>,
+    ) -> Result<T, BackendError> {
+        match &*self.0.read().unwrap_or_else(|e| e.into_inner()) {
+            Some(x) => f(x),
+            None => Err(std::io::Error::other("the file was closed").into()),
+        }
+    }
+}
+impl StorageBackend for Closable {
+    fn len(&self) -> Result<u64, BackendError> {
+        self.with(|f| f.len())
+    }
+    fn read(&self, off: u64, out: &mut [u8]) -> Result<(), BackendError> {
+        self.with(|f| f.read(off, out))
+    }
+    fn set_len(&self, len: u64) -> Result<(), BackendError> {
+        self.with(|f| f.set_len(len))
+    }
+    fn sync_data(&self) -> Result<(), BackendError> {
+        self.with(|f| f.sync_data())
+    }
+    fn write(&self, off: u64, data: &[u8]) -> Result<(), BackendError> {
+        self.with(|f| f.write(off, data))
+    }
+    fn close(&self) -> Result<(), BackendError> {
+        self.with(|f| f.close())
+    }
+    fn try_lock_range(&self, a: Bound<u64>, b: Bound<u64>) -> Result<bool, BackendError> {
+        self.with(|f| f.try_lock_range(a, b))
+    }
+    fn try_lock_shared_range(&self, a: Bound<u64>, b: Bound<u64>) -> Result<bool, BackendError> {
+        self.with(|f| f.try_lock_shared_range(a, b))
+    }
+    fn lock_range(&self, a: Bound<u64>, b: Bound<u64>) -> Result<(), BackendError> {
+        self.with(|f| f.lock_range(a, b))
+    }
+    fn lock_shared_range(&self, a: Bound<u64>, b: Bound<u64>) -> Result<(), BackendError> {
+        self.with(|f| f.lock_shared_range(a, b))
+    }
+    fn unlock_range(&self, a: Bound<u64>, b: Bound<u64>) -> Result<(), BackendError> {
+        self.with(|f| f.unlock_range(a, b))
+    }
+    fn query_lock_range(&self, a: Bound<u64>, b: Bound<u64>) -> Result<bool, BackendError> {
+        self.with(|f| f.query_lock_range(a, b))
     }
 }

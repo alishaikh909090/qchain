@@ -1,0 +1,12 @@
+qchain-about 1
+Buying from a stranger: the buyer pays in, the seller delivers, an arbiter decides if they do not agree.
+write open(what address, amount u64, seller address, arbiter address, terms hash, deadline block, judge u64) +coins -> id u64: The buyer pays in. What: a token, or 64 zeros for coins, which are sent along. Judge: how many blocks the arbiter has
+read deal(id u64) -> digest hash, what address, buyer address, seller address, arbiter address, terms hash, amount u64, deadline block, judge u64, state u64, until block: State 0 is offered, 1 accepted, 2 disputed
+read deals_of(who address, first u64) -> count u64, ids u64*
+write accept(id u64, digest hash): The seller agrees to exactly this deal. Look at the arbiter first
+write cancel(id u64) -> to_seller u64, to_buyer u64: The buyer takes it back before the seller has accepted
+write release(id u64) -> to_seller u64, to_buyer u64: The buyer is satisfied: all to the seller
+write refund(id u64) -> to_seller u64, to_buyer u64: The seller gives everything back
+write dispute(id u64): The buyer objects, before the deadline
+write decide(id u64, to_seller u64) -> to_seller u64, to_buyer u64: The arbiter decides; the buyer gets the rest
+write claim(id u64) -> to_seller u64, to_buyer u64: For the seller after the deadline, for the buyer if the arbiter was silent

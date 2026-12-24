@@ -1,0 +1,18 @@
+qchain-about 1
+A pool of two sides where anybody can change one into the other. Its shares are tokens.
+write init(a address, b address, symbol_and_name text)
+read pool() -> a address, b address, has_a u64, has_b u64, shares u64: The two sides (nobody: coins) and what the pool has of them
+read quote(side u64, amount u64) -> out u64: What a swap pays for it now. Side 0 is a, side 1 is b
+write swap(side u64, amount u64, least u64, last_block block) +coins -> out u64: Give one side, get at least so much of the other. Side 0 is a, side 1 is b. Coins are sent along; a token must allow this contract first (approve)
+write add(most_a u64, most_b u64, least_shares u64, last_block block) +coins -> a u64, b u64, shares u64: Fill the pool and get shares
+write take_out(shares u64, least_a u64, least_b u64, last_block block) -> a u64, b u64: Give shares back and get your part
+read standard() -> standard text
+read name() -> name text
+read symbol() -> symbol text
+read decimals() -> decimals u8
+read total_supply() -> supply u64
+read balance_of(who address) -> balance u64
+read allowance(owner address, spender address) -> allowance u64: What the spender may still take from the owner
+write transfer(to address, amount u64): Give away your own
+write approve(spender address, now u64, new u64): Let somebody take up to the new amount. Now is what they may take at the moment
+write transfer_from(from address, to address, amount u64): Move what the owner lets you take

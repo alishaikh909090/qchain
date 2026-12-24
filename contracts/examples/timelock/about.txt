@@ -1,0 +1,8 @@
+qchain-about 1
+Coins or tokens that somebody gets later, all at once or little by little. Heights are blocks, not dates.
+write lock_coins(to address, start block, cliff block, end block, cancellable u64) +coins -> id u64: It grows evenly from start to end; nothing can be taken before the cliff
+write lock_tokens(token address, amount u64, to address, start block, cliff block, end block, cancellable u64) -> id u64: The same with a token; approve this contract there first
+read lock(id u64) -> now u64, token address, from address, to address, amount u64, taken u64, start block, cliff block, end block, cancellable u8: Now is what can be taken. Token nobody: it is coins
+read locks_of(who address, first u64) -> count u64, ids u64*
+write claim(id u64) -> amount u64: The receiver takes what has grown
+write cancel(id u64) -> amount u64: Who made it takes back what has not grown yet

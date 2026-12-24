@@ -99,7 +99,7 @@ pub extern "C" fn init() {
 
 ## What it costs
 
-Measured with `standard_token` (8.4 KB): `transfer` 220,000 gas, `approve` 196,000, `transfer_from` 252,000, deploy 1.1 million. So one coin pays for
+Measured with `standard_token` (9.5 KB, 1 KB of it its description): `transfer` 237,000 gas, `approve` 213,000, `transfer_from` 268,000, deploy 1.2 million. So one coin pays for
 a transfer (1,000,000 gas). Every call also pays 16 gas per byte of the contract's code.
 
 ## What a node knows

@@ -348,9 +348,9 @@ enum Cmd {
         /// input for the contract's `init`: u64:N, addr:<hex|wallet>, str:TEXT or hex:BYTES (repeatable, concatenated)
         #[arg(long = "arg")]
         args: Vec<String>,
-        /// gas to buy (fee = gas / 1,000,000, rounded up)
-        #[arg(long, default_value_t = 2_000_000)]
-        gas: u64,
+        /// gas to buy (fee = gas / 1,000,000, rounded up); without it, enough for a file of this size
+        #[arg(long)]
+        gas: Option<u64>,
         /// remember the address as <dir>/contracts/<NAME> (then use --contract NAME)
         #[arg(long)]
         name: Option<String>,
@@ -374,8 +374,9 @@ enum Cmd {
         /// input for the new code's `migrate` (same forms as for call)
         #[arg(long = "arg")]
         args: Vec<String>,
-        #[arg(long, default_value_t = 2_000_000)]
-        gas: u64,
+        /// as for deploy
+        #[arg(long)]
+        gas: Option<u64>,
     },
     /// Contracts: give the admin role to another wallet, or "none" to make the contract immutable
     SetAdmin {
@@ -428,6 +429,12 @@ enum Cmd {
         /// address the contract sees as the caller (wallet name or hex; default all zeros)
         #[arg(long)]
         caller: Option<String>,
+    },
+    /// Contracts: show and check what a .wasm file says about its methods (contracts/ABOUT.md)
+    About {
+        /// the contract's .wasm file
+        #[arg(long)]
+        wasm: PathBuf,
     },
     /// Validators: set your commission in basis points (1000 = 10%, max 5000)
     Commission {
@@ -804,6 +811,7 @@ fn main() {
             args,
             caller,
         } => client::view(&dir, &node, &contract, &method, &args, caller.as_deref()),
+        Cmd::About { wasm } => client::about(&wasm),
         Cmd::Sizes => demo::sizes(),
         Cmd::Selftest => demo::selftest(),
     }

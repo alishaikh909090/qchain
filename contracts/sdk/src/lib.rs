@@ -340,3 +340,16 @@ macro_rules! setup {
         }
     };
 }
+
+/// What the contract says about itself, for wallets, the explorer and commands: names, arguments and a sentence for each method.
+/// `about!("../about.txt")`, the path as seen from this file; the format is in contracts/ABOUT.md. The text becomes a part of the `.wasm` file
+/// (section `qchain.about`). `qchain about --wasm <file>` checks it.
+#[macro_export]
+macro_rules! about {
+    ($file:literal) => {
+        #[cfg(target_arch = "wasm32")]
+        #[allow(dead_code)]
+        #[unsafe(link_section = "qchain.about")]
+        static QCHAIN_ABOUT: [u8; include_bytes!($file).len()] = *include_bytes!($file);
+    };
+}

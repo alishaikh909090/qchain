@@ -1,0 +1,19 @@
+qchain-about 1
+Things that exist once (QNS-1): each is a hash, a link and an owner.
+write init(most u64, symbol_and_name text)
+read standard() -> standard text
+read name() -> name text
+read symbol() -> symbol text
+read total_supply() -> supply u64: How many exist
+read made() -> made u64: How many were ever made
+read most() -> most u64: How many there can ever be
+read owner() -> owner address?: Who can make new ones
+read owner_of(id u64) -> owner address
+read item(id u64) -> owner address, may_move address, hash hash, link text
+read items_of(who address, first u64) -> count u64, ids u64*
+write transfer(to address, id u64): Give yours away
+write approve(who address, id u64): That address may move this one, once. Zeros: nobody may
+write transfer_from(from address, to address, id u64): Move one that its owner lets you move
+write mint(to address, hash hash, link text) -> id u64: Owner of the collection only. The hash is the SHA3-256 of what it stands for
+write burn(id u64): Destroy yours
+write set_owner(new address?): Owner of the collection only. Without an address nobody can ever make another one

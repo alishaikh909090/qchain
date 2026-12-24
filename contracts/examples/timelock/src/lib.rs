@@ -11,6 +11,7 @@
 //! Do not send coins here with an ordinary payment: only `lock_coins` writes down whose they are.
 #![no_std]
 qchain_sdk::setup!();
+qchain_sdk::about!("../about.txt");
 extern crate alloc;
 use alloc::vec::Vec;
 use qchain_sdk::{

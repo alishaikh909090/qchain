@@ -7,6 +7,7 @@
 //! The deployer gets the whole supply. With mintable 0 there will never be more.
 #![no_std]
 qchain_sdk::setup!();
+qchain_sdk::about!("../about.txt");
 qchain_token::standard_token!();
 use qchain_sdk::{Reader, abort, caller, require, ret};
 use qchain_token as token;

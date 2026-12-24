@@ -1,0 +1,7 @@
+qchain-about 1
+A jar for tips: anybody can put coins in, and who made it can take them out.
+write init()
+write put() +coins -> total coins: Send coins along
+write take(amount coins): Only who made the jar
+read total() -> total coins: What was put in so far, also what was taken out since
+read owner() -> owner address

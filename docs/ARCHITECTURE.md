@@ -1,4 +1,4 @@
-# qchain architecture (v0.27.0)
+# qchain architecture (v0.28.0)
 
 ## 1. Source map
 
@@ -22,6 +22,8 @@
 | `src/spv.rs` | Proof that a Bitcoin transaction is confirmed: merkle proof, header chain, work |
 | `src/demo.rs` | Offline scenario suite (`qchain selftest`) and the integration-style `cargo test` cases |
 | `src/contract_tests.rs`, `src/token_tests.rs`, `src/wallet_contract_tests.rs`, `src/market_contract_tests.rs` | Contracts end to end through blocks, hostile WebAssembly, limits, pinned gas costs; the token standard, multisig, time lock, escrow, collection and exchange against models |
+| `src/about.rs`, `src/web/about.js` | What a contract says about itself (contracts/ABOUT.md), read from its file for the API, the commands and the pages. Not consensus |
+| `src/local.rs` | A chain in memory for the tests of contract authors (contracts/template) |
 | `src/tokens.rs` | What the API says about tokens: movements read from receipts, names and balances asked of the contracts. Not consensus |
 | `src/kat.rs`, `src/vectors.rs` | NIST and RFC known-answer tests; the conformance vectors in `docs/test-vectors.json` |
 

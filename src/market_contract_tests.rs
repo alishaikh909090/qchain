@@ -1523,7 +1523,14 @@ fn what_the_market_contracts_cost() {
     let show = |what: &str, r: Receipt| {
         assert!(r.ok, "{what}: {}", r.error);
         println!("{what}: {} gas", r.gas_used);
-        assert!(r.gas_used < 2_000_000);
+        // a call fits into the 2 coins the wallet suggests, a deploy into what the command and the wallet buy for its size
+        let bought = match what {
+            "deploy escrow" => crate::client::deploy_gas(ESCROW.len()),
+            "deploy collection" => crate::client::deploy_gas(COLLECTION.len()),
+            "deploy exchange" => crate::client::deploy_gas(EXCHANGE.len()),
+            _ => 2_000_000,
+        };
+        assert!(r.gas_used < bought, "{what}: {} of {bought}", r.gas_used);
         r
     };
     let (b, h) = (n.addr(1), n.c.height() + 99);
@@ -1574,4 +1581,83 @@ fn what_the_market_contracts_cost() {
         "take_out",
         n.call(0, &x, "take_out", &args(&[], &[500, 0, 0, ANY]), 0),
     );
+}
+
+/// What the contracts say about themselves is true: every method is there and described, and what the reading ones answer has the fields
+/// they name. A page that shows them by name would otherwise show wrong numbers.
+#[test]
+fn contracts_describe_themselves_correctly() {
+    use crate::about;
+    const STANDARD: &[u8] = include_bytes!("../contracts/build/standard_token.wasm");
+    const TIMELOCK: &[u8] = include_bytes!("../contracts/build/timelock.wasm");
+    for (name, code) in [
+        ("escrow", ESCROW),
+        ("collection", COLLECTION),
+        ("exchange", EXCHANGE),
+        ("standard_token", STANDARD),
+        ("timelock", TIMELOCK),
+    ] {
+        assert_eq!(about::check(code), Vec::<String>::new(), "{name}");
+    }
+    let mut n = Net::new(3);
+    let (a, b, h) = (n.addr(0), n.addr(1), n.c.height() + 99);
+    let tok = token(&mut n, 90_000);
+    let e = escrow(&mut n);
+    opened(&mut n, &e, 50, h, 9);
+    let birds = collection(&mut n, 9);
+    done(
+        &mut n,
+        0,
+        &birds,
+        "mint",
+        &new_item(&b, "https://example.org/1.png"),
+    );
+    let x = market(&mut n, &COINS, &tok);
+    done(&mut n, 0, &tok, "approve", &args(&[&x], &[0, 90_000]));
+    let r = n.call(0, &x, "add", &args(&[], &[9_000, 80_000, 0, ANY]), 9_000);
+    assert!(r.ok, "{}", r.error);
+    let (lock, r) = n.deploy(0, TIMELOCK, b"");
+    assert!(r.ok, "{}", r.error);
+    let input = args(&[&b], &[h, h, h, 1]);
+    assert!(n.call(0, &lock, "lock_coins", &input, 40).ok);
+    let mut asked = 0;
+    for c in [tok, e, birds, x, lock] {
+        let code = &n.c.state.v3.code.get(&n.c.state.v3.contracts[&c].code_hash);
+        let says = about::of(code.as_ref().unwrap()).unwrap();
+        for m in says.methods.iter().filter(|m| !m.writes) {
+            // the first item, lock or deal; bob; a small amount
+            let input: Vec<u8> = (m.args.iter())
+                .flat_map(|f| match f.name.as_str() {
+                    "who" => b.to_vec(),
+                    "owner" | "spender" => a.to_vec(),
+                    "amount" => u64le(500),
+                    _ => vec![0; f.kind.size().unwrap()],
+                })
+                .collect();
+            assert!(about::read(&m.args, &input).is_some());
+            let f = n.view(&c, &m.name, &input);
+            assert!(f.ok, "{}: {}", m.name, f.error);
+            let got = about::read(&m.returns, &f.ret);
+            assert!(got.is_some(), "{} answers {:?}", m.name, f.ret);
+            asked += 1;
+        }
+    }
+    assert_eq!(asked, 8 + 2 + 10 + 9 + 2);
+    // some values, to see that the fields are in the right order
+    let deal = about::of(ESCROW).unwrap();
+    let v = n.view(&e, "deal", &u64le(0)).ret;
+    let v: BTreeMap<_, _> = (about::read(&deal.method("deal").unwrap().returns, &v).unwrap())
+        .into_iter()
+        .collect();
+    assert_eq!(v["buyer"], hex::encode(a));
+    assert_eq!(
+        (&v["amount"][..], v["deadline"].clone()),
+        ("50", h.to_string())
+    );
+    let locks = about::of(TIMELOCK).unwrap();
+    let v = n.view(&lock, "lock", &u64le(0)).ret;
+    let v: BTreeMap<_, _> = (about::read(&locks.method("lock").unwrap().returns, &v).unwrap())
+        .into_iter()
+        .collect();
+    assert_eq!((&v["to"], &v["cancellable"][..]), (&hex::encode(b), "1"));
 }

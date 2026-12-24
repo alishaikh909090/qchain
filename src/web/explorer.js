@@ -174,7 +174,8 @@ const pages = {
 
   async tx(q, id) {
     const t = await api('/api/tx/' + encodeURIComponent(id));
-    const mv = movesOf(t.receipt), known = await tokensIn(mv);
+    const mv = movesOf(t.receipt);
+    const [known, called] = await Promise.all([tokensIn(mv), t.kind.type === 'call' ? api('/api/contract/' + t.kind.to).catch(() => null) : null]);
     // a plain transfer of tokens is shown like a payment: who, how much, to whom
     const pay = t.kind.type === 'call' && t.kind.method === 'transfer' && !t.kind.amount && mv.length === 1 && mv[0].from === t.from && mv[0].token === t.kind.to && known[mv[0].token] ? mv[0] : null;
     const k = pay ? {type: 'transfer', to: pay.to} : t.kind, amt = amountOf(k), to = toOf(k), tok = pay && known[pay.token];
@@ -187,7 +188,7 @@ const pages = {
         ${t.pending ? '<li><b>Waiting</b>for the next block</li><li><b>Not final yet</b></li>'
       : `<li class="y"><b>In block ${blk(t.height)}</b>${esc(utc(t.time))}</li><li class="y"><b>Final</b>${plural(t.confirmations, 'block')} deep, cannot be reversed</li>`}
       </ul></div>`,
-    html: `${t.receipt && t.receipt.sent && t.receipt.sent.length ? `<section class="panel"><header><h2>Coins paid by contracts</h2></header>${moveTable(t.receipt.sent, {})}</section>` : ''}${mv.length && !pay ? `<section class="panel"><header><h2>Tokens moved</h2></header>${moveTable(mv, known)}</section>` : ''}${contractTx(t)}
+    html: `${t.receipt && t.receipt.sent && t.receipt.sent.length ? `<section class="panel"><header><h2>Coins paid by contracts</h2></header>${moveTable(t.receipt.sent, {})}</section>` : ''}${mv.length && !pay ? `<section class="panel"><header><h2>Tokens moved</h2></header>${moveTable(mv, known)}</section>` : ''}${contractTx(t, called && called.about)}
     <section class="panel"><header><h2>Details</h2></header>${kv([
       ['From', `<span class="mono">${esc(t.from)}</span>${copyBtn(t.from)}`],
       to && [label, `<span class="mono">${esc(to)}</span>${copyBtn(to)}`],
@@ -228,7 +229,7 @@ const pages = {
       ${txs.length ? longList(txs, a) : ''}</section>
     <section class="panel"><header><h2>Details</h2></header>${kv([
       !con && ['Transactions sent', `${fmt(acc.nonce)}${acc.pending ? ` <span class="tag wait">${acc.pending} waiting</span>` : ''}`],
-      ['Public key', con ? 'None. Only the contract\'s own code can move its coins.' : acc.has_pubkey ? 'Known to the chain (ML-DSA-65)' : 'Not known yet. It comes with the first transaction sent.']])}</section>`};
+      ['Public key', con ? 'None. Only the contract\'s own code can move its coins.' : acc.has_pubkey ? 'Known to the chain (ML-DSA-65)' : 'Not known yet. It comes with the first transaction sent.']])}</section>`, wire: con && (() => wireContract(con))};
   },
 
   async faucet() {
@@ -266,8 +267,14 @@ const heldCard = (h) => `<section class="panel"><header><h2>Tokens</h2></header>
 /* ---------- contracts ---------- */
 const showBytes = (h, text) => !h ? '<span class="muted">nothing</span>'
   : `${h.length === 16 ? `${fmt(BigInt.asUintN(64, BigInt('0x' + h.match(/../g).reverse().join(''))).toString())} ` : ''}${text ? `“${esc(text)}” ` : ''}<span class="mono muted">0x${esc(h)}</span>`;
-function contractTx(t) {
-  const k = t.kind;
+const how = {link: (a) => who(a), block: (h) => blk(h)};
+/** Bytes by name, if the contract says how to read them; else as they are. */
+const byName = (fields, hex, text) => {
+  const r = fields && fields.length && hex && About.rows(fields, hex, how);
+  return r ? `<div class="named">${r.map(([k, v]) => `<span class="muted">${k}</span><span>${v}</span>`).join('')}</div>` : showBytes(hex, text);
+};
+function contractTx(t, about) {
+  const k = t.kind, m = About.method(about, k.type === 'call' ? k.method : '');
   if (k.type === 'set_admin') return `<section class="panel"><header><h2>Contract</h2></header>${kv([['New admin', k.admin ? who(k.admin) : 'Nobody. The code can never change again.']])}</section>`;
   if (!['deploy', 'call', 'upgrade'].includes(k.type)) return '';
   const r = t.receipt;
@@ -277,31 +284,53 @@ function contractTx(t) {
     ['Result', result],
     k.type === 'call' ? ['Method', `<span class="mono">${esc(k.method)}</span>`] : [k.type === 'upgrade' ? 'New code' : 'Code', `${fmt(k.code_bytes)} bytes of WebAssembly <span class="muted mono">${esc(k.code_hash)}</span>`],
     k.type === 'deploy' && ['Upgrades', k.admin ? 'Allowed, by ' + who(k.admin) : 'None. The code can never change.'],
-    ['Input', showBytes(k.input)],
-    r && r.ok && ['Answer', showBytes(r.return, r.return_text)],
+    m && m.text && ['The contract says', esc(m.text)],
+    ['Input', byName(m && m.args, k.input)],
+    r && r.ok && ['Answer', byName(m && m.returns, r.return, r.return_text)],
     r && r.events.length && ['Events', r.events.map((e) => `<div>${esc(e.topic_text || e.topic)} <span class="mono muted">0x${esc(e.data)}</span></div>`).join('')],
     ['Gas', `${r ? fmt(r.gas_used) + ' used of ' : ''}${fmt(k.gas)} paid for`]])}</section>`;
 }
+/** What a contract says it can do: reading is free and happens here, changing something needs a key and so the wallet. */
+function methodsCard(c) {
+  const ms = c.about.methods.filter((m) => m.name !== 'init' && m.name !== 'migrate');
+  const one = (m) => {
+    const i = ms.indexOf(m), needs = m.args.map((f) => esc(About.plain(f.name).toLowerCase())).join(', ');
+    return `<details class="meth" id="m-${esc(m.name)}"><summary><b>${esc(About.plain(m.name))}</b>${m.text ? ` <span class="muted">${esc(m.text)}</span>` : ''}</summary>
+    ${m.writes ? `<p>${needs ? `It needs: ${needs}. ` : ''}<a href="/wallet#contract-${esc(c.address)}-${esc(m.name)}">Do it in the wallet</a></p>`
+    : `<form data-i="${i}">${About.inputs(m, `m${i}-`)}<button class="btn">Read for free</button></form><div class="answer" id="m${i}-out" role="status"></div>`}</details>`;
+  };
+  const reads = ms.filter((m) => !m.writes), writes = ms.filter((m) => m.writes);
+  return `<section class="panel"><header><h2>What it can do</h2><span class="muted">${c.known ? '' : "in the contract's own words, which nobody has checked"}</span></header>
+    ${c.about.text ? `<p class="says">${esc(c.about.text)}</p>` : ''}
+    ${reads.length ? `<h3>Look something up</h3>${reads.map(one).join('')}` : ''}${writes.length ? `<h3>Change something</h3>${writes.map(one).join('')}` : ''}</section>`;
+}
+/** The forms of a contract's page. To be called when they stand in the page, not before: a page may appear with a delay. */
+function wireContract(c) {
+  const ask = async (out, method, input, show) => {
+    try {
+      const r = await api('/api/view', {method: 'POST', body: JSON.stringify({contract: c.address, method, input: input()})});
+      out.innerHTML = r.ok ? show(r) : `<span class="tag bad">Failed</span> ${esc(r.error)}`;
+    } catch (err) { out.innerHTML = `<span class="tag bad">Failed</span> ${esc(err.message)}`; if (err.field) $(err.field).focus(); }
+  };
+  const raw = $('cv');
+  if (raw) raw.onsubmit = (e) => { e.preventDefault(); ask($('cv-out'), $('cv-m').value.trim(), () => $('cv-i').value.trim().replace(/^0x/, ''), (r) => `Answer: ${showBytes(r.return, r.return_text)}`); };
+  if (!c.about) return;
+  const ms = c.about.methods.filter((m) => m.name !== 'init' && m.name !== 'migrate');
+  main.querySelectorAll('.meth form').forEach((f) => {
+    const i = f.dataset.i, m = ms[i], out = $(`m${i}-out`);
+    f.onsubmit = (e) => { e.preventDefault(); ask(out, m.name, () => About.gather(m, `m${i}-`), (r) => byName(m.returns, r.return, r.return_text)); };
+    if (!m.args.length) f.parentElement.addEventListener('toggle', (e) => { if (e.target.open && !out.innerHTML) f.requestSubmit(); }); // nothing to fill in
+  });
+}
 function contractCard(c) {
-  setTimeout(() => {
-    const f = $('cv');
-    if (!f) return;
-    f.onsubmit = async (e) => {
-      e.preventDefault();
-      const out = $('cv-out');
-      try {
-        const r = await api('/api/view', {method: 'POST', body: JSON.stringify({contract: c.address, method: $('cv-m').value.trim(), input: $('cv-i').value.trim().replace(/^0x/, '')})});
-        out.innerHTML = r.ok ? `Answer: ${showBytes(r.return, r.return_text)}` : `<span class="tag bad">Failed</span> ${esc(r.error)}`;
-      } catch (err) { out.innerHTML = `<span class="tag bad">Failed</span> ${esc(err.message)}`; }
-    };
-  }, 0);
-  return `<section class="panel"><header><h2>Contract</h2></header>${kv([
+  return `${c.about ? methodsCard(c) : ''}<section class="panel"><header><h2>Contract</h2></header>${kv([
     ['Made by', `${who(c.deployer)} in block ${blk(c.deployed_at)}`],
     ['Who can change the code', c.admin ? who(c.admin) : 'Nobody'],
     ['Code', `${fmt(c.code_bytes)} bytes of WebAssembly${c.upgraded_at ? `, replaced in block ${blk(c.upgraded_at)}` : ''} <span class="muted mono">${esc(c.code_hash)}</span>`],
+    ['Source', c.known ? `The same code as the example <span class="mono">${esc(c.known.name)}</span> in qchain ${esc(c.known.version)}, contracts/examples${c.admin ? '. Its admin can replace it' : ''}` : '<span class="muted">Unknown to this node. Whoever made it can publish the source, and anybody can compare: contracts/SOURCE_CHECK.md</span>'],
     ['Storage', c.storage_listed === false ? 'Not listed by this node' : `${plural(c.storage_entries, 'entry', 'entries')}, ${fmt(c.storage_bytes)} bytes${c.storage.slice(0, 20).map((x) => `<div class="mono">${esc(x.key_text || x.key)} = ${esc(x.value)}</div>`).join('')}${c.storage_entries > 20 ? `<div class="muted">and ${fmt(c.storage_entries - 20)} more</div>` : ''}`]])}
-  <form class="ask" id="cv"><input id="cv-m" placeholder="Method, for example name" spellcheck="false" autocomplete="off" aria-label="Method"><input id="cv-i" placeholder="Input as hex, if it needs one" spellcheck="false" autocomplete="off" aria-label="Input"><button class="btn">Read for free</button></form>
-  <div class="answer" id="cv-out" role="status"></div></section>`;
+  ${c.about ? '' : `<form class="ask" id="cv"><input id="cv-m" placeholder="Method, for example name" spellcheck="false" autocomplete="off" aria-label="Method"><input id="cv-i" placeholder="Input as hex, if it needs one" spellcheck="false" autocomplete="off" aria-label="Input"><button class="btn">Read for free</button></form>
+  <div class="answer" id="cv-out" role="status"></div>`}</section>`;
 }
 function stateTag(s) {
   if (s === 'active') return '<span class="tag final">Active</span>';
@@ -339,6 +368,7 @@ async function route() {
     $('stage').innerHTML = got.stage || '';
     main.innerHTML = got.html;
     if (note) main.prepend(note);
+    if (got.wire) got.wire();
     if (got.scene) got.scene(); else if (!home) { Chain.leave(); $('scene').innerHTML = ''; }
     if (moved) window.scrollTo(0, 0); else if (had.size) main.querySelectorAll('[data-k]').forEach((x) => { if (!had.has(x.dataset.k)) x.classList.add('new'); });
     if (home && moved) refreshTop();
@@ -426,7 +456,7 @@ document.addEventListener('keydown', (e) => {
 });
 
 window.addEventListener('hashchange', route);
-phone.addEventListener('change', route);
+phone.addEventListener('change', () => { if (!Array.from(main.querySelectorAll('input'), (i) => i.value).join('')) route(); }); // turning a phone must not empty a form
 $('skip').onclick = (e) => { e.preventDefault(); $('main').focus(); $('main').scrollIntoView(); }; // the address after # names a page here
 (async () => {
   await Promise.all([refreshTop(), loadNames()]);

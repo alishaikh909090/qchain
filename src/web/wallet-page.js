@@ -91,7 +91,7 @@ $('tabs').onkeydown = (e) => {
 /* Enter in a field does what the main button beside it does */
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Enter' || e.target.tagName !== 'INPUT' || /checkbox|file/.test(e.target.type) || e.target.closest('dialog,details')) return;
-  const b = e.target.closest('.stack, .panel').querySelector('.btn.go'); if (b) { e.preventDefault(); b.click(); }
+  const b = e.target.closest('.stack, .panel').querySelector('.btn.go:not(.hide)'); if (b) { e.preventDefault(); b.click(); }
 });
 document.querySelectorAll('[data-tab]').forEach((b) => { b.onclick = () => { tab(b.dataset.tab); $('tabs').scrollIntoView({block: 'nearest'}); }; });
 
@@ -339,31 +339,83 @@ async function wasm(id) {
   if (code.length > 65536) throw new Error('The file is too big: a contract may have 64 KB.');
   return [f.name, code];
 }
-async function receipt(t, label) {
+async function receipt(t, label, m) {
   if (!t) return;
   for (let i = 0; i < 45; i++) {
     await new Promise((r) => setTimeout(r, 800));
     let r; try { r = await api('/api/receipt/' + t.id); } catch { continue; }
+    const by = r.ok && m && r.return && About.rows(m.returns, r.return);
     if (!r.ok) say('m-act', `${label} failed: ${r.error}. Only the fee was paid.`, 'bad');
-    else way(3, `${label} succeeded.${r.contract ? ` Contract address: ${r.contract}.` : ''}${r.return ? ` Answer: ${answer(r.return, r.return_text)}.` : ''}${r.events.length ? ` Events: ${r.events.map((e) => e.topic_text || e.topic).join(', ')}.` : ''}`, 'ok');
+    else way(3, `${label} succeeded.${r.contract ? ` Contract address: ${r.contract}.` : ''}${r.return && !by ? ` Answer: ${answer(r.return, r.return_text)}.` : ''}${r.events.length ? ` Events: ${r.events.map((e) => e.topic_text || e.topic).join(', ')}.` : ''}`, 'ok');
+    if (by) $('m-act').insertAdjacentHTML('beforeend', `<div>${by.map(([k, v]) => `${k}: ${v}`).join('. ')}</div>`);
     return refresh();
   }
   say('m-act', label + ': no result yet. Look at your activity in a moment.');
 }
 const gasRow = (g) => ['Gas', fmt(g)];
+/* A contract that describes itself gets a form for each method; everything can still be written by hand. */
+let says = null; // {address, about} of the contract in the address field
+const formMethod = () => (says && !$('c-hand').open && says.address === clean('c-addr') ? About.method(says.about, $('c-pick').value) : null);
+function drawMethod() {
+  const m = formMethod();
+  $('c-coins').classList.toggle('hide', !!m && !m.coins);
+  if (m && !m.coins) $('c-amt').value = '';
+  $('b-call').classList.toggle('hide', !!m && !m.writes);
+  $('b-view').classList.toggle('hide', !!m && m.writes);
+  $('b-view').classList.toggle('go', !!m && !m.writes);
+  if (says) $('c-pick').closest('label').nextElementSibling.classList.toggle('hide', !m);
+  if (m && $('c-fields').dataset.m !== m.name) { $('c-fields').dataset.m = m.name; $('c-fields').innerHTML = `${m.text ? `<p class="hint">${esc(m.text)}</p>` : ''}${About.inputs(m, 'cf-')}`; say('m-act', ''); }
+}
+async function askAbout(pick) {
+  const a = clean('c-addr'), box = $('c-about');
+  if (says && says.address === a && !pick) return;
+  says = null; let c = null;
+  if (isAddr(a)) try { c = await api('/api/contract/' + a); } catch {}
+  if (clean('c-addr') !== a) return; // typed on meanwhile
+  const ms = c && c.about ? c.about.methods.filter((m) => m.name !== 'init' && m.name !== 'migrate') : [];
+  box.classList.toggle('hide', !ms.length); $('c-hand').open = !ms.length;
+  if (ms.length) {
+    says = {address: a, about: c.about};
+    const group = (label, l) => (l.length ? `<optgroup label="${label}">${l.map((m) => `<option value="${esc(m.name)}">${esc(About.plain(m.name))}</option>`).join('')}</optgroup>` : '');
+    box.innerHTML = `${c.about.text ? `<p>${esc(c.about.text)}</p>` : ''}<p class="hint">${c.known ? `This is the example <span class="mono">${esc(c.known.name)}</span> from qchain's own repository, with exactly that code` : "These are the contract's own words. Nobody has checked them"}${c.admin ? `, and ${short(c.admin)} can replace its code` : ''}.</p>
+      <label>What to do<select id="c-pick">${group('Change something', ms.filter((m) => m.writes))}${group('Look something up, free', ms.filter((m) => !m.writes))}</select></label><div class="stack-in" id="c-fields"></div>`;
+    if (pick && About.method(c.about, pick)) $('c-pick').value = pick;
+    $('c-pick').onchange = drawMethod;
+  } else box.innerHTML = '';
+  drawMethod();
+}
+$('c-addr').addEventListener('input', () => askAbout());
+$('c-addr').addEventListener('change', () => askAbout());
+$('c-hand').addEventListener('toggle', drawMethod);
+/** The method, its input and how to show it, from the form or from the fields for writing by hand. */
+function cAsk() {
+  const m = formMethod();
+  if (!m) return {method: $('c-meth').value.trim(), input: cArgs(), rows: [$('c-args').value.trim() && ['Values', `<span class="mono">${esc($('c-args').value.trim())}</span>`]]};
+  const hex = About.gather(m, 'cf-');
+  return {m, method: m.name, input: Uint8Array.from(hex.match(/../g) || [], (x) => parseInt(x, 16)), rows: About.rows(m.args, hex, {link: (a) => party(a)}) || []};
+}
+const answered = (m, hex, text) => { const r = m && hex && About.rows(m.returns, hex); return r ? r.map(([k, v]) => `${k}: ${v}`).join('. ') : esc(answer(hex, text)); };
 $('b-view').onclick = act(async () => {
-  const r = await api('/api/view', {method: 'POST', body: JSON.stringify({contract: cAddr(), method: $('c-meth').value.trim(), input: toHex(cArgs()), caller: keys.address})});
+  const c = cAddr(), q = cAsk();
+  if (!q.method) throw wrong('c-meth', 'Which method? Contracts name them, for example transfer.');
+  const r = await api('/api/view', {method: 'POST', body: JSON.stringify({contract: c, method: q.method, input: toHex(q.input), caller: keys.address})});
   say('m-act', r.ok ? 'Answer: ' + answer(r.return, r.return_text) : 'Failed: ' + r.error, r.ok ? 'ok' : 'bad');
+  if (r.ok && q.m) $('m-act').innerHTML = answered(q.m, r.return, r.return_text);
 });
 $('b-call').onclick = act(async () => {
-  const c = cAddr(), method = $('c-meth').value.trim(), g = cGas(), a = whole('c-amt', true), input = cArgs();
+  const c = cAddr(), {m, method, input, rows} = cAsk(), g = cGas(), a = whole('c-amt', true);
   if (!method) throw wrong('c-meth', 'Which method? Contracts name them, for example transfer.');
-  receipt(await send({type: 'call', contract: c, method, input, amount: a, gas: g}, `Call ${method}?`, [a && ['Coins sent along', fmt(a), true], ['Contract', party(c, true)], $('c-args').value.trim() && ['Values', `<span class="mono">${esc($('c-args').value.trim())}</span>`], gasRow(g)], {fee: Q.gasFee(g), spends: a}), `Call of ${method}`);
+  receipt(await send({type: 'call', contract: c, method, input, amount: a, gas: g}, `Call ${method}?`, [a && ['Coins sent along', fmt(a), true], ['Contract', party(c, true)], ...rows, gasRow(g)], {fee: Q.gasFee(g), spends: a}), `Call of ${method}`, m);
+});
+// a large file needs more gas than a call: the same rule as the command line's, unless somebody wrote a number
+for (const id of ['c-wasm', 'u-wasm']) $(id).addEventListener('change', () => {
+  const f = $(id).files[0], g = $('c-gas');
+  if (f && (g.value === '2000000' || g.value === g.dataset.auto)) g.value = g.dataset.auto = String(Math.ceil(Math.max(2e6, 6e5 + 120 * f.size) / 1e6) * 1e6);
 });
 $('b-deploy').onclick = act(async () => {
   const [name, code] = await wasm('c-wasm'), g = cGas(), mine = $('c-upg').checked;
   const t = await send({type: 'deploy', code, input: cArgs(), gas: g, admin: mine ? keys.address : null}, 'Put this contract on the chain?', [['File', esc(name)], ['Size', fmt(code.length) + ' bytes'], ['Code can change', mine ? 'yes, by you' : 'never'], gasRow(g)], {fee: Q.gasFee(g)});
-  if (t) { $('c-addr').value = Q.contractAddress(keys.address, t.nonce); receipt(t, 'Deploy of ' + name); }
+  if (t) { $('c-addr').value = Q.contractAddress(keys.address, t.nonce); receipt(t, 'Deploy of ' + name).then(() => askAbout()); }
 });
 async function mustBeAdmin(c) {
   const i = await api('/api/contract/' + c);
@@ -478,8 +530,10 @@ $('field').innerHTML = mark(a, 290);
   $('addr').textContent = a; $('addr-copy').innerHTML = `<button type="button" class="btn" data-copy="${a}">Copy address</button>`; $('qr').innerHTML = qrSvg(a);
   $('more').href = '/#/address/' + a; say('m-top', '');
   const link = /^#shared-([0-9a-f]{64})$/.exec(location.hash);
-  tab(link ? 'shared' : TABS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'send');
+  const con = /^#contract-([0-9a-f]{64})(?:-([a-z0-9_]+))?$/.exec(location.hash);
+  tab(link ? 'shared' : con ? 'contract' : TABS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'send');
   if (link && !shared()[link[1]]) { $('g-add').open = true; $('g-addr').value = link[1]; }
+  if (con) { $('c-addr').value = con[1]; askAbout(con[2] || true); }
   const s = await api('/api/status'); chainId = s.chain_id;
   $('b-faucet').classList.toggle('hide', !s.faucet); if (s.faucet) $('b-faucet').textContent = `Get ${fmt(s.faucet.amount)} free test coins`;
   show('main'); lastUse = Date.now();

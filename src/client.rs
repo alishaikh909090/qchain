@@ -516,6 +516,14 @@ fn read_contract(wasm: &Path) -> Vec<u8> {
     code
 }
 
+/// Gas that is enough to put a file of this size on the chain and run a usual `init`: storing and compiling costs 100 for each byte and
+/// 100,000, and most of `init` is storage. In whole coins, because a part of one is paid for anyway.
+pub fn deploy_gas(bytes: usize) -> u64 {
+    (600_000 + 120 * bytes as u64)
+        .max(2_000_000)
+        .next_multiple_of(1_000_000)
+}
+
 /// `admin`: who may upgrade the contract later (wallet name or hex), None = nobody.
 #[allow(clippy::too_many_arguments)]
 pub fn deploy(
@@ -524,11 +532,12 @@ pub fn deploy(
     from: &str,
     wasm: &Path,
     args: &[String],
-    gas: u64,
+    gas: Option<u64>,
     name: Option<&str>,
     admin: Option<&str>,
 ) {
     let code = read_contract(wasm);
+    let gas = gas.unwrap_or(deploy_gas(code.len()));
     let admin = admin.map(|a| resolve(dir, a));
     let g = load_genesis(dir);
     let k = wallet(dir, from);
@@ -610,10 +619,11 @@ pub fn upgrade(
     contract: &str,
     wasm: &Path,
     args: &[String],
-    gas: u64,
+    gas: Option<u64>,
 ) {
     let addr = resolve_contract(dir, contract);
     let code = read_contract(wasm);
+    let gas = gas.unwrap_or(deploy_gas(code.len()));
     let Some((id, mut c)) = submit_tx(
         dir,
         node,
@@ -695,6 +705,25 @@ pub fn view(
         );
     } else {
         println!("{contract}.{method} FAILED: {error}");
+        std::process::exit(1);
+    }
+}
+
+/// What a contract's file says about itself, as a page would show it, and what is wrong with it.
+pub fn about(wasm: &Path) {
+    let code = read_contract(wasm);
+    if let Some(a) = crate::about::of(&code) {
+        println!("{}", a.text);
+        for m in &a.methods {
+            println!("{m}");
+        }
+    }
+    println!("SHA3-256 of the code: {}", hex::encode(sha3(&code)));
+    let wrong = crate::about::check(&code);
+    for w in &wrong {
+        eprintln!("{}: {w}", wasm.display());
+    }
+    if !wrong.is_empty() {
         std::process::exit(1);
     }
 }

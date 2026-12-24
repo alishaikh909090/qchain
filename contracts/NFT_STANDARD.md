@@ -65,11 +65,11 @@ collection, `burn` for who has the item. `owner`, `set_owner` as in QTS-1; `most
 
 ## What it costs
 
-Measured with `collection` (10 KB): `mint` 361,000 gas, `transfer` 346,000, deploy 1.2 million.
+Measured with `collection` (11 KB): `mint` 379,000 gas, `transfer` 364,000, deploy 1.3 million.
 
 ## What the pages show
 
-The wallet's Contracts tab and the explorer can read and call a collection like any contract. They have no pictures or lists of items yet.
+The example describes itself ([ABOUT.md](ABOUT.md)), so the explorer and the wallet's Contracts tab have a form for each method. They show no pictures: a link can lead anywhere.
 
 ## Tests
 

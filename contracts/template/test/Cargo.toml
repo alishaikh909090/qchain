@@ -1,0 +1,11 @@
+# Tests of the contract on this computer, without a network. A crate of its own, because the contract is built for the chain and this is not.
+[workspace]
+
+[package]
+name = "jar-test"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dev-dependencies]
+qchain = { git = "https://github.com/alishaikh909090/qchain" }

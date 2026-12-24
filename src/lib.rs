@@ -16,6 +16,7 @@ macro_rules! eprintln {
     }};
 }
 
+pub mod about;
 pub mod accounts;
 pub mod anchor;
 pub mod api;
@@ -38,6 +39,7 @@ pub mod here;
 #[cfg(test)]
 mod kat;
 pub mod keystore;
+pub mod local;
 pub mod mirror;
 pub mod node;
 pub mod outbox;

@@ -56,6 +56,7 @@ label.check{display:flex;gap:12px;font-weight:400;align-items:flex-start;cursor:
 @media (hover:hover){.tabs button:hover{color:var(--ink)}}
 .tabs button.on{color:var(--ink);border-color:var(--go)}
 .stack{display:grid;gap:18px;padding:22px 24px 4px}
+.stack-in{display:grid;gap:18px}
 .stack p{color:var(--muted);max-width:62ch}
 .cols{align-items:start;display:grid;grid-template-columns:1fr 1fr;gap:14px}
 @media (max-width:560px){.cols{grid-template-columns:1fr}.stack{padding:18px 16px 4px}}
@@ -289,9 +290,11 @@ dialog form{display:grid;gap:18px;padding:26px}
 
       <div class="stack hide" id="t-contract" role="tabpanel" aria-labelledby="tab-contract">
         <label>Contract address<input id="c-addr" name="c-addr" class="mono" spellcheck="false" autocomplete="off" placeholder="64 characters"></label>
+        <div class="stack-in hide" id="c-about"></div>
+        <details id="c-hand" open><summary>By hand</summary><div>
         <label>Method<input id="c-meth" name="c-meth" class="mono" spellcheck="false" autocomplete="off" placeholder="transfer, balance_of, count"></label>
-        <label>Values, one on each line<textarea id="c-args" class="mono" rows="2" spellcheck="false" placeholder="addr:0123…&#10;u64:250"></textarea><span class="hint">Write <span class="mono">u64:</span> before a number, <span class="mono">addr:</span> before an address, <span class="mono">str:</span> before text, <span class="mono">hex:</span> before raw bytes.</span></label>
-        <div class="cols"><label>Coins to send along<input id="c-amt" name="c-amt" inputmode="numeric" autocomplete="off" placeholder="0"></label><label>Gas<input id="c-gas" name="c-gas" inputmode="numeric" autocomplete="off" value="2000000"><span class="hint">1 coin buys 1,000,000.</span></label></div>
+        <label>Values, one on each line<textarea id="c-args" class="mono" rows="2" spellcheck="false" placeholder="addr:0123…&#10;u64:250"></textarea><span class="hint">Write <span class="mono">u64:</span> before a number, <span class="mono">addr:</span> before an address, <span class="mono">str:</span> before text, <span class="mono">hex:</span> before raw bytes.</span></label></div></details>
+        <div class="cols"><label id="c-coins">Coins to send along<input id="c-amt" name="c-amt" inputmode="numeric" autocomplete="off" placeholder="0"></label><label>Gas<input id="c-gas" name="c-gas" inputmode="numeric" autocomplete="off" value="2000000"><span class="hint">1 coin buys 1,000,000.</span></label></div>
         <div class="btns"><button class="btn go" id="b-call">Call</button><button class="btn" id="b-view">Only read, free</button></div>
         <details><summary>Put a new contract on the chain</summary><div>
           <label>WebAssembly file<input id="c-wasm" name="c-wasm" type="file" accept=".wasm"><span class="hint">The values above go to its <span class="mono">init</span>.</span></label>
@@ -331,6 +334,7 @@ dialog form{display:grid;gap:18px;padding:26px}
 </form></dialog>
 <script src="/wallet.js"></script>
 <script src="/ui/wallet-page.js"></script>
+<script src="/ui/about.js"></script>
 <script src="/ui/shared.js"></script>
 </body>
 </html>

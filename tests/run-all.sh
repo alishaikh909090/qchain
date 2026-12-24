@@ -84,6 +84,9 @@ r relay python3 tests/evil_relay.py
 r web bash tests/web_net.sh explorer_ui.py wallet_ui.py
 r web-tokens bash tests/web_net.sh token_ui.py
 r web-shared bash tests/web_net.sh shared_ui.py
+r template bash tests/template.sh
+r source-check bash tests/source_check.sh
+r web-about bash tests/web_net.sh about_ui.py
 old token-index "${OLD241:-}" OLD241 env OLD="${OLD241:-}" bash tests/token_index.sh
 r web-contracts python3 tests/wallet_contracts_e2e.py
 old mixed "${OLD:-}" OLD env HOURS=0.17 EVERY=60 B="$B" B3="${OLD:-}" python3 tests/soak.py "$OUT/soak"

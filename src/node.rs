@@ -3096,7 +3096,9 @@ impl Node {
                 // on disk (--low-memory) entries are stored by hash and cannot be listed by contract
                 let listed = !s.v3.storage.is_on_disk();
                 let st = (listed.then(|| s.v3.storage.get(&a)).flatten()).unwrap_or_default();
-                let code = s.v3.code.get(&info.code_hash).map(|c| c.len()).unwrap_or(0);
+                let code = s.v3.code.get(&info.code_hash);
+                let about = code.as_ref().and_then(|c| crate::about::of(c));
+                let code = code.map(|c| c.len()).unwrap_or(0);
                 ok_json(serde_json::json!({
                     "address": hex::encode(a),
                     "code_hash": hex::encode(info.code_hash),
@@ -3106,6 +3108,8 @@ impl Node {
                     "admin": info.admin.map(hex::encode),
                     "upgraded_at": (info.upgraded_at > 0).then_some(info.upgraded_at),
                     "balance": s.acct(&a).balance,
+                    "about": about.map(|a| a.json()),
+                    "known": crate::about::known(&info.code_hash).map(|(name, version)| serde_json::json!({"name": name, "version": version})),
                     "storage_listed": listed,
                     "storage_entries": listed.then(|| st.len()),
                     "storage_bytes": listed.then(|| st.iter().map(|(k, v)| k.len() + v.len()).sum::<usize>()),
@@ -3598,6 +3602,7 @@ fn restore(
         let height = match file.meta() {
             Ok(m) => m?.height,
             Err(e) => {
+                file.give_up();
                 drop(file);
                 start_again(e.to_string());
                 return None;
@@ -3621,6 +3626,7 @@ fn restore(
         };
         let l = match l {
             Err(e) => {
+                file.give_up();
                 drop(file);
                 start_again(e.to_string());
                 return None;
@@ -3641,15 +3647,11 @@ fn restore(
                 Some(l)
             }
             Err(why) => {
-                println!(
-                    "[{}] state on disk not used to start: {why}. It is discarded and written again \
-                     from the blocks",
-                    o.key
-                );
-                // else `Mirror::open`, which compares roots only, could keep it
-                if let Err(e) = file.reset() {
-                    storage_fatal(crate::statefile::FILE, e);
-                }
+                // set aside, not emptied: `Mirror::open`, which compares roots only, could keep it, and what does not fit its own root may be
+                // broken in ways that emptying it would run into
+                file.give_up();
+                drop(file);
+                start_again(why);
                 None
             }
         }
