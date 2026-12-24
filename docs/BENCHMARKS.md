@@ -1,4 +1,4 @@
-# Benchmarks (v0.19.2 – v0.26.0)
+# Benchmarks (v0.19.2 – v0.27.0)
 
 Every number here was measured and the raw output is kept next to this file. None of it is a claim about
 a network of separate machines: **all four validators and the load client ran on one 2-vCPU machine**, so

@@ -1,6 +1,21 @@
 //! qchain — post-quantum L1 blockchain prototype (library: everything the `qchain` binary and the fuzz
 //! targets in `fuzz/` use).
 
+// Like the standard ones, but a reader that goes away (`| grep -q`, `| head`, a log program that ends) stops nothing: the
+// standard ones panic then, in the middle of a deploy, a database repair or a running node.
+macro_rules! println {
+    ($($t:tt)*) => {{
+        use std::io::Write;
+        let _ = writeln!(std::io::stdout(), $($t)*);
+    }};
+}
+macro_rules! eprintln {
+    ($($t:tt)*) => {{
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr(), $($t)*);
+    }};
+}
+
 pub mod accounts;
 pub mod anchor;
 pub mod api;

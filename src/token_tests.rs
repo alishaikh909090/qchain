@@ -249,6 +249,27 @@ fn minting_and_burning() {
 
 /// The old dripper calls `transfer` and `balance_of` of whatever token it is given: contracts written for the plain example
 /// work with the standard, too.
+/// Until v0.26.0 coins sent with a token's method stayed in the contract, and nobody could ever take them out.
+#[test]
+fn coins_sent_by_mistake_come_back() {
+    let mut n = Net::new(3);
+    let t = token(&mut n, 1_000, 1);
+    let (a, b) = (n.addr(0), n.addr(1));
+    for (m, input) in [
+        ("transfer", args(&[&b], &[5])),
+        ("approve", args(&[&b], &[0, 5])),
+        ("transfer_from", args(&[&a, &b], &[5])),
+        ("mint", args(&[&b], &[5])),
+        ("burn", u64le(5)),
+        ("set_owner", b.to_vec()),
+    ] {
+        let had = n.balance(&a);
+        let r = n.call(0, &t, m, &input, 700);
+        assert_eq!(r.error, "abort: this call takes no coins", "{m}");
+        assert_eq!((n.balance(&a), n.balance(&t)), (had - 2, 0));
+    }
+}
+
 #[test]
 fn other_contracts_can_use_it() {
     let mut n = Net::new(3);

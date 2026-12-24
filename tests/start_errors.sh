@@ -24,4 +24,12 @@ kill $p
 # a command that finds no node says so too: code 1, one sentence
 wait $p 2>/dev/null; "$B" status --dir "$D/n" --node 127.0.0.1:$P > "$D/out" 2>&1; c=$?
 [ $c = 1 ] && grep -q "no connection to the node at 127.0.0.1:$P" "$D/out" && ! grep -q panicked "$D/out" && echo "  PASS: $(cut -c1-90 "$D/out")..." || { echo "  FAIL: status without a node (code $c)"; tail -3 "$D/out"; FAILED=1; }
+# whoever reads the output may stop reading: the node goes on, and a command finishes its work (v0.26.0 panicked in the middle)
+# (a block every second: the leader of a restarted chain would else let its idle wait of 30 s pass first, AUDIT_PREP O27)
+( QCHAIN_IDLE_BLOCK_MS=1000 "$B" node $N --listen 127.0.0.1:$P --http 127.0.0.1:$((P+1)) 2>&1 & echo $! > "$D/pid"; wait ) | head -1 > /dev/null & sleep 6
+h=$(curl -s -m 5 http://127.0.0.1:$((P+1))/api/status | grep -o '"height":[0-9]*'); [ -n "$h" ] && echo "  PASS: nobody reads the node's output any more, and it goes on" || { echo "  FAIL: the node ended with its reader"; FAILED=1; }
+"$B" deploy --dir "$D/n" --node 127.0.0.1:$P --from a --wasm contracts/build/counter.wasm --name c 2> "$D/out" | head -1 > /dev/null
+for _ in $(seq 40); do [ -s "$D/n/contracts/c" ] && break; sleep 0.5; done # head ends long before the block is final
+[ -s "$D/n/contracts/c" ] && ! grep -q panicked "$D/out" && echo "  PASS: a deploy whose output nobody reads still saves the name" || { echo "  FAIL: deploy | head -1"; cat "$D/out"; FAILED=1; }
+kill "$(cat "$D/pid")" 2>/dev/null
 [ $FAILED = 0 ] && echo "START ERRORS: ALL PASS" || { echo "START ERRORS: FAILED"; exit 1; }

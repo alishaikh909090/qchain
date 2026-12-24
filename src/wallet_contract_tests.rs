@@ -8,7 +8,7 @@ const MULTISIG: &[u8] = include_bytes!("../contracts/build/multisig.wasm");
 const TIMELOCK: &[u8] = include_bytes!("../contracts/build/timelock.wasm");
 const STANDARD: &[u8] = include_bytes!("../contracts/build/standard_token.wasm");
 
-fn args(addrs: &[&Address], nums: &[u64]) -> Vec<u8> {
+pub(super) fn args(addrs: &[&Address], nums: &[u64]) -> Vec<u8> {
     let mut v: Vec<u8> = addrs.iter().flat_map(|a| a.to_vec()).collect();
     nums.iter().for_each(|n| v.extend(u64le(*n)));
     v
@@ -16,11 +16,19 @@ fn args(addrs: &[&Address], nums: &[u64]) -> Vec<u8> {
 fn owners(need: u64, who: &[Address]) -> Vec<u8> {
     [u64le(need), who.concat()].concat()
 }
-fn num(b: &[u8]) -> u64 {
+pub(super) fn num(b: &[u8]) -> u64 {
     u64::from_le_bytes(b.try_into().unwrap())
 }
 /// The call fails with exactly this reason and leaves the contract's storage and coins as they were.
-fn refused(n: &mut Net, u: usize, t: &Address, method: &str, input: &[u8], coins: u64, why: &str) {
+pub(super) fn refused(
+    n: &mut Net,
+    u: usize,
+    t: &Address,
+    method: &str,
+    input: &[u8],
+    coins: u64,
+    why: &str,
+) {
     let before = n.c.state.v3.storage[t].clone();
     let had = n.c.state.acct(t).balance;
     let r = n.call(u, t, method, input, coins);
@@ -29,25 +37,25 @@ fn refused(n: &mut Net, u: usize, t: &Address, method: &str, input: &[u8], coins
     assert_eq!(n.c.state.v3.storage[t], before);
     assert_eq!(n.c.state.acct(t).balance, had);
 }
-fn pay(n: &mut Net, u: usize, to: &Address, amount: u64) {
+pub(super) fn pay(n: &mut Net, u: usize, to: &Address, amount: u64) {
     let tx = n.tx(u, TxKind::Transfer { to: *to, amount }, 1);
     assert!(n.block(&[tx]).is_empty());
 }
-fn done(n: &mut Net, u: usize, t: &Address, method: &str, input: &[u8]) -> Receipt {
+pub(super) fn done(n: &mut Net, u: usize, t: &Address, method: &str, input: &[u8]) -> Receipt {
     let r = n.call(u, t, method, input, 0);
     assert!(r.ok, "{method}: {}", r.error);
     r
 }
-fn token(n: &mut Net, supply: u64) -> Address {
+pub(super) fn token(n: &mut Net, supply: u64) -> Address {
     let init = [&args(&[], &[supply, 0, 0])[..], b"TOK Token"].concat();
     let (t, r) = n.deploy(0, STANDARD, &init);
     assert!(r.ok, "{}", r.error);
     t
 }
 /// xorshift: the same calls in every run
-struct Dice(u64);
+pub(super) struct Dice(pub(super) u64);
 impl Dice {
-    fn pick(&mut self, n: u64) -> u64 {
+    pub(super) fn pick(&mut self, n: u64) -> u64 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
@@ -653,7 +661,7 @@ fn clock(n: &mut Net) -> Address {
     t
 }
 /// Empty blocks until the next one has height `h`.
-fn until(n: &mut Net, h: u64) {
+pub(super) fn until(n: &mut Net, h: u64) {
     while n.c.height() + 1 < h {
         n.block(&[]);
     }

@@ -37,6 +37,7 @@ pub extern "C" fn init() {
 /// Input: amount (u64). Destroys the caller's own tokens.
 #[unsafe(no_mangle)]
 pub extern "C" fn burn() {
+    token::no_coins();
     let mut r = Reader::new();
     let amount = r.u64();
     r.done();
@@ -46,6 +47,7 @@ pub extern "C" fn burn() {
 /// Input: receiver (32 bytes), amount (u64). Owner only.
 #[unsafe(no_mangle)]
 pub extern "C" fn mint() {
+    token::no_coins();
     let mut r = Reader::new();
     let (to, amount) = (r.address(), r.u64());
     r.done();
@@ -64,6 +66,7 @@ pub extern "C" fn owner() {
 /// Input: the new owner (32 bytes), or nothing to give minting up for good. Owner only.
 #[unsafe(no_mangle)]
 pub extern "C" fn set_owner() {
+    token::no_coins();
     token::only_owner();
     let mut r = Reader::new();
     let new = if r.rest().is_empty() {

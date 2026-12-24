@@ -1,4 +1,4 @@
-# qchain: post-quantum proof-of-stake L1 prototype (v0.26.0)
+# qchain: post-quantum proof-of-stake L1 prototype (v0.27.0)
 
 > Research prototype. **Not audited, not production-ready.** Read `docs/SECURITY.md` for assumptions and known limitations before relying on anything here.
 
@@ -18,7 +18,7 @@ Docs: [`docs/WHITEPAPER.md`](docs/WHITEPAPER.md) (design) · [`docs/ARCHITECTURE
 ## Smart contracts (protocol 3, the rules of every new chain)
 Programs that live on the chain, written in Rust and compiled to WebAssembly. Every validator runs them
 in the same metered interpreter, so their results are final like any transfer.
-- Write: `contracts/` has the SDK and examples (a counter and an upgrade of it, a token, a piggy bank that holds real coins, a token faucet that calls the token, a multisig wallet, a time lock); tokens follow a written standard, `contracts/TOKEN_STANDARD.md`; guide in `contracts/README.md`
+- Write: `contracts/` has the SDK and examples (a counter and an upgrade of it, a token, a piggy bank that holds real coins, a token faucet that calls the token, a multisig wallet, a time lock, an escrow, an exchange, a collection of things that exist once); tokens and collections follow written standards, `contracts/TOKEN_STANDARD.md` and `contracts/NFT_STANDARD.md`; guide in `contracts/README.md`
 - Contracts call contracts: the callee sees the caller as sender, a failed callee is undone on its own, no re-entrancy, at most 8 deep
 - Upgrades: immutable by default; a contract deployed with an admin can get new code (same address, storage and coins, optional `migrate`), and the admin role can be handed over or given up for good (`qchain upgrade`, `qchain set-admin`)
 - Use: `qchain deploy`, `qchain call`, `qchain view` (free read), the wallet's Contracts tab, or the HTTP API (`/api/contract`, `/api/receipt`, `/api/view`); the explorer shows each contract's code, storage and calls

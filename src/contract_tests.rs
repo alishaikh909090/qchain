@@ -9,6 +9,8 @@ use std::sync::Arc;
 
 use crate::demo::CID;
 
+#[path = "market_contract_tests.rs"]
+mod market_contract_tests;
 #[path = "token_tests.rs"]
 mod token_tests;
 #[path = "wallet_contract_tests.rs"]
@@ -115,16 +117,19 @@ impl Net {
         self.receipt(&tx)
     }
     fn deploy(&mut self, u: usize, code: &[u8], input: &[u8]) -> (Address, Receipt) {
+        self.deploy_with(u, code, input, GAS)
+    }
+    fn deploy_with(&mut self, u: usize, code: &[u8], input: &[u8], gas: u64) -> (Address, Receipt) {
         let nonce = self.c.state.acct(&self.addr(u)).nonce;
         let tx = self.tx(
             u,
             TxKind::Deploy {
                 code: code.to_vec(),
                 input: input.to_vec(),
-                gas: GAS,
+                gas,
                 admin: None,
             },
-            vm::gas_fee(GAS),
+            vm::gas_fee(gas),
         );
         let r = self.run(tx);
         (vm::contract_address(&self.addr(u), nonce), r)

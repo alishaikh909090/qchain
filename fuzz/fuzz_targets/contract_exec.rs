@@ -10,6 +10,8 @@
 //!   - running the same transaction twice from the same state gives the same state root
 //!     (catches non-determinism, including any effect of the compiled-module cache).
 //!
+//! The first byte of the input chooses. 200 to 205: an escrow, which always holds exactly what its open deals are worth. 206 to 211: a
+//! collection, in which every item is in exactly one list. 212 to 219: an exchange of coins and a token, whose product no trade makes smaller.
 //! 220 to 229: a multisig of two people that a third one wants to rob, who must never change anything in it. 230 to 239: a time lock, which
 //! always holds exactly the coins its locks still owe. 240 or more: three people use a token of the standard (QTS-1); the balances always add up to the supply.
 #![no_main]
@@ -29,6 +31,9 @@ const DRIPPER: &[u8] = include_bytes!("../../contracts/build/dripper.wasm");
 const MULTISIG: &[u8] = include_bytes!("../../contracts/build/multisig.wasm");
 const TIMELOCK: &[u8] = include_bytes!("../../contracts/build/timelock.wasm");
 const STANDARD: &[u8] = include_bytes!("../../contracts/build/standard_token.wasm");
+const ESCROW: &[u8] = include_bytes!("../../contracts/build/escrow.wasm");
+const COLLECTION: &[u8] = include_bytes!("../../contracts/build/collection.wasm");
+const EXCHANGE: &[u8] = include_bytes!("../../contracts/build/exchange.wasm");
 const TOKEN_METHODS: &[&str] = &[
     "transfer", "approve", "transfer_from", "mint", "burn", "set_owner", "allowance", "name", "init",
 ];
@@ -49,6 +54,12 @@ struct Fixture {
     /// owned by the fourth and the fifth user, who must both agree; it has 5,000 coins
     multisig: Address,
     timelock: Address,
+    /// `with`, a second token that the users 4 to 6 have a million of each, and the three contracts below, which may take all of it
+    market: State,
+    coin: Address,
+    escrow: Address,
+    collection: Address,
+    exchange: Address,
 }
 
 fn tx(k: &Keypair, nonce: u64, kind: TxKind, fee: u64) -> Tx {
@@ -144,7 +155,38 @@ fn fixture() -> &'static Fixture {
         let timelock = vm::contract_address(&keys[5].address(), 2);
         let t = tx(&keys[5], 3, TxKind::Transfer { to: multisig, amount: 5_000 }, 1);
         apply_tx_sig_checked(&mut with, &t, CID, &keys[0].address(), 1).unwrap();
+        let mut market = with.clone();
+        let mut run = |user: usize, kind: TxKind| {
+            let nonce = market.acct(&keys[user].address()).nonce;
+            apply_tx_sig_checked(&mut market, &tx(&keys[user], nonce, kind, 3), CID, &keys[0].address(), 1).unwrap();
+            let r = market.v3.receipts.last().unwrap();
+            assert!(r.ok, "{}", r.error);
+            vm::contract_address(&keys[user].address(), nonce)
+        };
+        let deploy = |code: &[u8], input: Vec<u8>| TxKind::Deploy { code: code.to_vec(), input, gas: 3_000_000, admin: None };
+        let call = |to: Address, method: &str, input: Vec<u8>, amount| TxKind::Call {
+            contract: to, method: method.into(), input, amount, gas: 3_000_000,
+        };
+        let nums = |n: &[u64]| n.iter().flat_map(|n| n.to_le_bytes()).collect::<Vec<u8>>();
+        let coin = run(5, deploy(STANDARD, [nums(&[3_000_000, 0, 0]), b"MKT Market".to_vec()].concat()));
+        let escrow = run(5, deploy(ESCROW, vec![]));
+        let collection = run(5, deploy(COLLECTION, [nums(&[12]), b"ONE Things".to_vec()].concat()));
+        let exchange = run(5, deploy(EXCHANGE, [&[0; 32], &coin[..], b"LP Pool"].concat()));
+        for u in 3..5 {
+            run(5, call(coin, "transfer", [&keys[u].address()[..], &nums(&[1_000_000])].concat(), 0));
+        }
+        for u in 3..6 {
+            for c in [escrow, exchange] {
+                run(u, call(coin, "approve", [&c[..], &nums(&[0, u64::MAX])].concat(), 0));
+            }
+        }
+        run(5, call(exchange, "add", nums(&[3_000, 9_000, 0, u64::MAX]), 3_000));
         Fixture {
+            market,
+            coin,
+            escrow,
+            collection,
+            exchange,
             keys,
             state,
             with,
@@ -299,6 +341,141 @@ fn timelock(f: &Fixture, mut r: R) {
     }
 }
 
+fn number(v: &[u8]) -> u64 {
+    u64::from_le_bytes(v.try_into().unwrap())
+}
+/// Calls one of the contracts of `market` as one of three users; `m & 0x80` replaces the input by anything.
+#[allow(clippy::too_many_arguments)]
+fn deal(f: &Fixture, s: &mut State, r: &mut R, m: u8, n: u8, user: usize, to: Address, method: &str, mut input: Vec<u8>, amount: u64, height: u64) {
+    if m & 0x80 != 0 {
+        input = r.take(n as usize % 200).to_vec();
+    }
+    let amount = amount + (n == 7) as u64; // coins by mistake, or one too many
+    let kind = TxKind::Call { contract: to, method: method.into(), input, amount, gas: 2_000_000 };
+    let user = &f.keys[user];
+    let nonce = s.acct(&user.address()).nonce;
+    check_at(f, s, &tx(user, nonce, kind, 2), height);
+}
+fn held(f: &Fixture, s: &State, who: &Address) -> u64 {
+    number(&view(s, &f.coin, "balance_of", who.to_vec()))
+}
+
+fn escrow(f: &Fixture, mut r: R) {
+    let mut s = f.market.clone();
+    let mut height = 2u64;
+    while let (Some(m), Some(p), Some(n)) = (r.u8(), r.u8(), r.u8()) {
+        let who = 3 + p as usize % 3;
+        height += (p >> 6) as u64;
+        let id = (n as u64 % 8).to_le_bytes().to_vec();
+        let mut amount = 0;
+        let (method, input) = match m & 0x7f {
+            0..30 => {
+                let (what, x) = if m & 1 == 0 { ([0; 32], 1 + n as u64 * 9) } else { (f.coin, 1 + n as u64 * 70) };
+                amount = if m & 1 == 0 { x } else { 0 };
+                let (b, c) = if p & 0x20 == 0 { (1, 2) } else { (2, 1) };
+                let other = |i: usize| f.keys[3 + (who - 3 + i) % 3].address();
+                let end = (height + n as u64 % 9).to_le_bytes();
+                let judge = (p as u64 >> 2 & 7).to_le_bytes();
+                ("open", [&what[..], &x.to_le_bytes(), &other(b), &other(c), &[7; 32], &end, &judge].concat())
+            }
+            30..60 => {
+                let mut seen = view(&s, &f.escrow, "deal", id.clone());
+                seen.resize(32, 0);
+                ("accept", [id, seen].concat())
+            }
+            60..64 => ("cancel", id),
+            64..70 => ("release", id),
+            70..76 => ("refund", id),
+            76..100 => ("dispute", id),
+            100..115 => ("decide", [id, (n as u64 * 5).to_le_bytes().to_vec()].concat()),
+            _ => ("claim", id),
+        };
+        let before = s.v3.storage.get(&f.escrow).unwrap_or_default();
+        deal(f, &mut s, &mut r, m, n, who, f.escrow, method, input, amount, height);
+        let after = s.v3.storage.get(&f.escrow).unwrap_or_default();
+        let me = f.keys[who].address();
+        let mut worth = [0u64; 2];
+        for (_, v) in after.iter().filter(|(k, _)| k.starts_with(b"d:")) {
+            worth[(v[..32] != [0; 32]) as usize] += number(&v[160..168]);
+        }
+        assert_eq!([s.acct(&f.escrow).balance, held(f, &s, &f.escrow)], worth, "holds something else than its deals");
+        for (k, v) in before.iter().filter(|(k, _)| k.starts_with(b"d:")) {
+            // a deal changes only by the people in it
+            assert!(after.get(k) == Some(v.to_vec()) || v[32..128].chunks(32).any(|a| a == me), "a stranger was served");
+        }
+    }
+}
+
+fn collection(f: &Fixture, mut r: R) {
+    let mut s = f.market.clone();
+    while let (Some(m), Some(p), Some(n)) = (r.u8(), r.u8(), r.u8()) {
+        let who = |i: u8| f.keys[3 + i as usize % 3].address();
+        let (a, b, id) = (who(p >> 2), who(p >> 4), (n as u64 % 16).to_le_bytes());
+        let (method, input) = match m & 0x7f {
+            0..30 => ("mint", [&a[..], &[n; 32], &b"xxxxxxxxxxxxxxx"[..n as usize % 16]].concat()),
+            30..60 => ("transfer", [&a[..], &id].concat()),
+            60..85 => ("approve", [&a[..], &id].concat()),
+            85..115 => ("transfer_from", [&a[..], &b, &id].concat()),
+            115..126 => ("burn", id.to_vec()),
+            _ => ("set_owner", a.to_vec()),
+        };
+        deal(f, &mut s, &mut r, m, n, 3 + p as usize % 3, f.collection, method, input, 0, 2);
+        let st = s.v3.storage.get(&f.collection).unwrap_or_default();
+        let one = |k: Vec<u8>| st.get(&k).map(|v| v.to_vec());
+        let mut items = 0;
+        for (k, v) in st.iter().filter(|(k, _)| k.starts_with(b"i:")) {
+            let place = [b"l:", &v[..32], &number(&v[32..]).to_be_bytes()].concat();
+            assert_eq!(number(&one(place).unwrap()).to_be_bytes(), k[2..], "an item is not where it says");
+            assert!(one([b"c:", &k[2..]].concat()).is_some());
+            items += 1;
+        }
+        let sum = |p: &[u8]| st.iter().filter(|(k, _)| k.starts_with(p)).count() as u64;
+        let counts: u64 = st.iter().filter(|(k, _)| k.starts_with(b"n:")).map(|(_, v)| number(&v)).sum();
+        assert_eq!([sum(b"l:"), sum(b"c:"), counts], [items; 3], "lists and items differ");
+        assert_eq!(number(&view(&s, &f.collection, "total_supply", vec![])), items);
+        assert!(number(&view(&s, &f.collection, "made", vec![])) <= 12);
+        assert_eq!(s.acct(&f.collection).balance, 0, "coins are lost in it");
+    }
+}
+
+fn exchange(f: &Fixture, mut r: R) {
+    let mut s = f.market.clone();
+    let pool = |s: &State| {
+        let v = view(s, &f.exchange, "pool", vec![]);
+        [64, 72, 80].map(|i| number(&v[i..i + 8]) as u128)
+    };
+    while let (Some(m), Some(p), Some(n)) = (r.u8(), r.u8(), r.u8()) {
+        let size = |n: u8| (n as u64 & 31) << (n >> 5); // up to 3,968
+        let nums = |n: &[u64]| n.iter().flat_map(|n| n.to_le_bytes()).collect::<Vec<u8>>();
+        let user = 3 + p as usize % 3;
+        let me = f.keys[user].address();
+        let least = if p & 0x40 == 0 { 0 } else { p as u64 };
+        let until = if p & 0x20 == 0 { u64::MAX } else { p as u64 & 3 };
+        let (method, input, amount) = match m & 0x7f {
+            0..35 => ("add", nums(&[size(n), size(p.wrapping_mul(m)), least, until]), size(n)),
+            35..60 => {
+                let mine = number(&view(&s, &f.exchange, "balance_of", me.to_vec()));
+                let x = if n > 200 { mine } else { mine / 200 * n as u64 };
+                ("take_out", nums(&[x, least, 0, until]), 0)
+            }
+            60..95 => ("swap", nums(&[0, size(n), least, until]), size(n)),
+            95..124 => ("swap", nums(&[1, size(n) * 3, least, until]), 0),
+            _ => ("transfer", [&f.keys[3 + n as usize % 3].address()[..], &nums(&[n as u64])].concat(), 0),
+        };
+        let was = pool(&s);
+        deal(f, &mut s, &mut r, m, n, user, f.exchange, method, input, amount, 2);
+        let is = pool(&s);
+        assert_eq!([s.acct(&f.exchange).balance, held(f, &s, &f.exchange)].map(u128::from), [is[0], is[1]], "holds something else than the pool");
+        if method == "swap" {
+            assert!(is[2] == was[2] && is[0] * is[1] >= was[0] * was[1], "a trade took from the pool");
+        }
+        for i in 0..2 {
+            assert!(is[i] * was[2] >= was[i] * is[2] || method == "swap", "a share is worth less than before");
+        }
+        assert!(is[2] >= 1_000 && is[0] > 0 && is[1] > 0);
+    }
+}
+
 fn standard(f: &Fixture, mut r: R) {
     let mut s = f.with.clone();
     while let (Some(m), Some(p), Some(n)) = (r.u8(), r.u8(), r.u8()) {
@@ -349,6 +526,9 @@ fuzz_target!(|data: &[u8]| {
     let mut r = R(data);
     let Some(mode) = r.u8() else { return };
     match mode {
+        200..206 => return escrow(f, r),
+        206..212 => return collection(f, r),
+        212..220 => return exchange(f, r),
         220..230 => return multisig(f, r),
         230..240 => return timelock(f, r),
         240.. => return standard(f, r),

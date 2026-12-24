@@ -36,7 +36,8 @@ The bookkeeping is in the crate `contracts/token` (`qchain-token`); `contracts/e
 
 A call that cannot be done fails as a whole (`abort`) and changes nothing. These must fail: an amount of 0 in `transfer` and
 `transfer_from`, more than the balance, more than the allowance, a receiver of all zeros, the token contract itself as a receiver,
-input that is too short or too long.
+input that is too short or too long, coins sent with the call (since v0.27.0; in tokens built before, such coins
+stay in the contract for ever).
 
 Why `approve` asks for the allowance now: elsewhere, someone who lowers an allowance from 100 to 50 can lose 150, if the spender takes
 the 100 just before. Here the second `approve` then fails. There is no unlimited allowance.
@@ -98,7 +99,7 @@ pub extern "C" fn init() {
 
 ## What it costs
 
-Measured with `standard_token` (8.4 KB): `transfer` 218,000 gas, `approve` 193,000, `transfer_from` 249,000, deploy 1.1 million. So one coin pays for
+Measured with `standard_token` (8.4 KB): `transfer` 220,000 gas, `approve` 196,000, `transfer_from` 252,000, deploy 1.1 million. So one coin pays for
 a transfer (1,000,000 gas). Every call also pays 16 gas per byte of the contract's code.
 
 ## What a node knows

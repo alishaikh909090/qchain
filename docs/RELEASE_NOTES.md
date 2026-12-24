@@ -1,5 +1,26 @@
 # Release notes
 
+## v0.27.0 — dealing with strangers: escrow, exchange, and things that exist once (no protocol change)
+
+Not audited. Consensus rules, gas, block encoding and wire messages are unchanged, so it works on today's chains and nodes run in one network with v0.19.2 and
+later. No migration is needed from v0.21 or later.
+
+- **Escrow** (contracts/README.md): a buyer pays in, a seller delivers, an arbiter decides if they do not agree. The seller agrees to the digest of exactly this deal.
+  Whoever does nothing loses the right to object, so no deal can be stuck.
+- **Exchange:** a pool of two tokens, or of coins and a token, where anybody can change one into the other. 0.3 % stays for those who filled it; their shares are tokens
+  of the standard. No owner. Every order names the least it accepts and the last block it is good for.
+- **Collections of things that exist once (NFTs)**, with a standard, QNS-1 (contracts/NFT_STANDARD.md), the crate `contracts/nft` and the example `collection`. An item is a hash and a
+  link; a permission is for one item and one move. A number fixed at the start limits how many can ever be made.
+- **F59 (Low, example contracts):** coins sent by hand along with a method of a QTS-1 token stayed in the token for ever. Such a call fails now, and the coins go back. Tokens
+  deployed before keep their code. The wallet never sent coins that way.
+- **Nobody reading the output stops nothing any more.** `qchain deploy … | grep -q` could end with a Rust panic before it had saved the contract's name, and a node ended together with
+  the program that read its log. Found because `tests/token_index.sh` failed once; `tests/start_errors.sh` checks both now, and v0.26.0 fails there.
+- The wallet and explorer have no pages for the three new contracts yet: use the Contracts tab or the commands.
+- Tests: `src/market_contract_tests.rs` has every refusal, the known ways to cheat, and 2,100 random calls against models. Of 33 bugs planted in the contracts one at a
+  time all were found by it; one of them only after a test had been made stricter. Three new modes in the fuzz target `contract_exec` (1,444 executions in 8 minutes, 0 crashes).
+  Three new sections in `testnet-contracts.sh`.
+- The other seven example contracts are byte for byte the same.
+
 ## v0.26.0 — shared wallets and time locks (no protocol change)
 
 Not audited. Consensus rules, gas, block encoding and wire messages are unchanged, so it works on today's chains and nodes run in one network with v0.19.2 and

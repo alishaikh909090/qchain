@@ -7,10 +7,12 @@
 #![no_std]
 extern crate alloc;
 
+pub mod keep;
+
 use alloc::vec::Vec;
 use qchain_sdk::{
     Address, Reader, abort, caller, emit, get, get_u64, remove, require, ret, self_address, set,
-    set_u64,
+    set_u64, value,
 };
 
 /// What `standard` returns. A wallet asks for it before it treats a contract as a token.
@@ -145,6 +147,11 @@ pub fn only_owner() {
     require(owner() == Some(caller()), "only the owner can do this");
 }
 
+/// Coins sent with a call that has no use for them would stay in the contract for ever.
+pub fn no_coins() {
+    require(value() == 0, "this call takes no coins");
+}
+
 // ---- the methods of the standard; `standard_token!()` exports them ----
 
 pub fn m_standard() {
@@ -163,6 +170,7 @@ pub fn m_balance_of() {
     ret(&balance(&a).to_le_bytes());
 }
 pub fn m_transfer() {
+    no_coins();
     let mut r = Reader::new();
     let (to, amount) = (r.address(), r.u64());
     r.done();
@@ -177,6 +185,7 @@ pub fn m_allowance() {
 /// The current allowance is part of the call: if the spender used some of it in the meantime, nothing changes. With the usual
 /// approve(spender, amount) a spender who is fast enough takes the old amount and then the new one.
 pub fn m_approve() {
+    no_coins();
     let mut r = Reader::new();
     let (spender, now, amount) = (r.address(), r.u64(), r.u64());
     r.done();
@@ -190,6 +199,7 @@ pub fn m_approve() {
     event(b"Approval", &me, &spender, amount);
 }
 pub fn m_transfer_from() {
+    no_coins();
     let mut r = Reader::new();
     let (from, to, amount) = (r.address(), r.address(), r.u64());
     r.done();

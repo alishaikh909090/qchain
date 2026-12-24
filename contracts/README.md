@@ -73,8 +73,9 @@ pub extern "C" fn increment() {             // a method: takes and returns nothi
 Examples in `examples/`: **counter**, **token** (fixed-supply fungible token: `transfer`,
 `balance_of`, `name`, `total_supply`), **piggybank** (holds real coins: `deposit` with coins
 attached, `withdraw` your own), **dripper** (a token faucet that calls the token),
-**counter_v2** (an upgrade of counter), **standard_token** (a token of the standard), **multisig** (a wallet several people own together) and
-**timelock** (coins or tokens somebody gets later).
+**counter_v2** (an upgrade of counter), **standard_token** (a token of the standard), **multisig** (a wallet several people own together),
+**timelock** (coins or tokens somebody gets later), **escrow** (buying from a stranger), **collection** (things that exist once) and **exchange** (one
+token for another).
 
 **To make a token, start from `standard_token`**, not from `token`: it follows QTS-1 ([TOKEN_STANDARD.md](TOKEN_STANDARD.md)), so the
 wallet and the explorer show and send it like coins. The crate `token/` has the bookkeeping for tokens with rules of their own.
@@ -121,11 +122,68 @@ receiver, three block heights and whether the lock can be cancelled:
 Gas with these builds: multisig propose, approve and execute 230,000 to 260,000 each; time lock `lock_coins` 312,000, `claim` 261,000, `lock_tokens` 891,000,
 claim of tokens 465,000. Tests: `src/wallet_contract_tests.rs` (every refusal, 1,000 and 500 random calls against models).
 
+A contract of your own that takes in and pays out other people's coins or tokens: `qchain_token::keep` has the few functions for it that these use.
+
+## Escrow: buying from a stranger
+
+The buyer pays into the contract, the seller delivers, and an arbiter both of them trust decides if they do not agree. One `escrow` contract serves everybody.
+
+    qchain call ... --from alice --contract escrow --method open --amount 500 --arg hex:<64 zeros> --arg u64:500 \
+                --arg addr:bob --arg addr:carol --arg hex:<sha3-256 of the agreement> --arg u64:<deadline> --arg u64:<judge>
+    qchain view ... --contract escrow --method deal --arg u64:0            # the first 32 bytes are its digest
+    qchain call ... --from bob --contract escrow --method accept --arg u64:0 --arg hex:<digest>
+    qchain call ... --from alice --contract escrow --method release --arg u64:0
+
+The first value is what is paid: zeros for coins, or a token's address (`approve` the escrow at the token first, no `--amount`).
+
+| What happens | Who | Method |
+|---|---|---|
+| nobody has agreed yet | buyer | `cancel`: everything back |
+| the seller agrees, to exactly this deal | seller | `accept` |
+| delivered, all is well | buyer | `release`: all to the seller |
+| the seller cannot deliver | seller | `refund`: all back, at any time |
+| the buyer says nothing until block `deadline` | seller | `claim`: all to the seller |
+| the buyer objects before `deadline` | buyer | `dispute` |
+| … the arbiter decides within `judge` blocks | arbiter | `decide`: so much to the seller, the rest to the buyer |
+| … the arbiter says nothing | buyer | `claim`: all back |
+
+- So no deal can be stuck: whoever does nothing loses the right to object.
+- **The seller must look at the arbiter before accepting.** Nothing stops a buyer from naming a friend, or an address of their own.
+- **The buyer must object in time.** Heights are not dates (see the time lock), and anybody can make a quiet chain fast by using it. Count a block as one second
+  when choosing `deadline` and `judge`.
+- `deals_of` lists the ids of an address. Never send coins to it with an ordinary payment.
+
+## Exchange: one token for another
+
+An `exchange` is a pool of two tokens, or of coins and a token. Anybody can change one into the other at any time; the price is what lies in the pool. 0.3 % of what
+is paid in stays there, for those who filled it. Their shares are tokens of the standard, so the wallet shows them. There is no owner and no switch.
+
+    qchain deploy ... --wasm build/exchange.wasm --arg hex:<64 zeros> --arg hex:<token> --arg "str:LP Rupi Pool" --name pool
+    qchain call   ... --from alice --contract pool --method add  --amount 10000 --arg u64:10000 --arg u64:50000 --arg u64:0 --arg u64:<last block>
+    qchain view   ... --contract pool --method quote --arg u64:0 --arg u64:1000
+    qchain call   ... --from bob   --contract pool --method swap --amount 1000 --arg u64:0 --arg u64:1000 --arg u64:<least> --arg u64:<last block>
+    qchain call   ... --from alice --contract pool --method take_out --arg u64:<shares> --arg u64:0 --arg u64:0 --arg u64:<last block>
+
+- **Always name the least you accept.** Between asking and buying somebody else can buy, and who proposes the block chooses the order in it. With `least` 0 you accept any price.
+- The first `add` sets the price. If it is wrong, others take the difference. 1,000 shares of it belong to nobody for ever, so that nobody can make a single share so expensive that later ones
+  lose by rounding.
+- A trade moves the price: the larger it is compared with the pool, the worse. `quote` includes that and the 0.3 %.
+- **Filling a pool is not a savings account.** Its owner ends up with more of what got cheaper; if prices move far that costs more than the fees bring in.
+- **A pool is as good as its worse token.** One that lies, or whose admin changes it, can empty its own pool (not others). Look at the token's page first.
+- Never send coins or tokens to it with an ordinary payment: they do not move the price and nobody can take them out.
+
+Gas with these builds: escrow `open` 443,000 (tokens: 1,030,000), `accept`, `dispute`, `decide` 260,000 to 280,000, `release` of tokens 459,000; exchange deploy 1.87 million, `add`
+1,036,000, `swap` 551,000 with coins and 936,000 with tokens, `take_out` 630,000. Tests: `src/market_contract_tests.rs` (every refusal; 900 and 600 random calls against models).
+
+## Things that exist once
+
+`collection` keeps pictures, tickets or certificates: [NFT_STANDARD.md](NFT_STANDARD.md). The crate `nft/` has the bookkeeping for collections with rules of their own.
+
 ## Building
 
     rustup target add wasm32-unknown-unknown
     ./build.sh            # writes build/counter.wasm, counter_v2.wasm, token.wasm, piggybank.wasm, dripper.wasm, standard_token.wasm,
-                          # multisig.wasm, timelock.wasm
+                          # multisig.wasm, timelock.wasm, escrow.wasm, collection.wasm, exchange.wasm
 
 Without the wasm target, `build.sh` compiles Rust's core library from source instead (needs the
 `rust-src` component). The `.wasm` files in `build/` are the ones the tests and `qchain selftest` use.

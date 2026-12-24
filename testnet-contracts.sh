@@ -2,7 +2,8 @@
 # Live smart contracts (protocol 3) on a 4-validator network: deploy a token, move tokens, read
 # them for free, see a failing call keep only its fee, park real coins in a contract and take them
 # back, let one contract call another, upgrade a contract as its admin, and check every node
-# computed the same state (they would stop finalizing otherwise).
+# computed the same state (they would stop finalizing otherwise). Then a standard token, a multisig, a time lock,
+# an escrow, a collection of things that exist once, and an exchange.
 # blocks every second even when idle, as these checks were written for (v0.20 default: 30 s idle)
 export QCHAIN_IDLE_BLOCK_MS=${QCHAIN_IDLE_BLOCK_MS:-1000}
 set -u
@@ -124,7 +125,44 @@ o=$(C bob lock claim --arg u64:0); echo "$o" | grep -q "nothing can be taken yet
 while [ $(curl -s http://$(H 0)/api/status | grep -o '"height":[0-9]*' | cut -d: -f2) -lt $e ]; do sleep 1; done
 b1=$(bal bob); C bob lock claim --arg u64:0 | grep -E "SUCCEEDED|FAILED"; [ $(( $(bal bob) - b1 )) = 298 ] && ok "from block $e on: 300, less the fee of 2" || bad "bob got $(( $(bal bob) - b1 ))"
 
-hr "11. every validator agrees (same height, same state root)"
+hr "11. an escrow: alice buys from bob, val2 decides if they do not agree"
+NONE=$(printf '0%.0s' $(seq 64)); FAR=$(( $(curl -s http://$(H 0)/api/status | grep -o '"height":[0-9]*' | cut -d: -f2) + 5000 ))
+$B deploy --dir $D --node $(N 0) --from alice --wasm $W/escrow.wasm --name escrow | grep -E "SUCCEEDED|FAILED"
+buy() { C alice escrow open --amount 500 --arg hex:$NONE --arg u64:500 --arg addr:bob --arg addr:val2 --arg hex:$(printf '%064d' 7) --arg u64:$FAR --arg u64:1000; }
+digest() { $B view --dir $D --node $(N 2) --contract escrow --method deal --arg u64:$1 | grep -oE '[0-9a-f]{64,}' | head -1 | cut -c1-64; }
+buy | grep -E "SUCCEEDED|FAILED"
+o=$(C alice escrow release --arg u64:0); echo "$o" | grep -q "the seller has not accepted it" && ok "nothing is paid before bob agrees" || bad "paid early: $o"
+C bob escrow accept --arg u64:0 --arg hex:$(digest 0) | grep -E "SUCCEEDED|FAILED"
+o=$(C alice escrow cancel --arg u64:0); echo "$o" | grep -q "the seller has accepted it" && ok "alice cannot take it back any more" || bad "taken back: $o"
+o=$(C bob escrow claim --arg u64:0); echo "$o" | grep -q "the buyer still has time" && ok "bob cannot take it either" || bad "taken: $o"
+b1=$(bal bob); C alice escrow release --arg u64:0 | grep -E "SUCCEEDED|FAILED"; [ $(( $(bal bob) - b1 )) = 500 ] && ok "alice is satisfied: bob has his 500" || bad "bob got $(( $(bal bob) - b1 ))"
+buy | grep -E "SUCCEEDED|FAILED"; C bob escrow accept --arg u64:1 --arg hex:$(digest 1) | grep -E "SUCCEEDED|FAILED"
+C alice escrow dispute --arg u64:1 | grep -E "SUCCEEDED|FAILED"
+o=$(C bob escrow decide --arg u64:1 --arg u64:500); echo "$o" | grep -q "only the arbiter can do this" && ok "bob cannot decide for himself" || bad "bob decided: $o"
+b1=$(bal bob); a1=$(bal alice); C val2 escrow decide --arg u64:1 --arg u64:200 | grep -E "SUCCEEDED|FAILED"
+[ "$(( $(bal bob) - b1 )) $(( $(bal alice) - a1 ))" = "200 300" ] && ok "the arbiter splits it: 200 for bob, 300 back to alice" || bad "split $(( $(bal bob) - b1 )) $(( $(bal alice) - a1 ))"
+
+hr "12. a collection: things that exist once"
+$B deploy --dir $D --node $(N 0) --from alice --wasm $W/collection.wasm --arg u64:2 --arg "str:BIRD Two Birds" --name birds | grep -E "SUCCEEDED|FAILED"
+C alice birds mint --arg addr:bob --arg hex:$(printf '%064d' 1) --arg str:https://example.org/1.png | grep -E "SUCCEEDED|FAILED"
+o=$(C bob birds mint --arg addr:bob --arg hex:$(printf '%064d' 2)); echo "$o" | grep -q "only the owner can do this" && ok "bob cannot make one" || bad "bob made one: $o"
+o=$(C alice birds transfer --arg addr:alice --arg u64:0); echo "$o" | grep -q "it belongs to somebody else" && ok "alice cannot take bob's, although she made it" || bad "taken: $o"
+C bob birds transfer --arg addr:alice --arg u64:0 | grep -E "SUCCEEDED|FAILED"
+C alice birds mint --arg addr:bob --arg hex:$(printf '%064d' 2) | grep -E "SUCCEEDED|FAILED"
+o=$(C alice birds mint --arg addr:bob --arg hex:$(printf '%064d' 3)); echo "$o" | grep -q "all items of this collection were made" && ok "two were promised, there is no third" || bad "a third: $o"
+
+hr "13. an exchange: coins against the token of section 8"
+TOK=$(cat $D/contracts/rupi)
+$B deploy --dir $D --node $(N 0) --from alice --wasm $W/exchange.wasm --arg hex:$NONE --arg hex:$TOK --arg "str:LP Rupi Pool" --name swap | grep -E "SUCCEEDED|FAILED"
+C alice rupi approve --arg addr:$(cat $D/contracts/swap) --arg u64:0 --arg u64:50000 | grep -E "SUCCEEDED|FAILED"
+C alice swap add --amount 10000 --arg u64:10000 --arg u64:50000 --arg u64:0 --arg u64:$FAR | grep -E "SUCCEEDED|FAILED"
+R() { $B view --dir $D --node $(N 1) --contract rupi --method balance_of --arg addr:$1 | sed -n 's/.*u64: \([0-9]*\).*/\1/p' | head -1; }
+o=$(C bob swap swap --amount 1000 --arg u64:0 --arg u64:1000 --arg u64:4534 --arg u64:$FAR); echo "$o" | grep -q "less than you asked for" && ok "bob names the least he accepts, and it is kept" || bad "sold for less: $o"
+t1=$(R bob); C bob swap swap --amount 1000 --arg u64:0 --arg u64:1000 --arg u64:4533 --arg u64:$FAR | grep -E "SUCCEEDED|FAILED"
+[ $(( $(R bob) - t1 )) = 4533 ] && ok "1,000 coins bought 45.33 RUPI" || bad "bob got $(( $(R bob) - t1 ))"
+o=$($B view --dir $D --node $(N 3) --contract swap --method quote --arg u64:0 --arg u64:1000); echo "$o" | grep -q "u64: 3778" && ok "the next 1,000 would buy less: 37.78" || bad "quote: $o"
+
+hr "14. every validator agrees (same height, same state root)"
 sleep 3
 for i in 0 1 2 3; do $B status --dir $D --node $(N $i); done | tee $D/st.txt
 [ $(awk '{print $3}' $D/st.txt | sort -u | wc -l) -le 2 ] && ok "all nodes finalizing together" || bad "nodes diverged"

@@ -1,4 +1,4 @@
-# qchain architecture (v0.26.0)
+# qchain architecture (v0.27.0)
 
 ## 1. Source map
 
@@ -8,7 +8,7 @@
 | `src/chain.rs` | Ledger: accounts, transactions, staking/slashing/delegation state machine, block and certificate validation (`validate_proposal`, `check_votes`), vote/proposal/evidence signing bytes |
 | `src/vm.rs` | Smart contracts (protocol 3): wasmi engine configuration, host functions, gas, limits, receipts; `apply_contract_tx` in `chain.rs` applies the results |
 | `src/smt.rs` | Merkle crit-bit tree and `TMap` (a map that keeps its tree up to date as it changes): the protocol-3 state root |
-| `contracts/` | Contract SDK (`qchain-sdk`, no_std Rust), the token standard (`TOKEN_STANDARD.md`, crate `qchain-token`), example contracts and their committed `.wasm` builds |
+| `contracts/` | Contract SDK (`qchain-sdk`, no_std Rust), the standards for tokens and for things that exist once (`TOKEN_STANDARD.md`, `NFT_STANDARD.md`, crates `qchain-token` and `qchain-nft`), example contracts and their committed `.wasm` builds |
 | `src/consensus.rs` | **Pure** Tendermint-style state machine (`Engine`). No clock, network, disk or signatures; events in, `Action`s out |
 | `src/consensus/tests.rs` | Unit tests + deterministic adversarial simulation of the engine |
 | `src/node.rs` | Node: the adapter around the engine (signing, persistence, timers, gossip), mempool, sync, peer management, storage, HTTP API bridge |
@@ -21,7 +21,7 @@
 | `src/keystore.rs` | Encrypted key files (Argon2id, ChaCha20-Poly1305) |
 | `src/spv.rs` | Proof that a Bitcoin transaction is confirmed: merkle proof, header chain, work |
 | `src/demo.rs` | Offline scenario suite (`qchain selftest`) and the integration-style `cargo test` cases |
-| `src/contract_tests.rs`, `src/token_tests.rs`, `src/wallet_contract_tests.rs` | Contracts end to end through blocks, hostile WebAssembly, limits, pinned gas costs; the token standard, multisig and time lock against models |
+| `src/contract_tests.rs`, `src/token_tests.rs`, `src/wallet_contract_tests.rs`, `src/market_contract_tests.rs` | Contracts end to end through blocks, hostile WebAssembly, limits, pinned gas costs; the token standard, multisig, time lock, escrow, collection and exchange against models |
 | `src/tokens.rs` | What the API says about tokens: movements read from receipts, names and balances asked of the contracts. Not consensus |
 | `src/kat.rs`, `src/vectors.rs` | NIST and RFC known-answer tests; the conformance vectors in `docs/test-vectors.json` |
 
