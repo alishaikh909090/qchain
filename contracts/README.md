@@ -73,15 +73,56 @@ pub extern "C" fn increment() {             // a method: takes and returns nothi
 Examples in `examples/`: **counter**, **token** (fixed-supply fungible token: `transfer`,
 `balance_of`, `name`, `total_supply`), **piggybank** (holds real coins: `deposit` with coins
 attached, `withdraw` your own), **dripper** (a token faucet that calls the token),
-**counter_v2** (an upgrade of counter) and **standard_token** (a token of the standard).
+**counter_v2** (an upgrade of counter), **standard_token** (a token of the standard), **multisig** (a wallet several people own together) and
+**timelock** (coins or tokens somebody gets later).
 
 **To make a token, start from `standard_token`**, not from `token`: it follows QTS-1 ([TOKEN_STANDARD.md](TOKEN_STANDARD.md)), so the
 wallet and the explorer show and send it like coins. The crate `token/` has the bookkeeping for tokens with rules of their own.
 
+## Multisig: a wallet of several people
+
+`multisig` pays only when enough of its owners agree, for example 2 of 3: one stolen or lost key is then not the end.
+
+    qchain deploy --dir net --node 127.0.0.1:9100 --from alice --wasm build/multisig.wasm --name safe \
+                  --arg u64:2 --arg addr:alice --arg addr:bob --arg addr:carol
+    qchain send   ... --from alice --to <its address> --amount 900              # it gets coins like any address
+    qchain call   ... --from alice --contract safe --method propose_pay --arg addr:dave --arg u64:700      # returns the id
+    qchain view   ... --contract safe --method proposal --arg u64:0             # look at it; the first 32 bytes are its digest
+    qchain call   ... --from bob --contract safe --method approve --arg u64:0 --arg hex:<digest>
+    qchain call   ... --from bob --contract safe --method execute --arg u64:0
+
+- `propose_call` calls any contract as the multisig: address, coins to send along, length of the method's name, name, input. A token payment is
+  `--arg addr:<token> --arg u64:0 --arg u64:8 --arg str:transfer --arg addr:<to> --arg u64:<amount>`.
+- `propose_owners` replaces the owners and the number that must agree. After it, every other open proposal is void.
+- `approve` names the digest, a hash of exactly what will be done. Compute or compare it yourself if you do not trust the node you ask: with a wrong one the
+  chain refuses. `revoke` takes an approval back. A proposal that cannot be carried out stays open and unchanged. Proposals do not expire.
+- **Deploy it without `--admin`.** An admin could replace the code and take everything; `GET /api/contract/<address>` shows whether there is one.
+- If so many owners lose their keys that too few are left, the money is gone. 2 of 3 survives one loss, 2 of 2 none.
+
+## Time lock: coins or tokens for later
+
+One `timelock` contract serves everybody. `lock_coins` (send the coins with the call) and `lock_tokens` (`approve` it at the token first) take the
+receiver, three block heights and whether the lock can be cancelled:
+
+    qchain call ... --from alice --contract lock --method lock_coins --amount 1000 \
+                --arg addr:bob --arg u64:<start> --arg u64:<cliff> --arg u64:<end> --arg u64:0
+    qchain call ... --from bob --contract lock --method claim --arg u64:<id>
+
+- From `start` to `end` it grows evenly, but nothing can be taken before `cliff`. All three the same: everything at that block.
+- A cancellable lock (last value 1): who made it can take back what has not grown yet; what has grown stays for the receiver.
+- `lock` shows one, `locks_of` the ids of an address (address, number of the first one).
+- **Heights are not dates.** A contract cannot ask for the time yet (docs/ROADMAP.md, part B). A quiet chain makes a block every 30 s and a busy one every second,
+  so 100,000 blocks are something between one day and five weeks. Do not use it for a promise with a date.
+- **Never send coins to it with an ordinary payment:** nobody could take them out again.
+
+Gas with these builds: multisig propose, approve and execute 230,000 to 260,000 each; time lock `lock_coins` 312,000, `claim` 261,000, `lock_tokens` 891,000,
+claim of tokens 465,000. Tests: `src/wallet_contract_tests.rs` (every refusal, 1,000 and 500 random calls against models).
+
 ## Building
 
     rustup target add wasm32-unknown-unknown
-    ./build.sh            # writes build/counter.wasm, counter_v2.wasm, token.wasm, piggybank.wasm, dripper.wasm, standard_token.wasm
+    ./build.sh            # writes build/counter.wasm, counter_v2.wasm, token.wasm, piggybank.wasm, dripper.wasm, standard_token.wasm,
+                          # multisig.wasm, timelock.wasm
 
 Without the wasm target, `build.sh` compiles Rust's core library from source instead (needs the
 `rust-src` component). The `.wasm` files in `build/` are the ones the tests and `qchain selftest` use.

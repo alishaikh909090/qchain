@@ -10,7 +10,8 @@
 //!   - running the same transaction twice from the same state gives the same state root
 //!     (catches non-determinism, including any effect of the compiled-module cache).
 //!
-//! A first byte of 240 or more: three people use a token of the standard (QTS-1); the balances always add up to the supply.
+//! 220 to 229: a multisig of two people that a third one wants to rob, who must never change anything in it. 230 to 239: a time lock, which
+//! always holds exactly the coins its locks still owe. 240 or more: three people use a token of the standard (QTS-1); the balances always add up to the supply.
 #![no_main]
 use libfuzzer_sys::fuzz_target;
 use qchain::chain::{
@@ -25,6 +26,8 @@ const COUNTER: &[u8] = include_bytes!("../../contracts/build/counter.wasm");
 const TOKEN: &[u8] = include_bytes!("../../contracts/build/token.wasm");
 const PIGGY: &[u8] = include_bytes!("../../contracts/build/piggybank.wasm");
 const DRIPPER: &[u8] = include_bytes!("../../contracts/build/dripper.wasm");
+const MULTISIG: &[u8] = include_bytes!("../../contracts/build/multisig.wasm");
+const TIMELOCK: &[u8] = include_bytes!("../../contracts/build/timelock.wasm");
 const STANDARD: &[u8] = include_bytes!("../../contracts/build/standard_token.wasm");
 const TOKEN_METHODS: &[&str] = &[
     "transfer", "approve", "transfer_from", "mint", "burn", "set_owner", "allowance", "name", "init",
@@ -43,6 +46,9 @@ struct Fixture {
     contracts: Vec<Address>,
     /// the token of the standard, its supply with the third user
     standard: Address,
+    /// owned by the fourth and the fifth user, who must both agree; it has 5,000 coins
+    multisig: Address,
+    timelock: Address,
 }
 
 fn tx(k: &Keypair, nonce: u64, kind: TxKind, fee: u64) -> Tx {
@@ -128,6 +134,16 @@ fn fixture() -> &'static Fixture {
         apply_tx_sig_checked(&mut with, &t, CID, &keys[0].address(), 1).unwrap();
         assert!(with.v3.receipts.last().unwrap().ok);
         let standard = vm::contract_address(&keys[5].address(), 0);
+        let own = [&2u64.to_le_bytes()[..], &keys[3].address(), &keys[4].address()].concat();
+        for (n, code, input) in [(1, MULTISIG, own), (2, TIMELOCK, vec![])] {
+            let kind = TxKind::Deploy { code: code.to_vec(), input, gas: 2_000_000, admin: None };
+            apply_tx_sig_checked(&mut with, &tx(&keys[5], n, kind, 2), CID, &keys[0].address(), 1).unwrap();
+            assert!(with.v3.receipts.last().unwrap().ok);
+        }
+        let multisig = vm::contract_address(&keys[5].address(), 1);
+        let timelock = vm::contract_address(&keys[5].address(), 2);
+        let t = tx(&keys[5], 3, TxKind::Transfer { to: multisig, amount: 5_000 }, 1);
+        apply_tx_sig_checked(&mut with, &t, CID, &keys[0].address(), 1).unwrap();
         Fixture {
             keys,
             state,
@@ -135,6 +151,8 @@ fn fixture() -> &'static Fixture {
             supply,
             contracts,
             standard,
+            multisig,
+            timelock,
         }
     })
 }
@@ -155,11 +173,14 @@ impl R<'_> {
 }
 
 fn check(f: &Fixture, s: &mut State, t: &Tx) {
+    check_at(f, s, t, 2)
+}
+fn check_at(f: &Fixture, s: &mut State, t: &Tx, height: u64) {
     let before = s.clone();
     let receipts_before = s.v3.receipts.len();
     let mut twin = s.clone();
-    let r = apply_tx_sig_checked(s, t, CID, &f.keys[0].address(), 2);
-    let r2 = apply_tx_sig_checked(&mut twin, t, CID, &f.keys[0].address(), 2);
+    let r = apply_tx_sig_checked(s, t, CID, &f.keys[0].address(), height);
+    let r2 = apply_tx_sig_checked(&mut twin, t, CID, &f.keys[0].address(), height);
     assert_eq!(r.is_ok(), r2.is_ok());
     assert_eq!(state_root(s), state_root(&twin), "same transaction, different result");
     match r {
@@ -194,6 +215,88 @@ fn check(f: &Fixture, s: &mut State, t: &Tx) {
     assert_eq!(f.supply + s.minted - s.burned, s.supply(), "supply conservation");
     let fresh: State = qchain::codec::from_slice(&qchain::codec::to_vec(&*s).unwrap()).unwrap();
     assert_eq!(state_root(&fresh), state_root(s), "incremental state root");
+}
+
+fn view(s: &State, c: &Address, method: &str, input: Vec<u8>) -> Vec<u8> {
+    qchain::chain::view_call(s, c, method, input, [0; 32], 2).map(|f| f.ret).unwrap_or_default()
+}
+
+fn multisig(f: &Fixture, mut r: R) {
+    let mut s = f.with.clone();
+    while let (Some(m), Some(p), Some(n)) = (r.u8(), r.u8(), r.u8()) {
+        let who = 3 + p as usize % 3; // 5 is the thief
+        let user = &f.keys[who];
+        let to = f.keys[(p >> 2) as usize % 6].address();
+        let id = (n as u64 % 8).to_le_bytes();
+        let count = |what: &[&[u8]]| what.concat();
+        let (method, mut input) = match m & 0x7f {
+            0..20 => ("propose_pay", count(&[&to, &(n as u64 * 30).to_le_bytes()])),
+            20..30 => ("propose_owners", count(&[&(1 + n as u64 % 3).to_le_bytes(), &user.address(), &to])),
+            30..45 => {
+                let call = [&f.standard[..], &(n as u64).to_le_bytes(), &8u64.to_le_bytes(), b"transfer"].concat();
+                ("propose_call", count(&[&call, &to, &1u64.to_le_bytes()]))
+            }
+            45..80 => {
+                let mut seen = view(&s, &f.multisig, "proposal", id.to_vec());
+                seen.resize(32, 0);
+                ("approve", count(&[&id, &seen]))
+            }
+            80..85 => ("revoke", id.to_vec()),
+            _ => ("execute", id.to_vec()),
+        };
+        if m & 0x80 != 0 {
+            input = r.take(n as usize % 90).to_vec();
+        }
+        let owners = view(&s, &f.multisig, "owners_of", vec![]);
+        let is_owner = owners[8..].chunks(32).any(|a| a == user.address());
+        let (coins, store) = (s.acct(&f.multisig).balance, s.v3.storage.get(&f.multisig));
+        let kind = TxKind::Call { contract: f.multisig, method: method.into(), input, amount: 0, gas: 1_000_000 };
+        let nonce = s.acct(&user.address()).nonce;
+        check(f, &mut s, &tx(user, nonce, kind, 1));
+        if !is_owner {
+            assert!(!s.v3.receipts.last().unwrap().ok, "a stranger was served");
+            assert_eq!(s.v3.storage.get(&f.multisig), store);
+        }
+        if !is_owner || method != "execute" {
+            assert_eq!(s.acct(&f.multisig).balance, coins, "coins moved without `execute`");
+        }
+    }
+}
+
+fn timelock(f: &Fixture, mut r: R) {
+    let mut s = f.with.clone();
+    let mut height = 2u64;
+    while let (Some(m), Some(p), Some(n)) = (r.u8(), r.u8(), r.u8()) {
+        let user = &f.keys[3 + p as usize % 3];
+        let to = f.keys[3 + (p >> 2) as usize % 3].address();
+        height += (p >> 6) as u64;
+        let id = (n as u64 % 16).to_le_bytes().to_vec();
+        let (method, mut input, amount) = match m & 0x7f {
+            0..50 => {
+                let (a, b, c) = (n as u64 & 7, n as u64 >> 3 & 7, n as u64 >> 6);
+                let start = (height + a).saturating_sub(4);
+                let mut v = to.to_vec();
+                for x in [start, start + b, start + b + c * 5, m as u64 & 1] {
+                    v.extend(x.to_le_bytes());
+                }
+                ("lock_coins", v, 1 + n as u64 * 7)
+            }
+            50..100 => ("claim", id, 0),
+            _ => ("cancel", id, 0),
+        };
+        if m & 0x80 != 0 {
+            input = r.take(n as usize % 90).to_vec();
+        }
+        let kind = TxKind::Call { contract: f.timelock, method: method.into(), input, amount, gas: 1_000_000 };
+        let nonce = s.acct(&user.address()).nonce;
+        check_at(f, &mut s, &tx(user, nonce, kind, 1), height);
+        let st = s.v3.storage.get(&f.timelock).unwrap_or_default();
+        let num = |v: &[u8]| u64::from_le_bytes(v.try_into().unwrap());
+        let owed: u64 = (st.iter().filter(|(k, _)| k.starts_with(b"l:")))
+            .map(|(_, v)| num(&v[96..104]) - num(&v[104..112]))
+            .sum();
+        assert_eq!(s.acct(&f.timelock).balance, owed, "holds something else than it owes");
+    }
 }
 
 fn standard(f: &Fixture, mut r: R) {
@@ -245,8 +348,11 @@ fuzz_target!(|data: &[u8]| {
     let mut s = f.state.clone();
     let mut r = R(data);
     let Some(mode) = r.u8() else { return };
-    if mode >= 240 {
-        return standard(f, r);
+    match mode {
+        220..230 => return multisig(f, r),
+        230..240 => return timelock(f, r),
+        240.. => return standard(f, r),
+        _ => {}
     }
     let user = &f.keys[5];
     let mut nonce = 0;

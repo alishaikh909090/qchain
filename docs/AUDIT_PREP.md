@@ -150,7 +150,8 @@ v0.18.1 adds a dripper that calls the token to its fixture, and both `contract_e
 equals one rebuilt from scratch. That check found F25 within 42 executions; after the fix,
 `state_machine` 6,864 and `contract_exec` 2,565 executions (5 minutes each), 0 crashes.
 Since v0.25.0 it also has three people using a QTS-1 token; the balances must add up to the supply (2,295 executions in 90 s, 0 crashes; a planted
-error was found after 649).
+error was found after 649). After v0.25.0 also a multisig with a thief and a time lock (2,559 executions in 4 minutes, 0 crashes; planted errors in
+each were found by the seeds).
 
 About 187 million executions in total before v0.18. Still short of what an auditor would run (days), and
 `state_machine` remains the slowest target (every step re-encodes the state to check that refused

@@ -24,6 +24,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "multisig"
+version = "0.1.0"
+dependencies = [
+ "qchain-sdk",
+]
+
+[[package]]
 name = "piggybank"
 version = "0.1.0"
 dependencies = [
@@ -47,6 +54,13 @@ version = "0.1.0"
 dependencies = [
  "qchain-sdk",
  "qchain-token",
+]
+
+[[package]]
+name = "timelock"
+version = "0.1.0"
+dependencies = [
+ "qchain-sdk",
 ]
 
 [[package]]

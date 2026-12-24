@@ -1,5 +1,12 @@
 # Release notes
 
+## Unreleased
+
+- **Two contracts for keeping money** (contracts/README.md), no protocol change: `multisig`, a wallet that pays, sends tokens or calls contracts only when enough of up to 16
+  owners agree, and whose approvals name the digest of what they approve; and `timelock`, coins or tokens that somebody gets later, all at once or little by little,
+  counted in blocks. `src/wallet_contract_tests.rs` compares both with models over 1,500 random calls; twelve bugs planted one at a time were all found by the
+  tests. The fuzz target `contract_exec` has a thief who tries to rob the multisig, and checks that the time lock holds exactly what it owes.
+
 ## v0.25.0 — tokens: a standard, and tokens in the wallet and explorer (no protocol change)
 
 Not audited. Consensus rules, gas, block encoding and wire messages are as in v0.24.1, so it works on today's chains and nodes run in one network with

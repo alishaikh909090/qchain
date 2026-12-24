@@ -11,6 +11,8 @@ use crate::demo::CID;
 
 #[path = "token_tests.rs"]
 mod token_tests;
+#[path = "wallet_contract_tests.rs"]
+mod wallet_contract_tests;
 
 const COUNTER: &[u8] = include_bytes!("../contracts/build/counter.wasm");
 const TOKEN: &[u8] = include_bytes!("../contracts/build/token.wasm");

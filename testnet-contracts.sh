@@ -104,7 +104,27 @@ o=$($B call --dir $D --node $(N 2) --from bob --contract rupi --method mint --ar
 t=$(curl -s "http://$(H 0)/api/token/$(cat $D/contracts/rupi)?holder=$(curl -s http://$(H 0)/api/token/$(cat $D/contracts/rupi)/transfers | grep -o '"to":"[0-9a-f]*"' | head -1 | cut -d'"' -f4)"); echo "$t"
 echo "$t" | grep -q '"balance":"400"' && echo "$t" | grep -q '"symbol":"RUPI"' && ok "the API: RUPI, bob has 4.00" || bad "token API"
 
-hr "9. every validator agrees (same height, same state root)"
+hr "9. a multisig: 2 of 3 must agree before it pays"
+C() { $B call --dir $D --node $(N $((RANDOM % 4))) --from $1 --contract $2 --method $3 "${@:4}"; }
+o=$($B deploy --dir $D --node $(N 0) --from alice --wasm $W/multisig.wasm --arg u64:2 --arg addr:alice --arg addr:bob --arg addr:val1 --name safe); echo "$o" | grep -E "SUCCEEDED|FAILED"
+SAFE=$(cat $D/contracts/safe); $B send --dir $D --node $(N 0) --from alice --to $SAFE --amount 900 | grep -E "FINAL|rejected"
+C alice safe propose_pay --arg addr:val2 --arg u64:700 | grep -E "SUCCEEDED|FAILED"
+o=$(C alice safe execute --arg u64:0); echo "$o" | grep -q "not enough owners have approved it" && ok "alice alone cannot pay" || bad "one signature was enough: $o"
+seen=$($B view --dir $D --node $(N 2) --contract safe --method proposal --arg u64:0 | grep -oE '[0-9a-f]{64,}' | head -1 | cut -c1-64); echo "digest bob sees: $seen"
+o=$(C bob safe approve --arg u64:0 --arg hex:$(echo "$seen" | tr 0-9a-f 1-9a-f0)); echo "$o" | grep -q "not the proposal you were shown" && ok "an approval of something else is refused" || bad "wrong digest: $o"
+C bob safe approve --arg u64:0 --arg hex:$seen | grep -E "SUCCEEDED|FAILED"
+v=$(bal val2); C bob safe execute --arg u64:0 | grep -E "SUCCEEDED|FAILED"; [ $(( $(bal val2) - v )) -ge 700 ] && [ "$(curl -s http://$(H 0)/api/account/$SAFE | grep -o '"balance":[0-9]*')" = '"balance":200' ] && ok "alice and bob together: 700 paid, 200 left" || bad "multisig payment"
+o=$(C alice safe execute --arg u64:0); echo "$o" | grep -q "no such open proposal" && ok "it cannot be paid twice" || bad "paid twice: $o"
+
+hr "10. a time lock: coins that bob gets later"
+$B deploy --dir $D --node $(N 0) --from alice --wasm $W/timelock.wasm --name lock | grep -E "SUCCEEDED|FAILED"
+e=$(( $(curl -s http://$(H 0)/api/status | grep -o '"height":[0-9]*' | cut -d: -f2) + 12 ))
+$B call --dir $D --node $(N 0) --from alice --contract lock --method lock_coins --amount 300 --arg addr:bob --arg u64:$e --arg u64:$e --arg u64:$e --arg u64:0 | grep -E "SUCCEEDED|FAILED"
+o=$(C bob lock claim --arg u64:0); echo "$o" | grep -q "nothing can be taken yet" && ok "before block $e: nothing" || bad "too early: $o"
+while [ $(curl -s http://$(H 0)/api/status | grep -o '"height":[0-9]*' | cut -d: -f2) -lt $e ]; do sleep 1; done
+b1=$(bal bob); C bob lock claim --arg u64:0 | grep -E "SUCCEEDED|FAILED"; [ $(( $(bal bob) - b1 )) = 298 ] && ok "from block $e on: 300, less the fee of 2" || bad "bob got $(( $(bal bob) - b1 ))"
+
+hr "11. every validator agrees (same height, same state root)"
 sleep 3
 for i in 0 1 2 3; do $B status --dir $D --node $(N $i); done | tee $D/st.txt
 [ $(awk '{print $3}' $D/st.txt | sort -u | wc -l) -le 2 ] && ok "all nodes finalizing together" || bad "nodes diverged"

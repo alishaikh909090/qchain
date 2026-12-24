@@ -1,7 +1,7 @@
 # Contracts compile to WebAssembly (target wasm32-unknown-unknown); see README.md here.
 [workspace]
 resolver = "3"
-members = ["sdk", "token", "examples/counter", "examples/token", "examples/piggybank", "examples/dripper", "examples/counter_v2", "examples/standard_token"]
+members = ["sdk", "token", "examples/counter", "examples/token", "examples/piggybank", "examples/dripper", "examples/counter_v2", "examples/standard_token", "examples/multisig", "examples/timelock"]
 
 [profile.release]
 opt-level = "z"

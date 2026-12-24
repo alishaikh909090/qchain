@@ -21,7 +21,7 @@
 | `src/keystore.rs` | Encrypted key files (Argon2id, ChaCha20-Poly1305) |
 | `src/spv.rs` | Proof that a Bitcoin transaction is confirmed: merkle proof, header chain, work |
 | `src/demo.rs` | Offline scenario suite (`qchain selftest`) and the integration-style `cargo test` cases |
-| `src/contract_tests.rs`, `src/token_tests.rs` | Contracts end to end through blocks, hostile WebAssembly, limits, pinned gas costs; the token standard against a model |
+| `src/contract_tests.rs`, `src/token_tests.rs`, `src/wallet_contract_tests.rs` | Contracts end to end through blocks, hostile WebAssembly, limits, pinned gas costs; the token standard, multisig and time lock against models |
 | `src/tokens.rs` | What the API says about tokens: movements read from receipts, names and balances asked of the contracts. Not consensus |
 | `src/kat.rs`, `src/vectors.rs` | NIST and RFC known-answer tests; the conformance vectors in `docs/test-vectors.json` |
 
