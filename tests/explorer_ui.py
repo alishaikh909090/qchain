@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The explorer in headless Chrome: every page at three widths and in both themes without errors or sideways scrolling, the row
 of blocks on the first page moving by itself, a block under the pointer, walking along the chain with the arrow keys, following
-links and going back, the search, wrong addresses, a long list, and text from a contract that tries to be HTML. Checked
+links and going back, the search (also while a slow page is still coming), wrong addresses, a long list, and text from a contract that tries to be HTML. Checked
 against the node's API.
 usage: API=http://127.0.0.1:8080 [SHOTS=<folder>] python3 tests/explorer_ui.py
 needs a running node with --role rpc whose chain has payments, a contract call and a block with more than 60 transactions
@@ -57,6 +57,15 @@ with sync_playwright() as pw:
     # search
     p.keyboard.press("/"); p.keyboard.type(str(big)); p.keyboard.press("Enter"); until(p,f"location.hash==='#/block/{big}'"); p.fill("#q",a); p.keyboard.press("Enter"); until(p,f"location.hash==='#/address/{a}'")
     p.fill("#q","<img src=x onerror=BAD=1>"); p.keyboard.press("Enter"); until(p,"!!document.getElementById('none')"); assert "<img" in p.inner_text("#none")
+    # a page that comes late does not wipe what was typed meanwhile, nor its answer; a new block does not either
+    SLOW="(()=>{const f=window.fetch;window.fetch=(u,...x)=>String(u).includes('/account/')?new Promise(r=>setTimeout(r,1500)).then(()=>f(u,...x)):f(u,...x)})()"
+    p.goto(A+"/"); p.wait_for_timeout(900); p.evaluate(SLOW); p.fill("#q",a); p.keyboard.press("Enter"); until(p,f"location.hash==='#/address/{a}'"); p.fill("#q","nothing here"); p.wait_for_timeout(2600)
+    assert p.evaluate("!!document.querySelector('#stage .worth')") and p.input_value("#q")=="nothing here","the late page wiped the search"
+    p.goto(A+"/"); p.wait_for_timeout(900); p.evaluate(SLOW); p.fill("#q",a); p.keyboard.press("Enter"); until(p,f"location.hash==='#/address/{a}'"); p.fill("#q","nothing here"); p.keyboard.press("Enter"); p.wait_for_timeout(2600)
+    assert p.evaluate("!!document.querySelector('#stage .worth')") and "nothing here" in p.inner_text("#none"),"the late page wiped the answer"
+    p.goto(A+"/"); p.wait_for_timeout(900); assert p.locator("#none").count()==0 and p.input_value("#q")==""
+    p.fill("#q","nothing here"); p.keyboard.press("Enter"); until(p,"!!document.getElementById('none')"); h=api("status")["height"]; until(p,f"!document.getElementById('tip').textContent.includes('{h:,}')"); p.wait_for_timeout(300); assert p.locator("#none").count()==1,"a new block wiped the answer"
+    p.fill("#q",str(big)); p.keyboard.press("Enter"); until(p,f"location.hash==='#/block/{big}'"); until(p,"!document.getElementById('none')")
     for u in ("/#/address/zz","/#/block/999999999","/#/tx/12"): p.goto(A+u); until(p,"document.querySelector('#stage h1').textContent==='Not found'")
     p.goto(A+"/#/constructor"); until(p,"document.querySelector('#stage h1').textContent.includes('no such page')")
     # text from contracts stays text

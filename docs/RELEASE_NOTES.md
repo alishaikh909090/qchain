@@ -1,6 +1,9 @@
 # Release notes
 
-## Unreleased: clocks that differ no longer cost blocks (no protocol change)
+## v0.24.1 — clocks that differ no longer cost blocks (no protocol change)
+
+Not audited. Consensus rules, block encoding, wire messages and the files on disk are unchanged. Nodes run in one network with v0.19.2 and
+later, and no migration is needed from v0.21 or later.
 
 - **F58 (Medium, liveness), found by the second test between two homes:** a leader whose clock was behind the block before proposed an invalid
   block and lost its turn. With clocks 2.4 s apart 2,016 transfers took 139 s; now 15 s (BENCHMARKS.md, "Two laptops, second test"). A
@@ -16,6 +19,11 @@
   what it records and `proof_economics.py` checks today's rules. `fuzz/run-all.sh` now fails when a target fails.
 - **A node that cannot start says why in one sentence.** A port that is taken, a missing key file or a wrong `genesis.bin` ended with a Rust panic. Wrong
   files now end with code 2 as before for a bad passphrase; a port that is taken with code 75, after which systemd tries again. Test: `tests/start_errors.sh`.
+- **Explorer search:** a page that arrived late wiped what the visitor had typed meanwhile, or the answer "Nothing found", and on the first page the next block wiped
+  that answer. Both stay now. Found because the page test failed once in a full run; the test now delays the page on purpose.
+- `windows/update.bat` replaces `qchain.exe` only when the build and all tests passed, and keeps the old one as `qchain-previous.exe`.
+- The wallet's libraries stay at `@noble/post-quantum` 0.8.0 and `@noble/hashes` 2.5.0. Newer ones came out in December (0.8.1 on the 22nd): they rewrite the
+  inner parts of ML-DSA for speed and name no security fix, so they wait for a later release.
 - `tests/backup.py` G expected v0.24.0 not to start on a restored directory that must wait. It knows of the wait, so it may start: the test
   now checks that it follows the chain and signs nothing. Older versions still must not start.
 - **So that it does not happen again:** `tests/run-all.sh` runs every check of a release and stops if a test script is missing from it, and `tests/docs.py`

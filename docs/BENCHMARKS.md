@@ -1,4 +1,4 @@
-# Benchmarks (v0.19.2 – v0.24.0)
+# Benchmarks (v0.19.2 – v0.24.1)
 
 Every number here was measured and the raw output is kept next to this file. None of it is a claim about
 a network of separate machines: **all four validators and the load client ran on one 2-vCPU machine**, so
@@ -542,7 +542,7 @@ block, and after a block from the side that is ahead that is a step back, which 
 that way, and leaders made smaller blocks (20 transfers) because lost rounds look like a slow line (AUDIT_PREP F58). Rebuilt with
 `tests/slow_link.py`, 20 Mbit/s and 60 ms each way, 2,016 transfers, one run each:
 
-| Far side's clock | v0.24.0 | with the fix |
+| Far side's clock | v0.24.0 | with the fix (v0.24.1) |
 |---|---|---|
 | right | 13.4 s | 15.2 s |
 | 2.4 s ahead | **139.0 s**, 36 blocks refused | 15.0 s, none |

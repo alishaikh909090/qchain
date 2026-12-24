@@ -1,4 +1,4 @@
-# qchain architecture (v0.24.0)
+# qchain architecture (v0.24.1)
 
 ## 1. Source map
 

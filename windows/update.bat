@@ -1,11 +1,12 @@
 @echo off
-rem Build qchain v0.24.0, run the tests, then replace qchain.exe (and copy the example contracts).
-rem The old qchain.exe stays in place if the build fails. Stops running nodes. Log: logs\update.log
+rem Build qchain v0.24.1, run the tests, then replace qchain.exe (and copy the example contracts).
+rem The old qchain.exe stays in place and the nodes keep running if the build or a test fails. Otherwise it stops the nodes and
+rem keeps the old program as qchain-previous.exe. Deletes no chain. Log: logs\update.log
 setlocal
 set ROOT=%~dp0
 cd /d "%~dp0"
 if not exist logs mkdir logs
-set VER=0.24.0
+set VER=0.24.1
 set LOG=%~dp0logs\update.log
 set TC=stable-x86_64-pc-windows-gnu
 set PATH=%USERPROFILE%\.rustup\toolchains\%TC%\lib\rustlib\x86_64-pc-windows-gnu\bin\self-contained;%USERPROFILE%\.cargo\bin;%PATH%
@@ -24,10 +25,13 @@ if errorlevel 1 (echo BUILD FAILED >> "%LOG%" & exit /b 1)
 echo BUILD OK >> "%LOG%"
 echo testing... >> "%LOG%"
 cargo +%TC% test --release > "%~dp0logs\tests-v%VER%.log" 2>&1
-if errorlevel 1 (echo TESTS FAILED >> "%LOG%") else (echo TESTS OK >> "%LOG%")
+if errorlevel 1 (echo TESTS FAILED: nothing was replaced, see logs\tests-v%VER%.log >> "%LOG%" & exit /b 1)
+echo TESTS OK >> "%LOG%"
 taskkill /IM qchain.exe /F >nul 2>&1
 timeout /t 2 >nul
+if exist "%~dp0qchain.exe" copy /y "%~dp0qchain.exe" "%~dp0qchain-previous.exe" >nul
 copy /y target\release\qchain.exe "%~dp0qchain.exe" >nul
+if errorlevel 1 (echo COPY FAILED: qchain.exe is still in use >> "%LOG%" & exit /b 1)
 if not exist "%~dp0contracts" mkdir "%~dp0contracts"
 copy /y contracts\build\*.wasm "%~dp0contracts\" >nul
 "%~dp0qchain.exe" --version >> "%LOG%" 2>&1

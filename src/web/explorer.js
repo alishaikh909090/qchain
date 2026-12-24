@@ -281,6 +281,7 @@ async function route() {
   const name = parts[0] || 'home', moved = shown !== raw;
   const page = Object.hasOwn(pages, name) && pages[name];
   if (moved) later = null;
+  const asked = $('q').value; // what is typed from here on belongs to the visitor, not to the page that is being fetched
   let got;
   try {
     got = page ? await page(new URLSearchParams(qs || ''), parts[1]) : {stage: head('There is no such page', '<a href="#/">Go to the start</a>'), html: ''};
@@ -293,9 +294,11 @@ async function route() {
     const home = name === 'home', had = new Set(Array.from(main.querySelectorAll('[data-k]'), (x) => x.dataset.k));
     $('band').classList.toggle('home', home);
     $('tip').setAttribute('aria-level', home ? 1 : 2); // elsewhere the page has its own heading
-    if (moved) { $('card').classList.add('hide'); $('q').value = ''; }
+    if (moved) { $('card').classList.add('hide'); if ($('q').value === asked) $('q').value = ''; }
+    const note = !moved || $('q').value ? $('none') : null; // "nothing found" stays until the next page or search
     $('stage').innerHTML = got.stage || '';
     main.innerHTML = got.html;
+    if (note) main.prepend(note);
     if (got.scene) got.scene(); else if (!home) { Chain.leave(); $('scene').innerHTML = ''; }
     if (moved) window.scrollTo(0, 0); else if (had.size) main.querySelectorAll('[data-k]').forEach((x) => { if (!had.has(x.dataset.k)) x.classList.add('new'); });
     if (home && moved) refreshTop();
@@ -352,15 +355,20 @@ function wireFaucet() {
     } catch (e) { $('fa-out').innerHTML = `<span class="tag bad">Not sent</span> ${esc(e.message)}`; }
   };
 }
+let searches = 0;
 $('search').onsubmit = async (ev) => {
   ev.preventDefault();
   const q = $('q').value.trim().replace(/^#/, '');
   if (!q) return;
+  const mine = ++searches; // the answer to an older search is of no use any more
   try {
     const r = await api('/api/search/' + encodeURIComponent(q));
+    if (mine !== searches) return;
+    if ($('none')) $('none').remove();
     location.hash = `#/${r.kind}/${r.id}`;
     $('q').blur();
   } catch (e) {
+    if (mine !== searches) return;
     const n = document.createElement('div');
     n.className = 'note bad'; n.id = 'none'; n.setAttribute('role', 'alert'); n.textContent = `Nothing found for “${q}”. Try a block number, a whole transaction id or a whole address.`;
     if ($('none')) $('none').remove();

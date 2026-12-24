@@ -1,13 +1,13 @@
 # Roadmap
 
-Status on 2026-12-24, v0.24.0. A prototype, not audited. The order is a plan, not a promise: a phase starts when the one
+Status on 2026-12-24, v0.24.1. A prototype, not audited. The order is a plan, not a promise: a phase starts when the one
 before it has passed its tests. What is done is in RELEASE_NOTES.md; nothing below is implemented unless it says so.
 
 | | Work | New chain needed? | Status |
 |---|---|---|---|
 | 1 | Blocks on disk, indexes (storage Phase 1) | no | Done, v0.21 |
 | 2 | State on disk, `--low-memory` (storage Phase 2) | no | Done, v0.22.0, experimental, off by default |
-| 3 | Slow lines: blocks as lists, transactions fetched once | no | Done, v0.23.0; second test between two homes passed (v0.24.0) and found F58 (clocks), fixed after it |
+| 3 | Slow lines: blocks as lists, transactions fetched once | no | Done, v0.23.0; second test between two homes passed (v0.24.0) and found F58 (clocks), fixed in v0.24.1 |
 | 4 | Storage Phase 3 (STORAGE.md): backup and restore (3a), checking old blocks while the node runs (3b), archive role (3c) | no | 3a and 3b done, v0.24.0; 3c open |
 | 5 | **Contracts, part A** (below) | no | Open |
 | 6 | **Contracts, part B, and the other rule changes: protocol 4** (below) | **yes** | Open; read prices proposed in PROPOSAL_READ_GAS.md |

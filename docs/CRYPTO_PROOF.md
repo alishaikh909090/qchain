@@ -35,7 +35,7 @@ node uses (`crypto::Keypair::from_seed`, `crypto::verify`, `crypto::sha3`, `fips
 **Browser wallet.** The wallet signs in the browser with a different library (`@noble/post-quantum`
 0.8.0 for ML-DSA-65, `@noble/hashes` 2.5.0 for SHA3-256, the versions installed from
 `wallet-src/package.json`). The same NIST vectors were run through it with `wallet-src/wallet_kat.mjs`
-(`cd wallet-src && npm install && node wallet_kat.mjs`), including the wallet's own `keysFromSeed`:
+(`cd wallet-src && npm ci && node wallet_kat.mjs`), including the wallet's own `keysFromSeed`:
 keyGen 25/25, sigGen 15 deterministic + 15 hedged, sigVer 15/15 (3 accepted, 12 rejected), SHA3-256 151
 vectors + Monte Carlo: all match. Changing one byte of a key or a signature in the vector file makes it report
 mismatches.
