@@ -14,6 +14,10 @@
   also reported success), `tests/proof_economics.py`, `tests/proof_anchor.py`. They still assumed unencrypted keys and a block every
   second. The node was not at fault; all four pass again; `wire-proof.sh` now checks
   what it records and `proof_economics.py` checks today's rules. `fuzz/run-all.sh` now fails when a target fails.
+- **A node that cannot start says why in one sentence.** A port that is taken, a missing key file or a wrong `genesis.bin` ended with a Rust panic. Wrong
+  files now end with code 2 as before for a bad passphrase; a port that is taken with code 75, after which systemd tries again. Test: `tests/start_errors.sh`.
+- `tests/backup.py` G expected v0.24.0 not to start on a restored directory that must wait. It knows of the wait, so it may start: the test
+  now checks that it follows the chain and signs nothing. Older versions still must not start.
 - **So that it does not happen again:** `tests/run-all.sh` runs every check of a release and stops if a test script is missing from it, and `tests/docs.py`
   compares commands, options, files, constants and version numbers in the documents with the program.
 

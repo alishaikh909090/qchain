@@ -184,21 +184,39 @@ const RATE_CLIENT: (f64, f64) = (50.0, 200.0);
 pub const FAUCET_AMOUNT: u64 = 20_000;
 pub const FAUCET_COOLDOWN_BLOCKS: u64 = 100;
 
+/// End the program for a reason the operator can do something about: a sentence, not a panic.
+pub fn cannot_start(why: String) -> ! {
+    eprintln!("cannot start: {why}");
+    std::process::exit(2)
+}
+/// The same for a port that is taken. Its own code (75, "try again"): what holds the port may be an old process that
+/// is just ending, so a service manager should start the node again, as it does not after code 2.
+pub fn port_taken(option: &str, addr: &str, why: String) -> ! {
+    eprintln!("cannot start: {option} {addr}: {why}. Does another program use this port?");
+    std::process::exit(75)
+}
+fn read_genesis(dir: &Path) -> Vec<u8> {
+    let p = dir.join("genesis.bin");
+    fs::read(&p).unwrap_or_else(|e| cannot_start(format!("{} cannot be read ({e})", p.display())))
+}
+
 pub fn load_genesis(dir: &Path) -> Genesis {
     load_genesis_protocol(dir).0
 }
 /// genesis.bin and the protocol (rule set) it fixes for the chain.
 pub fn load_genesis_protocol(dir: &Path) -> (Genesis, u32) {
-    let b = fs::read(dir.join("genesis.bin")).expect("read genesis.bin");
+    let b = read_genesis(dir);
     if b.len() > (16 << 20) {
-        panic!("genesis.bin is larger than 16 MB");
+        cannot_start("genesis.bin is larger than 16 MB".into());
     }
-    crate::chain::genesis_from_bytes(&b).expect("parse genesis")
+    crate::chain::genesis_from_bytes(&b)
+        .unwrap_or_else(|| cannot_start("genesis.bin is not a valid genesis file".into()))
 }
 
 pub fn load_seed(dir: &Path, name: &str) -> [u8; 32] {
     let p = dir.join("keys").join(format!("{name}.seed"));
-    let text = fs::read_to_string(&p).unwrap_or_else(|_| panic!("no key file keys/{name}.seed"));
+    let text = fs::read_to_string(&p)
+        .unwrap_or_else(|e| cannot_start(format!("{} cannot be read ({e})", p.display())));
     let pass = if crate::keystore::is_encrypted(&text) {
         crate::keystore::passphrase_from_env()
     } else {
@@ -3874,7 +3892,7 @@ pub struct NodeOpts {
 }
 
 pub fn run(dir: &Path, mut o: NodeOpts) {
-    let genesis_bytes = fs::read(dir.join("genesis.bin")).expect("read genesis.bin");
+    let genesis_bytes = read_genesis(dir);
     let (g, protocol) = load_genesis_protocol(dir);
     if o.low_memory && protocol < 3 {
         println!("[{}] --low-memory ignored: it needs protocol 3", o.key);
@@ -4008,7 +4026,8 @@ pub fn run(dir: &Path, mut o: NodeOpts) {
         handshakes: AtomicUsize::new(0),
     });
 
-    let listener = TcpListener::bind(&o.listen).expect("bind");
+    let listener = TcpListener::bind(&o.listen)
+        .unwrap_or_else(|e| port_taken("--listen", &o.listen, e.to_string()));
     {
         let net = net.clone();
         thread::spawn(move || {

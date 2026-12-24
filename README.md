@@ -101,6 +101,7 @@ Storage
     bash tests/storage_corrupt.sh     # damaged files: refused or recovered, deep verify, API answers unchanged
     KILLS=40 bash tests/storage_kill_loop.sh  # random SIGKILLs of a live validator, deep verify after each
     bash tests/storage_roles.sh       # validators without indexes finalize; db rebuild makes the indexes again
+    bash tests/start_errors.sh       # why a node cannot start: one sentence, the right exit code, nothing changed
     sudo CUTS=90 bash tests/storage_powercut.sh   # simulated power cuts on a custom FUSE file system (Linux; not real hardware): docs/POWER_LOSS.md
     sudo bash tests/disk_full.sh      # a validator whose disk fills up under load, again and again (MODE=--low-memory: with the state on disk)
     bash tests/state_db.sh            # the state also on disk (--state-db, experimental); MODE=--low-memory: only on disk

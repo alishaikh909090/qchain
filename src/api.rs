@@ -398,7 +398,10 @@ impl RateLimit {
 }
 
 pub fn serve(addr: &str, ev: Sender<Ev>) {
-    let server = Arc::new(tiny_http::Server::http(addr).expect("http bind"));
+    let server = Arc::new(
+        tiny_http::Server::http(addr)
+            .unwrap_or_else(|e| crate::node::port_taken("--http", addr, e.to_string())),
+    );
     let limit = Arc::new(RateLimit(Mutex::new(HashMap::new())));
     for _ in 0..API_THREADS {
         let (server, limit, ev) = (server.clone(), limit.clone(), ev.clone());

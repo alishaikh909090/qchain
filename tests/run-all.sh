@@ -10,14 +10,16 @@ cd "$(dirname "$0")/.."
 OUT=${OUT:-/tmp/claude-0/run-all-$(date +%Y%m%d-%H%M%S)}; mkdir -p "$OUT"; S=$OUT/summary.txt; : > "$S"
 B=$PWD/target/release/qchain; ONLY=" $* "; FAILED=0
 export QCHAIN_FUZZ_SECS=${FUZZ_SECS:-30}
+# the line that says how it went: the first count of cargo test, else the last line
+last() { { grep -m1 "^test result" "$1" || grep -v "^\s*$" "$1" | tail -1; } | cut -c1-120; }
 say() { echo "$*" | tee -a "$S"; }
 r() { # name, command...
   local n=$1 t c; shift
   [ "$ONLY" = "  " ] || [[ "$ONLY" == *" $n "* ]] || return 0
   t=$(date +%s); timeout 3600 "$@" > "$OUT/$n.log" 2>&1; c=$?
   [ $c = 0 ] || FAILED=$((FAILED + 1))
-  say "$([ $c = 0 ] && echo ok || echo "FAILED ($c)") $n, $(($(date +%s) - t)) s: $(grep -v '^\s*$' "$OUT/$n.log" | tail -1 | cut -c1-120)"
-  pkill -x qchain; sleep 1
+  say "$([ $c = 0 ] && echo ok || echo "FAILED ($c)") $n, $(($(date +%s) - t)) s: $(last "$OUT/$n.log")"
+  pkill -x 'qchain.*'; sleep 1
 }
 old() { # name, value of the variable, its name, command...
   local n=$1 v=$2 k=$3; shift 3
@@ -67,6 +69,7 @@ r scrub python3 tests/scrub.py
 r crash bash tests/storage_crash.sh
 r corrupt bash tests/storage_corrupt.sh
 r roles bash tests/storage_roles.sh
+r start-errors bash tests/start_errors.sh
 r kills bash tests/storage_kill_loop.sh
 old migrate "${OLD20:-}" OLD20 env OLD="${OLD20:-}" bash tests/storage_migrate.sh
 r power env CUTS=30 bash tests/storage_powercut.sh

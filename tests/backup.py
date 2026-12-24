@@ -12,13 +12,14 @@
      node, and the next try works.
   F. The old machine still runs with the same key: the restored node sees its signatures and signs nothing for as long as it
      runs; when it is off, the restored node takes over. Nobody is slashed.
-  G. Older versions (binaries named in OLD, separated by spaces) do not start on a restored directory that must not sign.
+  G. Older versions (binaries named in OLD, separated by spaces) do not start on a restored directory that must not sign; those that
+     know of the wait (v0.24.0 and later) start and sign nothing.
 
 usage: [OLD="<binary> ..."] python3 tests/backup.py [A B C D E F G]    needs: cargo build --release; exit 1 on a failure
 """
 import json, os, random, re, shutil, signal, subprocess, sys, time
 
-from livenet import P, Q, env, finish, ok, run, up
+from livenet import P, Q, env, finish, ok, run, running, up
 
 
 def stake(n, i, at=0):
@@ -272,7 +273,24 @@ def g():
     assert c == 0, o
     tree = lambda: {f"{r}/{x}"[len(n.d) + 11:]: open(f"{r}/{x}", "rb").read() for r, _, fs in os.walk(f"{n.d}/node-val3") for x in fs}
     before = tree()
-    for q in olds:
+    knows = {q: subprocess.run([q, "db", "restore", "--help"], capture_output=True).returncode == 0 for q in olds}
+    for q in [q for q in olds if knows[q]]:  # on a restored directory of its own: it may write to it
+        x = f"{n.d}/{os.path.basename(q)}"
+        os.makedirs(x)
+        shutil.copy(f"{n.d}/genesis.bin", x)
+        shutil.copytree(f"{n.d}/keys", f"{x}/keys")
+        c, o = run("db", "restore", "--from", f"{n.d}/v3.qbak", "--dir", x, "--key", "val3", "--role", "validator")
+        assert c == 0, o
+        pr = subprocess.Popen([q, "node", "--dir", x, "--key", "val3", "--listen", f"127.0.0.1:{P+3}", "--seeds", f"127.0.0.1:{P}", "--http",
+                               f"127.0.0.1:{P+103}"], stdout=open(f"{x}/log.txt", "w"), stderr=subprocess.STDOUT, env=env)
+        running.add(pr)
+        time.sleep(15)
+        h, s = n.h(3), n.api(3, "status") or {}
+        ok(h >= n.h(0) - 1 > 0 and s.get("restored_waiting") is True and "] propose" not in open(f"{x}/log.txt").read(),
+           f"{os.path.basename(q)} knows of the wait: it follows the chain (block {h}) and has proposed nothing")
+        pr.kill()
+        pr.wait()
+    for q in [q for q in olds if not knows[q]]:
         v = subprocess.run([q, "--version"], capture_output=True, text=True).stdout.strip() or os.path.basename(q)
         x = subprocess.Popen([q, "node", "--dir", n.d, "--key", "val3", "--listen", f"127.0.0.1:{P+3}", "--seeds", f"127.0.0.1:{P}", "--http",
                               f"127.0.0.1:{P+103}"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
