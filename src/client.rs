@@ -17,6 +17,14 @@ pub struct Conn {
     w: Writer,
 }
 
+/// End a command for a reason outside the program: a sentence and code 1, not a panic.
+fn stop(why: String) -> ! {
+    eprintln!("{why}");
+    std::process::exit(1)
+}
+/// The connection was there and is gone. What was asked for may have happened all the same.
+const LOST: &str = "the node stopped answering. If this was a transaction, it may have arrived: look at the account before you send it again";
+
 impl Conn {
     pub fn open(node: &str, key: &Keypair, chain_id: u32) -> std::io::Result<Conn> {
         let s = TcpStream::connect(node)?;
@@ -24,14 +32,22 @@ impl Conn {
         r.set_timeout(Some(Duration::from_secs(10)));
         Ok(Conn { r, w })
     }
+    /// `open` for a command: says what is wrong and ends it.
+    pub fn reach(node: &str, key: &Keypair, chain_id: u32) -> Conn {
+        Conn::open(node, key, chain_id).unwrap_or_else(|e| {
+            stop(format!("no connection to the node at {node}: {e}. Is it running, has it finished starting, and is it on this chain (id {chain_id})?"))
+        })
+    }
     pub fn send(&mut self, m: Msg) {
-        self.w.send(&m).expect("send");
+        if self.w.send(&m).is_err() {
+            stop(LOST.into())
+        }
     }
     /// Send a request and wait for the first reply matching `want`.
     pub fn ask(&mut self, m: Msg, want: fn(&Msg) -> bool) -> Msg {
         self.send(m);
         loop {
-            let r = self.r.recv().expect("no reply from node");
+            let r = self.r.recv().unwrap_or_else(|_| stop(LOST.into()));
             if want(&r) {
                 return r;
             }
@@ -255,7 +271,8 @@ pub fn keygen(dir: &Path, name: &str, encrypt: bool) {
 /// Fetch genesis.bin over plain HTTP (no TLS dependency). Verify the printed hash with the operator.
 pub fn fetch_genesis(dir: &Path, http: &str, expect_sha3: Option<&str>) {
     use std::io::{Read, Write};
-    let mut s = std::net::TcpStream::connect(http).expect("connect to http endpoint");
+    let mut s = std::net::TcpStream::connect(http)
+        .unwrap_or_else(|e| stop(format!("no connection to http://{http}: {e}")));
     s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
     write!(
         s,
@@ -304,7 +321,7 @@ pub fn fetch_genesis(dir: &Path, http: &str, expect_sha3: Option<&str>) {
 
 pub fn status(dir: &Path, node: &str) {
     let g = load_genesis(dir);
-    let mut c = Conn::open(node, &Keypair::generate(), g.chain_id).expect("connect");
+    let mut c = Conn::reach(node, &Keypair::generate(), g.chain_id);
     if let Msg::Status {
         height,
         tip,
@@ -325,7 +342,7 @@ pub fn status(dir: &Path, node: &str) {
 pub fn balance(dir: &Path, node: &str, who: &str) {
     let g = load_genesis(dir);
     let a = resolve(dir, who);
-    let mut c = Conn::open(node, &Keypair::generate(), g.chain_id).expect("connect");
+    let mut c = Conn::reach(node, &Keypair::generate(), g.chain_id);
     let (acct, h) = c.account(a);
     println!(
         "{who:<8} balance={:<9} nonce={}  (node {node} @ height {h})",
@@ -365,7 +382,7 @@ fn submit_tx(
 ) -> Option<(Hash, Conn)> {
     let g = load_genesis(dir);
     let k = wallet(dir, from);
-    let mut c = Conn::open(node, &Keypair::generate(), g.chain_id).expect("connect");
+    let mut c = Conn::reach(node, &Keypair::generate(), g.chain_id);
     let (acct, _) = c.account(k.address());
     let mut tx = Tx::build(&k, kind, fee, acct.nonce, g.chain_id);
     if acct.pk.is_some() {
@@ -515,8 +532,7 @@ pub fn deploy(
     let admin = admin.map(|a| resolve(dir, a));
     let g = load_genesis(dir);
     let k = wallet(dir, from);
-    let nonce = Conn::open(node, &Keypair::generate(), g.chain_id)
-        .expect("connect")
+    let nonce = Conn::reach(node, &Keypair::generate(), g.chain_id)
         .account(k.address())
         .0
         .nonce;
@@ -652,7 +668,7 @@ pub fn view(
     let g = load_genesis(dir);
     let addr = resolve_contract(dir, contract);
     let caller = caller.map(|c| resolve(dir, c)).unwrap_or([0; 32]);
-    let mut c = Conn::open(node, &Keypair::generate(), g.chain_id).expect("connect");
+    let mut c = Conn::reach(node, &Keypair::generate(), g.chain_id);
     let m = c.ask(
         Msg::View {
             contract: addr,
@@ -784,7 +800,7 @@ pub fn commission(dir: &Path, node: &str, from: &str, bps: u64) {
 pub fn validators(dir: &Path, node: &str) {
     let g = load_genesis(dir);
     let nm = names(dir);
-    let mut c = Conn::open(node, &Keypair::generate(), g.chain_id).expect("connect");
+    let mut c = Conn::reach(node, &Keypair::generate(), g.chain_id);
     if let Msg::Validators {
         height,
         list,
@@ -859,7 +875,7 @@ pub fn equivocate(dir: &Path, node: &str, key: &str) {
     let g = load_genesis(dir);
     let k = wallet(dir, key);
     // connect under a throwaway identity: the validator's own node already holds one under its key
-    let mut c = Conn::open(node, &Keypair::generate(), g.chain_id).expect("connect");
+    let mut c = Conn::reach(node, &Keypair::generate(), g.chain_id);
     let tip = match c.ask(Msg::GetStatus, |m| matches!(m, Msg::Status { .. })) {
         Msg::Status { height, .. } => height,
         _ => unreachable!(),
@@ -885,7 +901,7 @@ pub fn equivocate(dir: &Path, node: &str, key: &str) {
 pub fn equivocate_proposal(dir: &Path, node: &str, key: &str) {
     let g = load_genesis(dir);
     let k = wallet(dir, key);
-    let mut c = Conn::open(node, &Keypair::generate(), g.chain_id).expect("connect");
+    let mut c = Conn::reach(node, &Keypair::generate(), g.chain_id);
     let (height, tip, active) =
         match c.ask(Msg::GetValidators, |m| matches!(m, Msg::Validators { .. })) {
             Msg::Validators {
@@ -943,7 +959,7 @@ pub fn attack(dir: &Path, node: &str) {
     let g = load_genesis(dir);
     let eve = Keypair::generate();
     let alice = wallet(dir, "alice");
-    let mut c = Conn::open(node, &eve, g.chain_id).expect("connect");
+    let mut c = Conn::reach(node, &eve, g.chain_id);
     let (a0, _) = c.account(alice.address());
     println!(
         "attacker 'eve' {} connected to {node}",
@@ -1059,7 +1075,7 @@ pub fn attack(dir: &Path, node: &str) {
 pub fn flood(dir: &Path, node: &str) {
     let g = load_genesis(dir);
     let eve = Keypair::generate();
-    let mut c = Conn::open(node, &eve, g.chain_id).expect("connect");
+    let mut c = Conn::reach(node, &eve, g.chain_id);
     let t = Instant::now();
     let mut sent = 0u32;
     for _ in 0..5000 {
@@ -1124,7 +1140,7 @@ fn block_at(c: &mut Conn, h: u64) -> Option<Block> {
 pub fn checkpoint(dir: &Path, node: &str) {
     use crate::anchor::*;
     let g = load_genesis(dir);
-    let mut c = Conn::open(node, &Keypair::generate(), g.chain_id).expect("connect");
+    let mut c = Conn::reach(node, &Keypair::generate(), g.chain_id);
     let tip = match c.ask(Msg::GetStatus, |m| matches!(m, Msg::Status { .. })) {
         Msg::Status { height, .. } => height,
         _ => 0,
@@ -1245,7 +1261,7 @@ pub fn verify_anchor(dir: &Path, node: &str, txhex: &str, spv: Option<SpvArgs>) 
             "could not parse that as a Bitcoin transaction: {why}"
         )),
     };
-    let mut c = Conn::open(node, &Keypair::generate(), g.chain_id).expect("connect");
+    let mut c = Conn::reach(node, &Keypair::generate(), g.chain_id);
     let (mut mismatch, mut unknown) = (false, false);
     for Anchor {
         height: h, hash, ..
@@ -1293,7 +1309,7 @@ fn fetch_nonces(node: &str, chain_id: u32, addrs: &[Address], conns: usize) -> V
             let part = part.to_vec();
             let node = node.to_string();
             std::thread::spawn(move || {
-                let mut c = Conn::open(&node, &Keypair::generate(), chain_id).expect("connect");
+                let mut c = Conn::reach(&node, &Keypair::generate(), chain_id);
                 part.iter()
                     .map(|a| {
                         std::thread::sleep(Duration::from_millis(25));
@@ -1327,7 +1343,7 @@ fn stream_and_wait(
         .map(|list| {
             let node = node_s.clone();
             std::thread::spawn(move || {
-                let mut c = Conn::open(&node, &Keypair::generate(), chain_id).expect("connect");
+                let mut c = Conn::reach(&node, &Keypair::generate(), chain_id);
                 let (mut ok, mut full_waits) = (0usize, 0usize);
                 let mut bad: Vec<String> = Vec::new();
                 for tx in list {
@@ -1370,7 +1386,7 @@ fn stream_and_wait(
     // finality: wait (with one cheap status request per 2 s, so the client does not compete with
     // the node for CPU) until the mempool is empty, then confirm by re-reading every sender's nonce
     let mut done = 0usize;
-    let mut sc = Conn::open(node, &Keypair::generate(), chain_id).expect("connect");
+    let mut sc = Conn::reach(node, &Keypair::generate(), chain_id);
     let mut last_report = Instant::now();
     while t.elapsed() < Duration::from_secs(3600) {
         loop {
@@ -1404,7 +1420,7 @@ fn stream_and_wait(
         }
     }
     let tot = t.elapsed();
-    let mut c = Conn::open(node, &Keypair::generate(), chain_id).expect("connect");
+    let mut c = Conn::reach(node, &Keypair::generate(), chain_id);
     let (_, h) = c.account(addrs[0]);
     println!(
         "FINALIZED {done}/{accepted} in {:?} -> {:.1} tx/s end-to-end (chain height now {h})",
@@ -1497,7 +1513,7 @@ pub fn loadtest(dir: &Path, node: &str, from: &str, total: usize, conns: usize) 
     let keys: Vec<Keypair> = (0..senders).map(|_| Keypair::generate()).collect();
     let addrs: Vec<Address> = keys.iter().map(|k| k.address()).collect();
     let each = (per as u64) * 2 + 10; // per transfers of 1 coin + fee 1, with room to spare
-    let mut c = Conn::open(node, &Keypair::generate(), chain_id).expect("connect");
+    let mut c = Conn::reach(node, &Keypair::generate(), chain_id);
     let (fa, _) = c.account(funder.address());
     let need = each * senders as u64 + senders as u64;
     if fa.balance < need {

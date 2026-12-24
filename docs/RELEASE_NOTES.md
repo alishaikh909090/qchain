@@ -1,5 +1,12 @@
 # Release notes
 
+## Unreleased
+
+- A command that cannot reach a node, or loses it, says so in one sentence and ends with code 1; it was a Rust panic. After a lost connection it warns
+  that a transaction may have arrived.
+- `windows/testnet-up.bat` waits until the nodes answer before it writes their status. After an update the first start reads the whole chain (33 s for
+  6,707 blocks on a laptop), and the script had asked after 12 s.
+
 ## v0.24.1 — clocks that differ no longer cost blocks (no protocol change)
 
 Not audited. Consensus rules, block encoding, wire messages and the files on disk are unchanged. Nodes run in one network with v0.19.2 and
