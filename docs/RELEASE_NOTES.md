@@ -16,6 +16,7 @@ later. No migration is needed from v0.21 or later.
   so they stay as they are: the node notes it while it executes a block and keeps it in an index of its own (role `rpc`). New: `/api/account/<address>/contract-payments`,
   and `sent` in the receipt of `/api/tx/<id>`. On an existing chain the list begins at the first block after the update and says so; `qchain db rebuild` makes it
   complete. `qchain db verify --deep` checks it.
+- **Checks:** all 50 of `tests/run-all.sh` passed (24 on the evening of 24 December, 26 the night after, on the same source).
 
 ## v0.25.0 — tokens: a standard, and tokens in the wallet and explorer (no protocol change)
 
