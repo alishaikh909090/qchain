@@ -518,6 +518,37 @@ pub struct StateV3 {
     pub storage: crate::storage::StorageMap,
     /// Receipts of the contract transactions in the current block, in block order.
     pub receipts: Vec<crate::vm::Receipt>,
+    /// Coins that contracts sent in the current block. A note for the node's own index: neither encoded nor part of the state root.
+    #[serde(skip)]
+    pub sent: Notes,
+}
+
+/// What executing a block left for the node's indexes.
+pub type Ran = (Vec<crate::vm::Receipt>, Vec<Sent>);
+impl StateV3 {
+    pub fn ran(&self) -> Ran {
+        (self.receipts.clone(), self.sent.0.clone())
+    }
+}
+
+/// Coins a contract sent, in transaction `tx`. The receipt does not say it, and receipts are part of the state root, so they
+/// cannot say more without a new protocol.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sent {
+    pub tx: Hash,
+    pub from: Address,
+    pub to: Address,
+    pub amount: u64,
+}
+
+/// What the node noted while it executed a block. Two states are equal whatever their notes are: a state that was read from a file has
+/// none and is the same state.
+#[derive(Clone, Debug, Default)]
+pub struct Notes(pub Vec<Sent>);
+impl PartialEq for Notes {
+    fn eq(&self, _: &Notes) -> bool {
+        true
+    }
 }
 
 /// Protocol-2 additions to the state.
@@ -1510,6 +1541,16 @@ fn apply_contract_tx(
             w.code.remove(&new_hash);
         }
     }
+    if frame.ok {
+        let id = tx.id();
+        let note = |(from, to, amount)| Sent {
+            tx: id,
+            from,
+            to,
+            amount,
+        };
+        s.v3.sent.0.extend(w.sent().into_iter().map(note));
+    }
     let events = if frame.ok { w.take_events() } else { vec![] };
     let (accounts, contracts, code, storage) = w.into_parts();
     s.accounts = accounts;
@@ -1658,6 +1699,7 @@ pub fn begin_block(
 ) -> Result<(), Reject> {
     // 0. receipts are per block
     s.v3.receipts.clear();
+    s.v3.sent.0.clear();
     // 1. release matured unbonding
     let mut matured = vec![];
     s.unbonding.retain(|u| {

@@ -1,4 +1,4 @@
-# Pre-audit review (v0.15.0 – v0.25.0)
+# Pre-audit review (v0.15.0 – v0.26.0)
 
 An internal review done before engaging an external auditor. It is **not an audit**: it was done by the
 same team that wrote the code, in one pass, and it will have missed things. Its purpose is to remove the
@@ -150,7 +150,7 @@ v0.18.1 adds a dripper that calls the token to its fixture, and both `contract_e
 equals one rebuilt from scratch. That check found F25 within 42 executions; after the fix,
 `state_machine` 6,864 and `contract_exec` 2,565 executions (5 minutes each), 0 crashes.
 Since v0.25.0 it also has three people using a QTS-1 token; the balances must add up to the supply (2,295 executions in 90 s, 0 crashes; a planted
-error was found after 649). After v0.25.0 also a multisig with a thief and a time lock (2,559 executions in 4 minutes, 0 crashes; planted errors in
+error was found after 649). Since v0.26.0 also a multisig with a thief and a time lock (2,559 executions in 4 minutes, 0 crashes; planted errors in
 each were found by the seeds).
 
 About 187 million executions in total before v0.18. Still short of what an auditor would run (days), and

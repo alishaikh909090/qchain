@@ -1,4 +1,4 @@
-# Node storage (v0.25.0)
+# Node storage (v0.26.0)
 
 This file covers what a qchain node keeps on disk, what it trusts at start, how to migrate and roll
 back, and what is still planned. The approved long-term design is a block log, a database and node
@@ -201,6 +201,8 @@ The node prints both sizes at start (`caches: blocks … MiB, database … MiB`)
   address has seen. It is written with the block, like the others. `token_height` in `meta` says how far it goes. If that is not the height of
   the other indexes (the version before had no token index, or ran in between), the next start makes it again from the stored
   receipts, and nothing is executed again. It holds no balances. One movement takes at most five small entries. Test: `tests/token_index.sh`.
+- **Coins sent by contracts** (table `sent`): no receipt says who got them, so the node notes them while it executes a block. They cannot be made from stored data without
+  executing: after an update the list begins at the next block (`sent_from` in `meta`, `from_block` in the API), and `db rebuild` makes it complete.
 - **In memory by default:** the state (accounts, contracts, validators). It grows with the number of
   accounts and contracts, not with the number of blocks. `--low-memory` keeps most of it on disk (Phase 2 below; protocol 3
   chains, experimental), with a cache of its own, `--state-cache-mb`.

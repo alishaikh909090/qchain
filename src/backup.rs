@@ -708,11 +708,7 @@ pub fn restore(
             .blocks
             .attach_disk(store.clone(), 0, crate::node::BLOCK_CACHE_MB << 20);
         // (location in the log, block, receipts) waiting for the database
-        type Done = (
-            Option<(u64, crate::store::Loc)>,
-            Block,
-            Vec<crate::vm::Receipt>,
-        );
+        type Done = (Option<(u64, crate::store::Loc)>, Block, crate::chain::Ran);
         let mut done: Vec<Done> = vec![];
         let mut held = 0usize;
         let flush = |done: &mut Vec<Done>, chain: &mut Chain| -> Result<(), String> {
@@ -721,7 +717,8 @@ pub fn restore(
                 .map(|(s, b, r)| Item {
                     stored: *s,
                     block: b,
-                    receipts: r,
+                    receipts: &r.0,
+                    sent: &r.1,
                 })
                 .collect();
             store.commit(&items).map_err(|e| e.to_string())?;
@@ -744,7 +741,7 @@ pub fn restore(
                 None
             };
             held += crate::blocklog::heap_bytes(b);
-            done.push((loc, b.clone(), chain.state.v3.receipts.clone()));
+            done.push((loc, b.clone(), chain.state.v3.ran()));
             if done.len() >= 64 || held >= 16 << 20 {
                 flush(&mut done, chain)?;
                 held = 0;
@@ -1000,6 +997,7 @@ mod tests {
                     stored,
                     block: &b,
                     receipts: &[],
+                    sent: &[],
                 }])
                 .unwrap();
         }

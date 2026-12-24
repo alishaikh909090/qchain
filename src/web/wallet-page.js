@@ -25,7 +25,7 @@ function lock() {
   seed = keys = acct = shownBal = null; clearInterval(timer); cancelAnimationFrame(balRun); $('bal').textContent = '…'; people = ''; $('s-known').innerHTML = '';
   for (const i of ['s-to', 's-amt', 'd-amt']) $(i).value = '';
   $('s-who').textContent = '';
-  tokens = []; moves = []; coin = null; drawTokens(); clearGroup(); $('tok-a').value = ''; say('m-tok', '');
+  tokens = []; moves = []; paid = []; coin = null; drawTokens(); clearGroup(); $('tok-a').value = ''; say('m-tok', '');
   $('phrase').innerHTML = ''; $('phrase').classList.add('hide'); $('hist').innerHTML = ''; say('m-act', ''); say('m-top', '');
   for (const d of document.querySelectorAll('dialog[open]')) d.close('no');
   route();
@@ -197,7 +197,7 @@ $('b-send').onclick = act(async () => {
   if (await settle(t, `You sent ${plural(a, 'coin')}.`)) { $('s-to').value = $('s-amt').value = ''; $('s-who').textContent = ''; left(); }
 });
 /* ---------- tokens (contracts that follow QTS-1) ---------- */
-let tokens = [], moves = [], coin = null, tokenAge = 0, tokHtml = '';
+let tokens = [], moves = [], paid = [], coin = null, tokenAge = 0, tokHtml = '';
 const picked = () => coin && tokens.find((t) => t.address === coin);
 /** What this browser was told about tokens: 1 keep it in the list, 0 leave it out. */
 const kept = () => { try { return JSON.parse(store.get('qchain.tokens')) || {}; } catch { return {}; } };
@@ -219,10 +219,11 @@ async function loadTokens() {
   const me = keys.address; let l = [];
   try { l = (await api(`/api/account/${me}/tokens`)).tokens; } catch {} // a node without the index: only what was added by hand
   for (const [a, v] of Object.entries(kept())) if (v === 1 && isAddr(a) && !l.some((t) => t.address === a)) { try { l.push((await api(`/api/token/${a}?holder=${me}`)).token); } catch {} }
-  let mv = [];
+  let mv = [], pd = [];
+  try { pd = (await api(`/api/account/${me}/contract-payments`)).payments; } catch {}
   try { mv = (await api(`/api/account/${me}/token-transfers`)).transfers; } catch {}
   if (!keys || keys.address !== me) return;
-  tokens = l.filter((t) => t.balance !== null && t.balance !== undefined); moves = mv; tokenAge = Date.now();
+  tokens = l.filter((t) => t.balance !== null && t.balance !== undefined); moves = mv; paid = pd; tokenAge = Date.now();
   drawTokens();
 }
 const has = (t) => t.balance !== '0';
@@ -411,8 +412,11 @@ function withTokens(h) {
     out.push({id: m.tx, time: m.time, height: m.height, from: m.from, kind: {type: 'token', to: m.to}, move: m, token: t, ok, signed});
     if (own) gone.add(m.tx);
   }
+  for (const m of paid) if (m.to === me) { out.push({id: m.tx, time: m.time, height: m.height, from: m.from, kind: {type: 'paid', to: me}, coins: m}); if (mine.has(m.tx)) gone.add(m.tx); }
   return out.length ? [...h.filter((t) => !gone.has(t.id)), ...out].sort((a, b) => b.height - a.height) : h;
 }
+/** Coins a contract paid to this wallet: out of a shared wallet, a time lock. */
+const paidRow = (t) => `<div>${mark(t.from, 38, true)}<div class="grow"><a href="/#/tx/${esc(t.id)}">Received</a><div class="sub">from ${shared()[t.from] ? esc(shared()[t.from]) : `the contract <span class="mono">${esc(short(t.from))}</span>`}</div></div><div><div class="amt in">+${fmt(t.coins.amount)}</div><div class="sub" style="text-align:right">${esc(ago(t.time))}</div></div></div>`;
 function tokenRow(t) {
   const me = keys.address, {from, to, amount} = t.move, out = from === me, self = out && to === me, other = out ? to : from, none = other === NOBODY;
   const title = self ? 'To yourself' : out ? (none ? 'Destroyed' : 'Sent') : none ? 'Newly made for you' : 'Received';
@@ -426,6 +430,7 @@ async function activity() {
   drawKnown(h);
   let day = '';
   $('hist').innerHTML = h.length ? h.slice(0, 25).map((t) => {
+    if (t.coins) { const d = dayOf(t.time), top = d !== day ? `<div class="day">${esc(d)}</div>` : ''; day = d; return top + paidRow(t); }
     if (t.move) { const d = dayOf(t.time), top = d !== day ? `<div class="day">${esc(d)}</div>` : ''; day = d; return top + tokenRow(t); }
     const d = dayOf(t.time), top = d !== day ? `<div class="day">${esc(d)}</div>` : ''; day = d;
     const k = t.kind, to = k.to || k.validator, from = t.from === me, self = from && to === me, pay = k.type === 'transfer';

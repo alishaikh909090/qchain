@@ -409,6 +409,7 @@ fn index_of_movements() {
             stored: None,
             block,
             receipts,
+            sent: &[],
         }])
         .unwrap();
     }

@@ -8,7 +8,7 @@
 $ErrorActionPreference = 'Stop'
 trap { ("SCRIPT ERROR: " + $_.Exception.Message + " (line " + $_.InvocationInfo.ScriptLineNumber + ")") | Add-Content (Join-Path (Split-Path -Parent $PSCommandPath) 'logs\migrate-test.log'); Write-Host $_; 'MIGRATE TEST: FAILED (script error)' | Add-Content (Join-Path (Split-Path -Parent $PSCommandPath) 'logs\migrate-test.log'); exit 1 }
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
-$Ver = '0.25.0'
+$Ver = '0.26.0'
 $Log = Join-Path $Root 'logs\migrate-test.log'
 New-Item -ItemType Directory -Force (Join-Path $Root 'logs') | Out-Null
 "[$(Get-Date -Format s)] migrate test v$Ver start" | Set-Content $Log

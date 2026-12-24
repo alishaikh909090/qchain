@@ -37,8 +37,8 @@ function Arrived($pattern, $since, $folders) {  # newest file with this name sav
 }
 function Height($port) { try { return [int](Invoke-RestMethod -TimeoutSec 5 "http://127.0.0.1:$port/api/status").height } catch { return -1 } }
 function BuildQchain {  # the version with backup and restore, from its source next to this script; returns the .exe
-    $name = @('qchain-v0.25.0', 'qchain-v0.25.0-test') | Where-Object { (Test-Path (Join-Path $Root $_)) -or (Test-Path (Join-Path $Root "$_.tar.gz")) } | Select-Object -First 1
-    if (-not $name) { throw 'qchain-v0.25.0.tar.gz is not in this folder' }
+    $name = @('qchain-v0.26.0', 'qchain-v0.26.0-test') | Where-Object { (Test-Path (Join-Path $Root $_)) -or (Test-Path (Join-Path $Root "$_.tar.gz")) } | Select-Object -First 1
+    if (-not $name) { throw 'qchain-v0.26.0.tar.gz is not in this folder' }
     $src = Join-Path $Root $name
     $exe = Join-Path $src 'target\release\qchain.exe'
     if (Test-Path $exe) { return $exe }

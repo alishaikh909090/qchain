@@ -64,6 +64,9 @@ with sync_playwright() as pw:
     until(a,"document.getElementById('g-worth').textContent.includes('1 other token')"); a.click("#tok-add summary"); a.fill("#tok-a",RUPI); a.click("#b-tok"); until(a,"document.getElementById('g-worth').textContent.includes('100 RUPI')")
     a.select_option("#g-what",RUPI); a.fill("#g-to",DAVE); a.fill("#g-amt","12.345"); bad(a,"#b-g-pay","at most 2 digits"); a.fill("#g-amt","100.01"); bad(a,"#b-g-pay","It has only 100 RUPI"); a.fill("#g-amt","12.5"); r0=rupi(DAVE); go(a,"#b-g-pay","12.5 RUPI",DAVE,RUPI)
     until(c,card+"===1"); assert "12.5 RUPI" in c.inner_text("#g-open"); go(c,"[data-do=approve]","12.5 RUPI",RUPI); until(c,"!!document.querySelector('[data-do=execute]')"); m=go(c,"[data-do=execute]","12.5 RUPI"); assert "Paid 12.5 RUPI" in m,m; assert (rupi(DAVE)-r0,rupi(G))==(1250,8750); print("paid 12.5 tokens")
+    # what a shared wallet pays is in the receiver's list, with its name
+    a.select_option("#g-what",""); a.fill("#g-to",PB); a.fill("#g-amt","33"); go(a,"#b-g-pay","33 coins",PB); until(c,card+"===1"); go(c,"[data-do=approve]","33 coins"); until(c,"!!document.querySelector('[data-do=execute]')"); go(c,"[data-do=execute]","33 coins")
+    until(b,"document.getElementById('hist').textContent.includes('+33')"); t=b.inner_text("#hist"); assert "from Family" in t.split("+33")[0],t; x=api("account/"+PB+"/contract-payments"); assert x["from_block"]==1 and [(p["from"],p["to"],p["amount"]) for p in x["payments"]]==[(G,PB,33)]; assert api("tx/"+x["payments"][0]["tx"])["receipt"]["sent"]==[{"from":G,"to":PB,"amount":33}]; print("the receiver sees it")
     # a yes taken back
     a.select_option("#g-what",""); a.fill("#g-to",DAVE); a.fill("#g-amt","7"); go(a,"#b-g-pay","7 coins"); until(a,card+"===1"); go(a,"[data-do=revoke]","removes it"); until(a,card+"===0")
     # a node that lies to ben: it shows another receiver than the chain has
@@ -89,6 +92,6 @@ with sync_playwright() as pw:
     a.fill("#g-to",DAVE); a.fill("#g-amt","20"); go(a,"#b-g-pay"); until(a,card+"===1"); shot(a,"ann"); a.set_viewport_size({"width":390,"height":844}); a.wait_for_timeout(300); assert a.evaluate("document.documentElement.scrollWidth")==390; shot(a,"phone"); a.click("#theme"); a.set_viewport_size({"width":1280,"height":900}); a.wait_for_timeout(300); shot(a,"dark")
     a.click("#b-lock"); a.wait_for_selector("#v-unlock:not(.hide)"); t=a.evaluate("document.getElementById('v-main').textContent"); assert "Family" not in t and G not in t and a.evaluate("group===null")
     a.fill("#upw","correct horse"); a.click("#b-unlock"); until(a,"!!keys"); a.click("[data-t=shared]"); until(a,"!!groupData"); a.click("#b-g-forget"); until(a,"!group"); assert a.is_visible("#g-none")
-    a.goto(A+"/#/address/"+G); until(a,"document.querySelector('#stage h1')?.textContent.trim()==='Shared wallet'"); assert "2 of 2 owners" in a.inner_text("#page"); a.wait_for_timeout(300); shot(a,"explorer"); a.goto(A+"/#/address/"+TRAP); until(a,"document.getElementById('page').textContent.includes('Not safe')")
+    a.goto(A+"/#/address/"+G); until(a,"document.querySelector('#stage h1')?.textContent.trim()==='Shared wallet'"); t=a.evaluate("document.getElementById('page').textContent"); assert "2 of 2 owners" in t and "−1,250" in t and "−33" in t,t; a.wait_for_timeout(300); shot(a,"explorer"); a.goto(A+"/#/address/"+TRAP); until(a,"document.getElementById('page').textContent.includes('Not safe')")
     assert not errs,errs
 print("SHARED WALLETS: ALL PASS")

@@ -26,11 +26,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 /// A migrated block waiting for its database commit: (its new log record, the block, its receipts).
-type Done = (
-    Option<(u64, crate::store::Loc)>,
-    Block,
-    Vec<crate::vm::Receipt>,
-);
+type Done = (Option<(u64, crate::store::Loc)>, Block, crate::chain::Ran);
 
 fn node_dir(dir: &Path, key: &str) -> PathBuf {
     dir.join(format!("node-{key}"))
@@ -157,7 +153,8 @@ pub fn migrate(dir: &Path, key: &str, role: Role) -> Result<(), String> {
             .map(|(s, b, r)| Item {
                 stored: *s,
                 block: b,
-                receipts: r,
+                receipts: &r.0,
+                sent: &r.1,
             })
             .collect();
         store.commit(&items).map_err(|e| e.to_string())?;
@@ -208,7 +205,7 @@ pub fn migrate(dir: &Path, key: &str, role: Role) -> Result<(), String> {
             format!("block {h} does not verify ({e:?}); nothing was changed in the old files")
         })?;
         done_bytes += crate::blocklog::heap_bytes(&b);
-        done.push((loc, b, chain.state.v3.receipts.clone()));
+        done.push((loc, b, chain.state.v3.ran()));
         // one database commit per 64 blocks, or sooner for large blocks (bounded memory)
         if done.len() >= 64 || done_bytes >= 16 << 20 {
             flush(&mut done, &mut chain)?;
@@ -513,12 +510,27 @@ pub fn verify(dir: &Path, key: &str, deep: bool) -> Result<usize, String> {
                 b.votes = nx.last_commit.clone();
             }
             let bh = b.header.height;
+            let ids: Vec<Hash> = b.txs.iter().map(|t| t.id()).collect();
             if let Err(e) = chain.commit(b) {
                 bad(format!("block {bh} does not re-execute: {e:?}"));
                 break;
             }
             if bh <= on {
                 chain.blocks.note_written(bh as usize);
+            }
+            if role.indexes() && (store.sent_from()..=index_height).contains(&bh) {
+                for id in ids {
+                    let made = chain.state.v3.sent.0.iter().filter(|x| x.tx == id);
+                    let made: Vec<_> = made.map(|x| (x.from, x.to, x.amount)).collect();
+                    let mut kept = store.sent(crate::store::BY_TX, &id, usize::MAX);
+                    kept.reverse();
+                    if !kept.iter().map(|x| (x.2, x.3, x.4)).eq(made) {
+                        bad(format!(
+                            "coins sent by contracts are listed wrongly for {}",
+                            hex::encode(id)
+                        ));
+                    }
+                }
             }
             if let Some((_, root)) = on_disk.take_if(|(h, _)| *h == bh) {
                 // what a start would load, compared in full, not only by its root

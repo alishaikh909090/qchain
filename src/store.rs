@@ -65,6 +65,13 @@ const TOKEN_SEEN: TableDefinition<&[u8; 64], &[u8; 9]> = TableDefinition::new("t
 const TOKEN_MOVES: TableDefinition<&[u8; 49], ()> = TableDefinition::new("token_moves");
 /// What the two tables above know: blocks 1..=this. Older versions of qchain do not write it.
 const TOKEN_HEIGHT: &str = "token_height";
+/// `BY_HOLDER` ‖ address, or `BY_TX` ‖ transaction id, ‖ height ‖ position ‖ number (BE) -> from ‖ to ‖ amount (BE): coins that contracts
+/// sent. Known only for blocks this node executed with a version that has this table: receipts do not say it.
+const SENT: TableDefinition<&[u8; 49], &[u8; 72]> = TableDefinition::new("sent");
+/// `SENT` has blocks `sent_from`..=`sent_height`.
+const SENT_FROM: &str = "sent_from";
+const SENT_HEIGHT: &str = "sent_height";
+pub const BY_TX: u8 = b'x';
 pub const BY_TOKEN: u8 = b't';
 pub const BY_HOLDER: u8 = b'h';
 
@@ -150,6 +157,8 @@ pub struct Item<'a> {
     pub block: &'a Block,
     /// contract receipts of that block
     pub receipts: &'a [crate::vm::Receipt],
+    /// coins that contracts sent in that block
+    pub sent: &'a [crate::chain::Sent],
 }
 
 pub fn io_err(e: impl std::fmt::Display) -> std::io::Error {
@@ -749,6 +758,9 @@ impl Store {
             w.open_table(RECEIPTS)?;
             m.insert(TOKEN_HEIGHT, &0u64.to_be_bytes()[..])?;
             TokenTables::open(&w)?;
+            m.insert(SENT_FROM, &1u64.to_be_bytes()[..])?;
+            m.insert(SENT_HEIGHT, &0u64.to_be_bytes()[..])?;
+            w.open_table(SENT)?;
         }
         w.commit()?;
         Ok(())
@@ -1068,6 +1080,7 @@ impl Store {
         let w = self.write()?;
         let mut indexed = idx_from;
         let mut tokens = self.token_height();
+        let mut sent_to = self.meta_u64(SENT_HEIGHT);
         {
             let mut m = w.open_table(META)?;
             let mut locs = w.open_table(BLOCK_LOC)?;
@@ -1077,6 +1090,7 @@ impl Store {
             let mut seq = w.open_table(TX_SEQ)?;
             let mut rec = w.open_table(RECEIPTS)?;
             let mut tok = TokenTables::open(&w)?;
+            let mut sent = w.open_table(SENT)?;
             for it in items {
                 let h = it.block.header.height;
                 if let Some((sh, loc)) = it.stored {
@@ -1108,12 +1122,28 @@ impl Store {
                     if tokens == indexed {
                         tokens = h;
                     }
+                    for (n, x) in it.sent.iter().enumerate() {
+                        let Some((i, _)) = place.get(&x.tx) else {
+                            continue;
+                        };
+                        let row: [u8; 72] = [&x.from[..], &x.to, &x.amount.to_be_bytes()]
+                            .concat()
+                            .try_into()
+                            .unwrap();
+                        for (by, a) in [(BY_HOLDER, x.from), (BY_HOLDER, x.to), (BY_TX, x.tx)] {
+                            sent.insert(&move_key(by, &a, h, *i, n as u32), &row)?;
+                        }
+                    }
+                    if sent_to == indexed {
+                        sent_to = h;
+                    }
                     indexed = h;
                 }
                 m.insert("committed_height", &h.to_be_bytes()[..])?;
             }
             m.insert("index_height", &indexed.to_be_bytes()[..])?;
             m.insert(TOKEN_HEIGHT, &tokens.to_be_bytes()[..])?;
+            m.insert(SENT_HEIGHT, &sent_to.to_be_bytes()[..])?;
             m.insert("tx_count", &tx_count.to_be_bytes()[..])?;
         }
         crate::failpoint::hit("before_db_commit", || {});
@@ -1174,6 +1204,7 @@ impl Store {
         w.delete_table(RECEIPTS)?;
         w.delete_table(TOKEN_SEEN)?;
         w.delete_table(TOKEN_MOVES)?;
+        w.delete_table(SENT)?;
         {
             let mut m = w.open_table(META)?;
             m.insert("index_height", &0u64.to_be_bytes()[..])?;
@@ -1184,6 +1215,9 @@ impl Store {
             w.open_table(RECEIPTS)?;
             m.insert(TOKEN_HEIGHT, &0u64.to_be_bytes()[..])?;
             TokenTables::open(&w)?;
+            m.insert(SENT_FROM, &1u64.to_be_bytes()[..])?;
+            m.insert(SENT_HEIGHT, &0u64.to_be_bytes()[..])?;
+            w.open_table(SENT)?;
         }
         w.commit()?;
         Ok(())
@@ -1250,6 +1284,28 @@ impl Store {
         Ok(n)
     }
 
+    /// Coins sent by contracts are known for blocks from here to `index_height` (`from` = 1: all of them).
+    pub fn sent_from(&self) -> u64 {
+        self.meta_u64(SENT_FROM)
+    }
+    /// At start: if a version without that table followed the chain up to here, the table goes on from the next block and says so.
+    /// `qchain db rebuild` makes it complete, because the chain is executed again. Returns the first block known, if that changed.
+    pub fn begin_sent(&self) -> Result<Option<u64>, redb::Error> {
+        let top = self.index_height();
+        if self.meta_raw(SENT_HEIGHT).is_some() && self.meta_u64(SENT_HEIGHT) == top {
+            return Ok(None);
+        }
+        let w = self.write()?;
+        {
+            let mut m = w.open_table(META)?;
+            m.insert(SENT_FROM, &(top + 1).to_be_bytes()[..])?;
+            m.insert(SENT_HEIGHT, &top.to_be_bytes()[..])?;
+            w.open_table(SENT)?;
+        }
+        w.commit()?;
+        Ok(Some(top + 1))
+    }
+
     // ---------- API lookups (indexing role) ----------
 
     pub fn tx_loc(&self, id: &Hash) -> Option<(u64, u32)> {
@@ -1274,6 +1330,31 @@ impl Store {
                     .map(|(k, _)| un12(k.value()[32..].try_into().unwrap()))
                     .collect(),
             )
+        })()
+        .unwrap_or_default()
+    }
+
+    /// Coins that contracts sent from or to an address (`BY_HOLDER`) or in a transaction (`BY_TX`), newest first: (height, position, from, to,
+    /// amount).
+    pub fn sent(
+        &self,
+        by: u8,
+        a: &[u8; 32],
+        limit: usize,
+    ) -> Vec<(u64, u32, Address, Address, u64)> {
+        (|| -> Option<Vec<_>> {
+            let r = self.db.begin_read().ok()?;
+            let t = r.open_table(SENT).ok()?;
+            let lo = move_key(by, a, 0, 0, 0);
+            let hi = move_key(by, a, u64::MAX, u32::MAX, u32::MAX);
+            let row = |k: &[u8; 49], v: &[u8; 72]| {
+                let (h, i) = un12(k[33..45].try_into().unwrap());
+                let a = |x: usize| -> Address { v[x..x + 32].try_into().unwrap() };
+                let n = u64::from_be_bytes(v[64..].try_into().unwrap());
+                (h, i, a(0), a(32), n)
+            };
+            let it = t.range(&lo..=&hi).ok()?.rev().take(limit).flatten();
+            Some(it.map(|(k, v)| row(k.value(), v.value())).collect())
         })()
         .unwrap_or_default()
     }
@@ -1305,7 +1386,10 @@ impl Store {
         let w = self.write().unwrap();
         w.delete_table(TOKEN_SEEN).unwrap();
         w.delete_table(TOKEN_MOVES).unwrap();
-        w.open_table(META).unwrap().remove(TOKEN_HEIGHT).unwrap();
+        for k in [TOKEN_HEIGHT, SENT_FROM, SENT_HEIGHT] {
+            w.open_table(META).unwrap().remove(k).unwrap();
+        }
+        w.delete_table(SENT).unwrap();
         w.commit().unwrap();
     }
 
@@ -1484,6 +1568,7 @@ mod tests {
                 stored,
                 block: &bs[h],
                 receipts: &[],
+                sent: &[],
             }])
             .unwrap();
         }

@@ -1135,3 +1135,156 @@ fn what_the_wallet_contracts_cost() {
     show("lock_tokens", n.call(0, &t, "lock_tokens", &input, 0));
     show("claim tokens", n.call(1, &t, "claim", &u64le(1), 0));
 }
+
+// ---------- the node's list of coins that contracts sent ----------
+
+/// Which coins a contract sent is in no receipt. The node notes it while it executes a block; the notes are not in the encoded state, the state
+/// root or a comparison of two states. The index made of them says who got what, also after a version without it followed the chain.
+#[test]
+fn coins_sent_by_contracts_are_listed() {
+    use crate::store::{BY_HOLDER, BY_TX, Item, Role, Store};
+    let mut n = Net::new(3);
+    let mut ran: Vec<(Block, Ran)> = vec![];
+    let keep = |n: &Net, ran: &mut Vec<_>| ran.push((n.c.tip().clone(), n.c.state.v3.ran()));
+    let (a, b) = (n.addr(0), n.addr(1));
+    let (w, _) = n.deploy(0, MULTISIG, &owners(1, &[a, b]));
+    keep(&n, &mut ran);
+    let (piggy, _) = n.deploy(0, PIGGY, b"");
+    keep(&n, &mut ran);
+    pay(&mut n, 0, &w, 1_000);
+    keep(&n, &mut ran);
+    assert!(
+        n.c.state.v3.sent.0.is_empty(),
+        "an ordinary payment is no contract's"
+    );
+    let go = |n: &mut Net, ran: &mut Vec<_>, u: usize, c: &Address, m: &str, i: &[u8], v: u64| {
+        let r = n.call(u, c, m, i, v);
+        ran.push((n.c.tip().clone(), n.c.state.v3.ran()));
+        r
+    };
+    let call = |to: &Address, coins: u64, m: &str, input: &[u8]| {
+        [
+            &args(&[to], &[coins, m.len() as u64])[..],
+            m.as_bytes(),
+            input,
+        ]
+        .concat()
+    };
+    // the coins a caller sends along are in the transaction already
+    assert!(go(&mut n, &mut ran, 0, &piggy, "deposit", b"", 40).ok);
+    assert!(n.c.state.v3.sent.0.is_empty());
+    assert!(
+        go(
+            &mut n,
+            &mut ran,
+            0,
+            &w,
+            "propose_pay",
+            &args(&[&b], &[70]),
+            0
+        )
+        .ok
+    );
+    let paid = go(&mut n, &mut ran, 0, &w, "execute", &u64le(0), 0);
+    assert!(paid.ok);
+    let noted = |n: &Net| -> Vec<(Address, Address, u64)> {
+        let v = &n.c.state.v3.sent.0;
+        v.iter().map(|x| (x.from, x.to, x.amount)).collect()
+    };
+    assert_eq!(noted(&n), [(w, b, 70)]);
+    // the notes are nowhere in the state
+    let mut bare = n.c.state.clone();
+    bare.v3.sent = Notes::default();
+    assert_eq!(
+        crate::codec::to_vec(&bare).unwrap(),
+        crate::codec::to_vec(&n.c.state).unwrap()
+    );
+    assert_eq!(state_root(&bare), state_root(&n.c.state));
+    assert_eq!(bare, n.c.state);
+    // from contract to contract, and one that fails: nothing
+    go(
+        &mut n,
+        &mut ran,
+        0,
+        &w,
+        "propose_call",
+        &call(&piggy, 30, "deposit", b""),
+        0,
+    );
+    assert!(go(&mut n, &mut ran, 1, &w, "execute", &u64le(1), 0).ok);
+    assert_eq!(noted(&n), [(w, piggy, 30)]);
+    go(
+        &mut n,
+        &mut ran,
+        0,
+        &w,
+        "propose_pay",
+        &args(&[&b], &[5_000]),
+        0,
+    );
+    assert!(!go(&mut n, &mut ran, 0, &w, "execute", &u64le(2), 0).ok);
+    assert!(noted(&n).is_empty(), "a failed call sent nothing");
+    // two in one block, one transaction each
+    let one = |n: &Net, u: usize, input: Vec<u8>| {
+        let kind = TxKind::Call {
+            contract: piggy,
+            method: "withdraw".into(),
+            input,
+            amount: 0,
+            gas: GAS,
+        };
+        n.tx(u, kind, 2)
+    };
+    assert!(go(&mut n, &mut ran, 1, &piggy, "deposit", b"", 9).ok);
+    let txs = [one(&n, 0, u64le(15)), one(&n, 1, u64le(9))];
+    assert!(n.block(&txs).is_empty());
+    keep(&n, &mut ran);
+    assert_eq!(n.c.state.v3.sent.0.len(), 2);
+
+    let dir = std::env::temp_dir().join(format!("qchain-sent-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let genesis = n.c.block_full(0).unwrap().header.hash();
+    let s = Store::open(&dir, CID, genesis, Some(Role::Rpc), true).unwrap();
+    let put = |s: &Store, part: &[(Block, Ran)]| {
+        for (block, r) in part {
+            let item = Item {
+                stored: None,
+                block,
+                receipts: &r.0,
+                sent: &r.1,
+            };
+            s.commit(&[item]).unwrap();
+        }
+    };
+    put(&s, &ran);
+    assert_eq!((s.sent_from(), s.begin_sent().unwrap()), (1, None));
+    let of = |s: &Store, by: u8, x: &[u8; 32]| -> Vec<(Address, Address, u64)> {
+        s.sent(by, x, 100)
+            .into_iter()
+            .map(|x| (x.2, x.3, x.4))
+            .collect()
+    };
+    assert_eq!(
+        of(&s, BY_HOLDER, &b),
+        [(piggy, b, 9), (w, b, 70)],
+        "newest first"
+    );
+    assert_eq!(of(&s, BY_HOLDER, &a), [(piggy, a, 15)]);
+    assert_eq!(of(&s, BY_HOLDER, &w), [(w, piggy, 30), (w, b, 70)]);
+    assert_eq!(of(&s, BY_HOLDER, &piggy).len(), 3);
+    assert_eq!(of(&s, BY_TX, &paid.tx), [(w, b, 70)]);
+    assert_eq!(s.sent(BY_HOLDER, &b, 1).len(), 1);
+    // as an older version leaves it, in the middle of the chain: known from the next block on, and it says so
+    s.clear_indexes().unwrap();
+    let cut = ran.len() - 1;
+    put(&s, &ran[..cut]);
+    s.forget_tokens();
+    let top = ran[cut - 1].0.header.height;
+    assert_eq!(s.begin_sent().unwrap(), Some(top + 1));
+    assert_eq!(s.begin_sent().unwrap(), None, "said once");
+    put(&s, &ran[cut..]);
+    assert_eq!(s.sent_from(), top + 1);
+    assert_eq!(of(&s, BY_HOLDER, &b), [(piggy, b, 9)]);
+    drop(s);
+    std::fs::remove_dir_all(&dir).ok();
+}

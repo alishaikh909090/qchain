@@ -187,7 +187,7 @@ const pages = {
         ${t.pending ? '<li><b>Waiting</b>for the next block</li><li><b>Not final yet</b></li>'
       : `<li class="y"><b>In block ${blk(t.height)}</b>${esc(utc(t.time))}</li><li class="y"><b>Final</b>${plural(t.confirmations, 'block')} deep, cannot be reversed</li>`}
       </ul></div>`,
-    html: `${mv.length && !pay ? `<section class="panel"><header><h2>Tokens moved</h2></header>${moveTable(mv, known)}</section>` : ''}${contractTx(t)}
+    html: `${t.receipt && t.receipt.sent && t.receipt.sent.length ? `<section class="panel"><header><h2>Coins paid by contracts</h2></header>${moveTable(t.receipt.sent, {})}</section>` : ''}${mv.length && !pay ? `<section class="panel"><header><h2>Tokens moved</h2></header>${moveTable(mv, known)}</section>` : ''}${contractTx(t)}
     <section class="panel"><header><h2>Details</h2></header>${kv([
       ['From', `<span class="mono">${esc(t.from)}</span>${copyBtn(t.from)}`],
       to && [label, `<span class="mono">${esc(to)}</span>${copyBtn(to)}`],
@@ -204,8 +204,8 @@ const pages = {
     a = String(a).toLowerCase();
     const at = encodeURIComponent(a), or = (path) => api(path).catch(() => null);
     // all at once: on a slow line each round trip is seen
-    const [acc, txs, con, ask, held, mv, its] = await Promise.all([api('/api/account/' + at), api('/api/account/' + at + '/txs'), or('/api/contract/' + at),
-      or('/api/token/' + at), or('/api/account/' + at + '/tokens'), or('/api/account/' + at + '/token-transfers'), or('/api/token/' + at + '/transfers')]);
+    const [acc, txs, con, ask, held, mv, its, paid] = await Promise.all([api('/api/account/' + at), api('/api/account/' + at + '/txs'), or('/api/contract/' + at),
+      or('/api/token/' + at), or('/api/account/' + at + '/tokens'), or('/api/account/' + at + '/token-transfers'), or('/api/token/' + at + '/transfers'), or('/api/account/' + at + '/contract-payments')]);
     const safe = con && MULTISIG.includes(con.code_hash) && await api('/api/view', {method: 'POST', body: JSON.stringify({contract: a, method: 'owners_of'})}).then((r) => (r.ok ? r.return : null)).catch(() => null);
     const tok = con && ask && (ask.token.standard || (ask.token.name && ask.token.supply)) ? ask.token : null, own = tok && its;
     const given = acc.delegations.reduce((x, d) => x + d.amount, 0), back = acc.unbonding.reduce((x, u) => x + u.amount, 0);
@@ -222,6 +222,7 @@ const pages = {
     ${own && own.transfers.length ? `<section class="panel"><header><h2>${own.transfers.length >= 50 ? 'Latest 50 movements' : plural(own.transfers.length, 'movement')} of this token</h2></header>${moveTable(own.transfers, own.tokens)}</section>` : ''}
     ${held && held.tokens.some((t) => t.balance && t.balance !== '0') ? heldCard(held) : ''}
     ${mv && mv.transfers.length ? `<section class="panel"><header><h2>Tokens in and out</h2></header>${moveTable(mv.transfers, mv.tokens, a)}</section>` : ''}
+    ${paid && paid.payments.length ? `<section class="panel"><header><h2>${con ? 'Coins it paid or got from contracts' : 'Coins from contracts'}</h2>${paid.from_block > 1 ? `<span class="muted">this node lists them from block ${fmt(paid.from_block)} on</span>` : ''}</header>${moveTable(paid.payments, {}, a)}</section>` : ''}
     ${con ? contractCard(con) : ''}
     <section class="panel"><header><h2>${txs.length ? (txs.length >= 100 ? 'Latest 100 transactions' : plural(txs.length, 'transaction')) : 'No transactions'}</h2></header>
       ${txs.length ? longList(txs, a) : ''}</section>
@@ -247,10 +248,10 @@ async function tokensIn(list) {
 const tokenLink = (a, t) => `<a href="#/address/${esc(a)}" title="${esc(a)}">${esc(t && (t.symbol || t.name) ? tokenName(t) : short(a, 6, 4))}</a>`;
 function moveTable(list, known, me) {
   const end = (a, none) => a === NOBODY ? `<span class="muted">${none}</span>` : a === me ? '<span class="muted">this address</span>' : who(a);
-  const much = (m) => { const t = known[m.token]; return `${me && m.from !== m.to ? (m.from === me ? '−' : '+') : ''}${units(m.amount, t && t.decimals)} ${tokenLink(m.token, t)}`; };
+  const much = (m) => { if (!m.token) return `${me ? (m.from === me ? '−' : '+') : ''}${fmt(m.amount)}`; const t = known[m.token]; return `${me && m.from !== m.to ? (m.from === me ? '−' : '+') : ''}${units(m.amount, t && t.decimals)} ${tokenLink(m.token, t)}`; };
   const from = 'newly made', to = 'destroyed', when = list[0].time !== undefined;
   if (phone.matches) return `<div class="rows">${list.map((m) => `<div><span class="pair">${mark(m.from === NOBODY ? m.token : m.from, 30, m.from === NOBODY)}${m.to === NOBODY ? '' : mark(m.to, 30)}</span><div class="grow"><div>${much(m)}</div><div class="sub">${m.from === NOBODY ? from : link(m.from, 6, 4)} to ${m.to === NOBODY ? to : link(m.to, 6, 4)}</div></div>${when ? `<div class="amt"><div class="sub"><a href="#/tx/${esc(m.tx)}">${esc(ago(m.time))}</a></div></div>` : ''}</div>`).join('')}</div>`;
-  return `<div class="scroll"><table><thead><tr>${when ? '<th scope="col">Transaction</th>' : ''}<th scope="col">From</th><th scope="col">To</th><th scope="col" class="num">Tokens</th>${when ? '<th scope="col" class="num opt">Block</th><th scope="col" class="num opt">When</th>' : ''}</tr></thead>
+  return `<div class="scroll"><table><thead><tr>${when ? '<th scope="col">Transaction</th>' : ''}<th scope="col">From</th><th scope="col">To</th><th scope="col" class="num">${list[0].token ? 'Tokens' : 'Coins'}</th>${when ? '<th scope="col" class="num opt">Block</th><th scope="col" class="num opt">When</th>' : ''}</tr></thead>
   <tbody>${list.map((m) => `<tr>${when ? `<td>${txl(m.tx, 8, 4)}</td>` : ''}<td>${end(m.from, from)}</td><td>${end(m.to, to)}</td><td class="num">${much(m)}</td>${when ? `<td class="num opt">${blk(m.height)}</td><td class="num muted opt">${esc(ago(m.time))}</td>` : ''}</tr>`).join('')}</tbody></table></div>`;
 }
 /** A shared wallet (contracts/README.md, multisig): the number that must agree, then the owners. */

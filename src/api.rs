@@ -10,6 +10,7 @@
 //!   GET  /api/account/<hex>   balance, nonce, stake
 //!   GET  /api/account/<hex>/tokens           tokens the address has or had, asked of their contracts
 //!   GET  /api/account/<hex>/token-transfers  movements of tokens from and to the address, newest first
+//!   GET  /api/account/<hex>/contract-payments  coins that contracts sent from and to the address, newest first
 //!   GET  /api/token/<hex>[?holder=<hex>]     one token: name, symbol, decimals, supply, who can make more
 //!   GET  /api/token/<hex>/transfers          movements of the token, newest first
 //!   GET  /api/genesis         genesis.bin (for new nodes joining)
@@ -99,6 +100,8 @@ pub enum ApiReq {
     },
     /// the tokens of an address
     Tokens(Address),
+    /// coins that contracts sent from or to an address
+    Sent(Address),
     /// movements of the tokens of an address, or of one token
     TokenMoves {
         of: Address,
@@ -350,6 +353,9 @@ fn route(
                 .map(|token| ApiReq::Token { token, holder })
                 .ok_or_else(|| err(400, "bad address (64 hex chars)"))
         }
+        (Get, ["api", "account", a, "contract-payments"]) => parse_addr(a)
+            .map(ApiReq::Sent)
+            .ok_or_else(|| err(400, "bad address (64 hex chars)")),
         (Get, ["api", "txs"]) => {
             let limit = query
                 .split('&')

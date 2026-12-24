@@ -227,6 +227,15 @@ impl World {
         self.ledger.push((a, d));
         *self.totals.entry(a).or_default() += d;
     }
+    /// Coins that contracts sent, in order: (from, to, amount). The coins a caller sends with the transaction are not in it (they are in the
+    /// transaction). Every movement is written down as a pair, first who pays.
+    pub fn sent(&self) -> Vec<(Address, Address, u64)> {
+        let pairs = self.ledger.windows(2).filter(|w| w[0].1 < 0);
+        pairs
+            .filter(|w| w[0].0 != w[1].0)
+            .map(|w| (w[0].0, w[1].0, w[1].1 as u64))
+            .collect()
+    }
     /// Net coin movement per address (to apply when the transaction succeeds).
     pub fn deltas(&self) -> &BTreeMap<Address, i128> {
         &self.totals

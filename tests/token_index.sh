@@ -28,6 +28,8 @@ up "$OLD"
 "$B" deploy "${T[@]}" --from alice --wasm contracts/build/standard_token.wasm --arg u64:5000 --arg u64:2 --arg u64:1 --arg 'str:RUPI Rupi' --name std | grep -q SUCCEEDED || bad deploy
 OLDT=$(cat "$D/contracts/old"); TOK=$(cat "$D/contracts/std")
 call alice old transfer --arg addr:bob --arg u64:10; call alice std transfer --arg addr:bob --arg u64:1050; call bob std transfer --arg addr:alice --arg u64:50
+"$B" deploy "${T[@]}" --from alice --wasm contracts/build/piggybank.wasm --name pig | grep -q SUCCEEDED || bad deploy; PIG=$(cat "$D/contracts/pig")
+call bob pig deposit --amount 500; call bob pig withdraw --arg u64:100
 call alice std mint --arg addr:bob --arg u64:7; call bob std burn --arg u64:7
 [ "$(api "account/$BOB/tokens" | jq -r .error)" = "not found" ] && ok "the old version has no such list" || bad "old version: $(api "account/$BOB/tokens")"
 down
@@ -37,6 +39,9 @@ up "$B"
 grep "token index made" "$D/log0.txt" && ok "made from the stored receipts" || bad "no index was made"
 [ "$(api "account/$BOB/tokens" | jq -c '[.tokens[]|[.address,.balance,.used_by_holder]]')" = "[[\"$TOK\",\"1000\",true],[\"$OLDT\",\"10\",false]]" ] && ok "bob: 10.00 RUPI and 10 QTK, as the contracts say" || bad "bob: $(api "account/$BOB/tokens")"
 [ "$(api "token/$TOK/transfers" | jq '.transfers|length')" = 5 ] && [ "$(api "token/$OLDT/transfers" | jq '.transfers|length')" = 2 ] && ok "7 movements" || bad "movements: $(api "token/$TOK/transfers")"
+paid() { api "account/$BOB/contract-payments" | jq -c "[.from_block,[.payments[]|[.from,.to,.amount]]]"; }
+F=$(paid | jq ".[0]"); [ "$F" -gt 1 ] && [ "$(paid)" = "[$F,[]]" ] && grep -q "coins that contracts pay are listed from block $F on" "$D/log0.txt" && ok "coins paid by contracts: from block $F on, and it says so" || bad "payments: $(paid)"
+call bob pig withdraw --arg u64:50; sleep 1; [ "$(paid)" = "[$F,[[\"$PIG\",\"$BOB\",50]]]" ] && ok "the next one is in the list" || bad "payments: $(paid)"
 call bob std transfer --arg addr:alice --arg u64:100   # one more, block by block this time
 sleep 1; said > "$D/filled"
 down; up "$B"
@@ -46,8 +51,9 @@ down
 
 echo "3. compared with an index made block by block (db rebuild), and db verify"
 "$B" db rebuild --dir "$D" --key val0 > "$D/rebuild.txt" 2>&1 || { tail -3 "$D/rebuild.txt"; bad rebuild; }
-"$B" db verify --dir "$D" --key val0 > "$D/verify.txt" 2>&1 && ok "$(tail -1 "$D/verify.txt")" || { tail -5 "$D/verify.txt"; bad verify; }
+"$B" db verify --deep --dir "$D" --key val0 > "$D/verify.txt" 2>&1 && ok "$(tail -1 "$D/verify.txt")" || { tail -5 "$D/verify.txt"; bad verify; }
 up "$B"; said | cmp - "$D/filled" && ok "identical" || bad "the two indexes differ"
+[ "$(paid)" = "[1,[[\"$PIG\",\"$BOB\",50],[\"$PIG\",\"$BOB\",100]]]" ] && ok "after the rebuild all coins paid by contracts are there" || bad "payments: $(paid)"
 down
 
 echo "4. the old version runs in between, then the new one again"

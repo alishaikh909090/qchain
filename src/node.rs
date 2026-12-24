@@ -1353,7 +1353,7 @@ impl Node {
             }
             return false;
         }
-        let rs = self.chain.state.v3.receipts.clone();
+        let ran = self.chain.state.v3.ran();
         // on disk, in this order (crash-safe at every step, docs/STORAGE.md): (1) the block before
         // the tip is appended to the block log WITHOUT its votes (its certificate is this block's
         // last_commit) and synced; (2) tip.bin = this block with its votes; (3) one database
@@ -1379,7 +1379,8 @@ impl Node {
         let item = crate::store::Item {
             stored,
             block: &b,
-            receipts: &rs,
+            receipts: &ran.0,
+            sent: &ran.1,
         };
         if let Err(e) = self.store.commit(&[item]) {
             storage_fatal("state.redb", e);
@@ -2916,6 +2917,12 @@ impl Node {
                     v["carries_pubkey"] = serde_json::json!(t.pk.is_some());
                     if let Some((rh, r)) = self.store.receipt(&id) {
                         v["receipt"] = crate::api::receipt_json(&r, rh);
+                        let sent = self.store.sent(crate::store::BY_TX, &id, usize::MAX);
+                        let row = |x: &(u64, u32, Address, Address, u64)| serde_json::json!({"from": hex::encode(x.2), "to": hex::encode(x.3), "amount": x.4});
+                        // in the order they were made; null if this node was not looking then
+                        v["receipt"]["sent"] = (h >= self.store.sent_from())
+                            .then(|| sent.iter().rev().map(row).collect::<Vec<_>>())
+                            .into();
                     }
                     ok_json(v)
                 }
@@ -3015,6 +3022,27 @@ impl Node {
                     })
                     .collect();
                 ok_json(serde_json::json!(out))
+            }
+            ApiReq::Sent(a) => {
+                if !self.store.role.indexes() {
+                    return err(
+                        404,
+                        "account history is not enabled on this node (--role validator); ask an RPC node",
+                    );
+                }
+                let rows = self
+                    .store
+                    .sent(crate::store::BY_HOLDER, &a, TOKEN_MOVES_MAX);
+                let rows: Vec<_> = (rows.into_iter())
+                    .filter_map(|(h, i, from, to, amount)| {
+                        let b = self.chain.blocks.get(h as usize)?;
+                        Some(serde_json::json!({
+                            "tx": hex::encode(b.txs.get(i as usize)?.id()), "height": h, "time": b.header.time,
+                            "from": hex::encode(from), "to": hex::encode(to), "amount": amount,
+                        }))
+                    })
+                    .collect();
+                ok_json(serde_json::json!({"from_block": self.store.sent_from(), "payments": rows}))
             }
             ApiReq::RecentTxs { limit } => {
                 let out: Vec<_> = self
@@ -3299,14 +3327,15 @@ fn replay_stored(
     before: &mut Option<State>,
 ) -> Option<(u64, String)> {
     const BATCH: u64 = 256;
-    let mut done: Vec<(Block, Vec<crate::vm::Receipt>)> = vec![];
-    let flush = |done: &mut Vec<(Block, Vec<crate::vm::Receipt>)>| {
+    let mut done: Vec<(Block, crate::chain::Ran)> = vec![];
+    let flush = |done: &mut Vec<(Block, crate::chain::Ran)>| {
         let items: Vec<crate::store::Item> = done
             .iter()
             .map(|(b, r)| crate::store::Item {
                 stored: None,
                 block: b,
-                receipts: r,
+                receipts: &r.0,
+                sent: &r.1,
             })
             .collect();
         if let Err(e) = store.commit(&items) {
@@ -3385,7 +3414,7 @@ fn replay_stored(
         *before = Some(old);
         // keeps blocks in memory within the cache budget (they are all in the log already)
         chain.blocks.note_written(bh as usize);
-        done.push((b, chain.state.v3.receipts.clone()));
+        done.push((b, chain.state.v3.ran()));
         if done.len() as u64 >= BATCH {
             flush(&mut done);
         }
@@ -3535,6 +3564,16 @@ fn restore(
                 o.key,
                 t.elapsed().as_secs_f64()
             ),
+            Err(e) => storage_fatal("state.redb", e),
+        }
+    }
+    if store.role.indexes() {
+        match store.begin_sent() {
+            Ok(Some(h)) if h > 1 => println!(
+                "[{}] coins that contracts pay are listed from block {h} on; `qchain db rebuild` makes the list complete",
+                o.key
+            ),
+            Ok(_) => {}
             Err(e) => storage_fatal("state.redb", e),
         }
     }
