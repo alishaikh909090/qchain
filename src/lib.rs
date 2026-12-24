@@ -36,6 +36,7 @@ pub mod statedb;
 pub mod statefile;
 pub mod storage;
 pub mod store;
+pub mod tokens;
 pub mod treebase;
 #[cfg(test)]
 mod vectors;

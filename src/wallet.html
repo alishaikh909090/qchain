@@ -35,7 +35,8 @@ label.check{display:flex;gap:12px;font-weight:400;align-items:flex-start;cursor:
 .words span::before{counter-increment:w;content:counter(w);position:absolute;left:10px;color:var(--muted);font-weight:400;font-size:13px;top:11px}
 @media (max-width:560px){.words{grid-template-columns:repeat(2,1fr)}.gate .panel{padding:20px}}
 .work{display:grid;grid-template-columns:minmax(300px,380px) minmax(0,1fr);gap:24px;align-items:start;padding:12px 0 8px}
-@media (max-width:900px){.work{grid-template-columns:minmax(0,1fr)}}
+/* one column: the balance, what to do, then the tokens and what happened */
+@media (max-width:900px){.work{grid-template-columns:minmax(0,1fr);gap:16px}.work>.side{display:contents}#acts{order:1}#tok{order:2}#past{order:3}}
 /* the balance, on the lattice that belongs to this address */
 .purse{position:relative;overflow:hidden;background:var(--band);color:var(--band-ink);border-radius:16px;padding:24px;min-height:316px;display:flex;flex-direction:column}
 .purse>*{position:relative}
@@ -88,6 +89,17 @@ label:has(+.known:not(:empty)) .to-line:not(:empty){padding-bottom:6px}
 .done .mark:last-child{animation:land .45s .22s cubic-bezier(.2,.8,.2,1) both}
 @keyframes go{from{transform:scaleX(0)}}
 @keyframes land{from{opacity:0;transform:scale(.8)}}
+/* tokens: contracts that keep balances of their own */
+#tok>details{padding:14px 24px}
+#tok>details p{color:var(--muted);font-size:15px}
+#tok .list .list,#tok details .list{margin:0 -24px}
+#tok .row{width:100%;border:0;border-top:1px solid var(--line);background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}
+#tok-list>:first-child{border-top:0}
+@media (hover:hover){#tok .row:hover{background:var(--sunk)}}
+#tok .row:focus-visible{outline:3px solid var(--go);outline-offset:-3px}
+#tok-list .muted{font-size:15px;padding-top:0}
+.known b{font-family:var(--sans);font-weight:600}
+.known .many{color:var(--muted);font-family:var(--sans);font-variant-numeric:tabular-nums}
 .to-line{display:flex;align-items:center;gap:10px;font-weight:400;min-height:26px;font-size:14.5px;color:var(--muted)}
 .act{padding:18px 24px 24px;min-height:22px}
 .msg{overflow-wrap:anywhere}
@@ -189,16 +201,22 @@ dialog form{display:grid;gap:18px;padding:26px}
     </div>
     <button class="btn hide" id="b-faucet">Get free test coins</button>
     <div class="msg box" id="m-top" role="status"></div>
+    <div class="panel" id="tok"><header><h2>Tokens</h2></header>
+      <div class="list" id="tok-list"></div>
+      <details class="hide" id="tok-new"><summary id="tok-new-n"></summary><div><p>Anyone can make a token with any name and send it to you. Keep only those you expected, and compare the contract's address with what the sender told you.</p><div class="list" id="tok-new-list"></div></div></details>
+      <details id="tok-add"><summary>Add a token</summary><div><label>Its contract address<input id="tok-a" name="tok-a" class="mono" spellcheck="false" autocomplete="off" placeholder="64 characters"></label><div><button type="button" class="btn go" id="b-tok">Add it</button></div><div class="msg box" id="m-tok" role="status"></div></div></details>
+    </div>
   </div>
 
   <div class="side">
-    <div class="panel">
+    <div class="panel" id="acts">
       <div class="tabs" id="tabs" role="tablist" aria-label="What to do"><button type="button" role="tab" id="tab-send" aria-controls="t-send" data-t="send" aria-selected="true" class="on">Send</button><button type="button" role="tab" id="tab-receive" aria-controls="t-receive" data-t="receive" aria-selected="false" tabindex="-1">Receive</button><button type="button" role="tab" id="tab-deleg" aria-controls="t-deleg" data-t="deleg" aria-selected="false" tabindex="-1">Earn</button><button type="button" role="tab" id="tab-stake" aria-controls="t-stake" data-t="stake" aria-selected="false" tabindex="-1">Validator</button><button type="button" role="tab" id="tab-contract" aria-controls="t-contract" data-t="contract" aria-selected="false" tabindex="-1">Contracts</button><button type="button" role="tab" id="tab-safety" aria-controls="t-safety" data-t="safety" aria-selected="false" tabindex="-1">Safety</button></div>
 
       <div class="stack" id="t-send" role="tabpanel" aria-labelledby="tab-send">
+        <div class="known hide" id="s-what" role="group" aria-label="What to send"></div>
         <label>To which address?<input id="s-to" name="s-to" class="mono" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="64 characters"><span class="to-line" id="s-who"></span></label>
         <div class="known" id="s-known" role="group" aria-label="Addresses you paid before"></div>
-        <label>How many coins?<span class="field-row"><input id="s-amt" name="s-amt" class="big-in" inputmode="numeric" autocomplete="off" placeholder="0"><button type="button" class="btn" id="b-max">All</button></span><span class="hint" id="s-left">The network takes 1 coin for each transaction.</span></label>
+        <label><span id="s-unit">How many coins?</span><span class="field-row"><input id="s-amt" name="s-amt" class="big-in" inputmode="decimal" autocomplete="off" placeholder="0"><button type="button" class="btn" id="b-max">All</button></span><span class="hint" id="s-left">The network takes 1 coin for each transaction.</span></label>
         <div class="btns"><button class="btn go" id="b-send">Check and send</button></div>
       </div>
 
@@ -246,7 +264,7 @@ dialog form{display:grid;gap:18px;padding:26px}
       <div class="act"><div class="msg box" id="m-act" role="status"></div></div>
     </div>
 
-    <div class="panel"><header><h2>Activity</h2><a id="more" href="/">See it in the explorer</a></header><div class="list" id="hist"></div></div>
+    <div class="panel" id="past"><header><h2>Activity</h2><a id="more" href="/">See it in the explorer</a></header><div class="list" id="hist"></div></div>
   </div>
 </div></div>
 </main>

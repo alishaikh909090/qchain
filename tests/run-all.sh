@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Every check of a release, one after the other. A script in this folder or testnet-*.sh that is neither run here nor listed
 # under "not run" stops it, so that none is forgotten and goes stale. About three hours on two cores.
-#   sudo OLD20=<v0.20 binary> OLD19=<v0.19.2 binary> OLD=<last release's binary> bash tests/run-all.sh [name ...]
-# Results: $OUT/summary.txt and one log per check. Exit 1 on a failure. What needs OLD20, OLD19 or OLD is reported as not run without them.
+#   sudo OLD20=<v0.20 binary> OLD19=<v0.19.2 binary> OLD241=<v0.24.1 binary> OLD=<last release's binary> bash tests/run-all.sh [name ...]
+# Results: $OUT/summary.txt and one log per check. Exit 1 on a failure. What needs one of the OLD… binaries is reported as not run without them.
 # Needs: root (iptables, network namespaces, FUSE), python3 with playwright, opencv, zxing-cpp and python-bitcoinlib,
 # google-chrome, libfaketime, node, cargo-audit, cargo-fuzz.
 set -u
@@ -82,6 +82,8 @@ r slow-line env MBIT=10 python3 tests/slow_link.py
 r clocks env MBIT=20 CLOCK=2.4 python3 tests/slow_link.py
 r relay python3 tests/evil_relay.py
 r web bash tests/web_net.sh explorer_ui.py wallet_ui.py
+r web-tokens bash tests/web_net.sh token_ui.py
+old token-index "${OLD241:-}" OLD241 env OLD="${OLD241:-}" bash tests/token_index.sh
 r web-contracts python3 tests/wallet_contracts_e2e.py
 old mixed "${OLD:-}" OLD env HOURS=0.17 EVERY=60 B="$B" B3="${OLD:-}" python3 tests/soak.py "$OUT/soak"
 r fuzz env SECS="$QCHAIN_FUZZ_SECS" bash fuzz/run-all.sh

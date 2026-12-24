@@ -72,13 +72,16 @@ pub extern "C" fn increment() {             // a method: takes and returns nothi
 
 Examples in `examples/`: **counter**, **token** (fixed-supply fungible token: `transfer`,
 `balance_of`, `name`, `total_supply`), **piggybank** (holds real coins: `deposit` with coins
-attached, `withdraw` your own), **dripper** (a token faucet that calls the token) and
-**counter_v2** (an upgrade of counter).
+attached, `withdraw` your own), **dripper** (a token faucet that calls the token),
+**counter_v2** (an upgrade of counter) and **standard_token** (a token of the standard).
+
+**To make a token, start from `standard_token`**, not from `token`: it follows QTS-1 ([TOKEN_STANDARD.md](TOKEN_STANDARD.md)), so the
+wallet and the explorer show and send it like coins. The crate `token/` has the bookkeeping for tokens with rules of their own.
 
 ## Building
 
     rustup target add wasm32-unknown-unknown
-    ./build.sh            # writes build/counter.wasm, counter_v2.wasm, token.wasm, piggybank.wasm, dripper.wasm
+    ./build.sh            # writes build/counter.wasm, counter_v2.wasm, token.wasm, piggybank.wasm, dripper.wasm, standard_token.wasm
 
 Without the wasm target, `build.sh` compiles Rust's core library from source instead (needs the
 `rust-src` component). The `.wasm` files in `build/` are the ones the tests and `qchain selftest` use.

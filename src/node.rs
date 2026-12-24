@@ -134,6 +134,8 @@ const MAX_INBOUND: usize = 128;
 const MAX_INBOUND_PER_IP: usize = 8;
 /// Longest list the HTTP API returns (account history, recent transactions).
 const API_LIST_MAX: usize = 100;
+/// Longest list of token movements.
+const TOKEN_MOVES_MAX: usize = 50;
 /// Contract receipts a node keeps for its API (the chain itself only keeps the newest block's).
 /// Inbound handshakes allowed per IP: a burst of HS_BURST, then one per HS_REFILL. The responder
 /// does an ML-KEM encapsulation and an ML-DSA signature (~0.3 ms) for every valid first message, so
@@ -467,6 +469,58 @@ struct ViewJob {
     reply: ViewReply,
 }
 
+/// Questions to several tokens for one API answer (tokens.rs).
+struct TokenJob {
+    snap: ViewSnapshot,
+    ask: TokenAsk,
+    reply: Sender<ApiReply>,
+}
+enum TokenAsk {
+    /// one contract, and what `holder` has of it
+    One(Address, Option<Address>),
+    /// all tokens the index knows for an address
+    Of(Address, Arc<crate::store::Store>),
+    /// rows of movements, with the tokens that occur in them
+    In(Vec<serde_json::Value>, Vec<Address>),
+}
+
+enum Work {
+    View(ViewJob),
+    Tokens(TokenJob),
+}
+
+fn token_reply(s: &ViewSnapshot, ask: TokenAsk) -> ApiReply {
+    use crate::{api::*, tokens::*};
+    let mut v = match ask {
+        TokenAsk::One(t, holder) => match describe(s, &t, holder.as_ref()) {
+            Some(x) => serde_json::json!({"token": x}),
+            None => return err(404, "no contract at this address"),
+        },
+        TokenAsk::Of(a, store) => {
+            let all = store.tokens_of(&a);
+            let first: Vec<Address> = all.iter().take(MOST).map(|x| x.0).collect();
+            let mut list = describe_all(s, &first, Some(&a));
+            for x in &mut list {
+                let row = all.iter().find(|(t, ..)| x["address"] == hex::encode(t));
+                if let Some((_, h, own)) = row {
+                    x["last_moved"] = serde_json::json!(h);
+                    x["used_by_holder"] = serde_json::json!(own);
+                }
+            }
+            serde_json::json!({"tokens": list, "total": all.len()})
+        }
+        TokenAsk::In(rows, tokens) => {
+            let known: serde_json::Map<_, _> = describe_all(s, &tokens, None)
+                .into_iter()
+                .map(|x| (x["address"].as_str().unwrap_or("").to_string(), x))
+                .collect();
+            serde_json::json!({"transfers": rows, "tokens": known})
+        }
+    };
+    v["height"] = serde_json::json!(s.height);
+    ok_json(v)
+}
+
 fn view_api_json(r: Result<crate::vm::Frame, &'static str>, height: u64) -> ApiReply {
     match r {
         Ok(o) => crate::api::ok_json(serde_json::json!({
@@ -500,8 +554,8 @@ fn view_msg(r: Result<crate::vm::Frame, &'static str>, height: u64) -> Msg {
     }
 }
 
-fn start_view_workers() -> SyncSender<ViewJob> {
-    let (tx, rx) = sync_channel::<ViewJob>(VIEW_QUEUE);
+fn start_view_workers() -> SyncSender<Work> {
+    let (tx, rx) = sync_channel::<Work>(VIEW_QUEUE);
     let rx = Arc::new(Mutex::new(rx));
     for i in 0..VIEW_WORKERS {
         let rx = rx.clone();
@@ -512,7 +566,14 @@ fn start_view_workers() -> SyncSender<ViewJob> {
             .spawn(move || {
                 loop {
                     let job = rx.lock().unwrap().recv();
-                    let Ok(j) = job else { return };
+                    let j = match job {
+                        Ok(Work::View(j)) => j,
+                        Ok(Work::Tokens(t)) => {
+                            let _ = t.reply.send(token_reply(&t.snap, t.ask));
+                            continue;
+                        }
+                        Err(_) => return,
+                    };
                     let height = j.snap.height;
                     let r = j.snap.call(&j.contract, &j.method, j.input, j.caller);
                     match j.reply {
@@ -535,7 +596,7 @@ struct Node {
     me: Address,
     key: Arc<Keypair>,
     net: Arc<Net>,
-    views: SyncSender<ViewJob>,
+    views: SyncSender<Work>,
     advertise: Option<String>,
     chain: Chain,
     genesis_bytes: Vec<u8>,
@@ -2443,10 +2504,28 @@ impl Node {
                     caller,
                     reply: ViewReply::Api(reply.clone()),
                 };
-                if self.views.try_send(job).is_err() {
+                if self.views.try_send(Work::View(job)).is_err() {
                     let _ = reply.send(crate::api::err(503, "node busy: try again"));
                 }
             }
+            Ev::Api {
+                req: req @ (ApiReq::Token { .. } | ApiReq::Tokens(_) | ApiReq::TokenMoves { .. }),
+                reply,
+            } => match self.token_ask(req) {
+                Err(r) => {
+                    let _ = reply.send(r);
+                }
+                Ok(ask) => {
+                    let job = TokenJob {
+                        snap: ViewSnapshot::of(&self.chain.state, self.chain.height()),
+                        ask,
+                        reply: reply.clone(),
+                    };
+                    if self.views.try_send(Work::Tokens(job)).is_err() {
+                        let _ = reply.send(crate::api::err(503, "node busy: try again"));
+                    }
+                }
+            },
             Ev::Api { req, reply } => {
                 let r = self.api(req);
                 let _ = reply.send(r);
@@ -2677,7 +2756,7 @@ impl Node {
                     caller,
                     reply: ViewReply::Peer(p),
                 };
-                if self.views.try_send(job).is_err() {
+                if self.views.try_send(Work::View(job)).is_err() {
                     self.send(pid, view_msg(Err("node busy: try again"), height));
                 }
             }
@@ -2691,6 +2770,44 @@ impl Node {
     }
 
     // ---------- HTTP API backend ----------
+    /// What the view workers need to answer a question about tokens; or the answer, if they are not needed.
+    fn token_ask(&self, req: ApiReq) -> Result<TokenAsk, ApiReply> {
+        use crate::{api::err, store::*};
+        const NO_INDEX: &str =
+            "token lists are not enabled on this node (--role validator); ask an RPC node";
+        match req {
+            ApiReq::Token { token, holder } => Ok(TokenAsk::One(token, holder)),
+            _ if !self.store.role.indexes() => Err(err(404, NO_INDEX)),
+            ApiReq::Tokens(a) => Ok(TokenAsk::Of(a, self.store.clone())),
+            ApiReq::TokenMoves { of, by_token } => {
+                let by = if by_token { BY_TOKEN } else { BY_HOLDER };
+                let (mut rows, mut tokens) = (vec![], vec![]);
+                for (h, i, e) in self.store.token_moves(by, &of, TOKEN_MOVES_MAX) {
+                    // the index says where; the transaction, its receipt and the block say what
+                    let row = (|| {
+                        let b = self.chain.blocks.get(h as usize)?;
+                        let id = b.txs.get(i as usize)?.id();
+                        let (_, r) = self.store.receipt(&id)?;
+                        let m = crate::tokens::Move::of(r.events.get(e as usize)?)?;
+                        let row = serde_json::json!({
+                            "tx": hex::encode(id), "height": h, "time": b.header.time,
+                            "token": hex::encode(m.token), "from": hex::encode(m.from), "to": hex::encode(m.to),
+                            "amount": m.amount.to_string(),
+                        });
+                        Some((m.token, row))
+                    })();
+                    let Some((token, row)) = row else { continue };
+                    if !tokens.contains(&token) {
+                        tokens.push(token);
+                    }
+                    rows.push(row);
+                }
+                Ok(TokenAsk::In(rows, tokens))
+            }
+            _ => Err(err(404, "not found")),
+        }
+    }
+
     fn api(&mut self, req: ApiReq) -> ApiReply {
         use crate::api::*;
         match req {
@@ -2973,7 +3090,10 @@ impl Node {
                 }))
             }
             // answered by the view workers (see handle); kept for completeness
-            ApiReq::View { .. } => err(503, "views are answered by the view workers"),
+            ApiReq::View { .. }
+            | ApiReq::Token { .. }
+            | ApiReq::Tokens(_)
+            | ApiReq::TokenMoves { .. } => err(503, "answered by the view workers"),
             ApiReq::Tx(tx) => match self.admit_tx(tx, None) {
                 Ok(m) => ok_json(serde_json::json!({"ok": true, "message": m})),
                 Err(w) => err(400, &w),
@@ -3407,6 +3527,17 @@ fn restore(
         }
     };
     let index_height = store.index_height();
+    if store.role.indexes() && store.token_height() != index_height {
+        let t = Instant::now();
+        match store.fill_tokens(&block_at) {
+            Ok(n) => println!(
+                "[{}] token index made from the stored receipts of {index_height} blocks: {n} movements, {:.1} s",
+                o.key,
+                t.elapsed().as_secs_f64()
+            ),
+            Err(e) => storage_fatal("state.redb", e),
+        }
+    }
     let usable = stored.saturating_sub(u64::from(tipb.is_none()));
     // the state on disk (--state-db), if it is of block `least` or later
     let from_disk = |least: u64| -> Option<crate::mirror::Loaded> {

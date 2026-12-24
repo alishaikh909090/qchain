@@ -326,6 +326,14 @@ pub fn verify(dir: &Path, key: &str, deep: bool) -> Result<usize, String> {
             {
                 found.push(format!("tx index wrong for {}", hex::encode(id)));
             }
+            // the token index: every movement in the receipt, under the token and under each address
+            if role.indexes()
+                && b.header.height <= store.token_height()
+                && let Some((_, r)) = store.receipt(&id)
+                && !store.has_token_moves((b.header.height, i as u32), &r)
+            {
+                found.push(format!("token index wrong for {}", hex::encode(id)));
+            }
             txs += 1;
         }
     };

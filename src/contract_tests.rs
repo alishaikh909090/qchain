@@ -8,6 +8,10 @@ use crate::vm::{self, Receipt};
 use std::sync::Arc;
 
 use crate::demo::CID;
+
+#[path = "token_tests.rs"]
+mod token_tests;
+
 const COUNTER: &[u8] = include_bytes!("../contracts/build/counter.wasm");
 const TOKEN: &[u8] = include_bytes!("../contracts/build/token.wasm");
 const PIGGY: &[u8] = include_bytes!("../contracts/build/piggybank.wasm");

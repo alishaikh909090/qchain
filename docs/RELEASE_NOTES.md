@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+No protocol change: consensus rules, gas, block encoding and wire messages are as in v0.24.1, and it works on today's chains.
+
+- **A token standard, QTS-1** (contracts/TOKEN_STANDARD.md): name, symbol, decimals, supply, balances, transfer, allowances, and fixed events. `approve` names the
+  allowance it replaces, so lowering one cannot be used against its owner. New crate `contracts/token`, new example `standard_token` with
+  minting by an owner and burning. The five older examples are byte for byte the same.
+- **Tokens in the wallet like coins:** balances, a choice of what to send, decimals, a review with the token's full address, and the history. Tokens that somebody
+  sends stay apart until they are taken into the list; one with the symbol of a known token is marked; movements that a contract
+  invents are not shown. Warnings before sending to a contract or to an unused address.
+- **Explorer:** a page for each token (supply, who can make more, movements), the tokens of an address, token payments shown like payments.
+- **Node, role `rpc`:** an index of token movements in `state.redb`. An existing chain gets it at the first start from the stored receipts, without executing blocks
+  again; an older version can still open the directory. New: `/api/account/<address>/tokens`, `/api/account/<address>/token-transfers`,
+  `/api/token/<address>`, `/api/token/<address>/transfers`. `qchain db verify` checks the index.
+- Tests: `src/token_tests.rs`, `tests/token_ui.py`, `tests/token_index.sh`, a token mode in the fuzz target `contract_exec`. A bug put into the token on purpose
+  (sending to oneself makes tokens) was found by the unit tests and by the fuzzer.
 - A command that cannot reach a node, or loses it, says so in one sentence and ends with code 1; it was a Rust panic. After a lost connection it warns
   that a transaction may have arrived.
 - `windows/testnet-up.bat` waits until the nodes answer before it writes their status. After an update the first start reads the whole chain (33 s for

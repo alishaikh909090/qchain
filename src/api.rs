@@ -8,6 +8,10 @@
 //!   GET  /api/block/<height>  one block with its transactions
 //!   GET  /api/validators      validator set, stake, jail/slash status, unbonding
 //!   GET  /api/account/<hex>   balance, nonce, stake
+//!   GET  /api/account/<hex>/tokens           tokens the address has or had, asked of their contracts
+//!   GET  /api/account/<hex>/token-transfers  movements of tokens from and to the address, newest first
+//!   GET  /api/token/<hex>[?holder=<hex>]     one token: name, symbol, decimals, supply, who can make more
+//!   GET  /api/token/<hex>/transfers          movements of the token, newest first
 //!   GET  /api/genesis         genesis.bin (for new nodes joining)
 //!   POST /api/faucet          body: hex address -> test coins (rate-limited)
 //!   POST /api/tx              body: hex of a signed transaction (what the browser wallet sends)
@@ -81,6 +85,18 @@ pub enum ApiReq {
     Receipt(Hash),
     /// a contract: code, deployer, balance, storage
     Contract(Address),
+    /// one token, and what `holder` has of it
+    Token {
+        token: Address,
+        holder: Option<Address>,
+    },
+    /// the tokens of an address
+    Tokens(Address),
+    /// movements of the tokens of an address, or of one token
+    TokenMoves {
+        of: Address,
+        by_token: bool,
+    },
     /// read-only contract call (nothing is changed or broadcast)
     View {
         contract: Address,
@@ -300,6 +316,33 @@ fn route(
         (Get, ["api", "account", a, "txs"]) => parse_addr(a)
             .map(ApiReq::AccountTxs)
             .ok_or_else(|| err(400, "bad address (64 hex chars)")),
+        (Get, ["api", "account", a, "tokens"]) => parse_addr(a)
+            .map(ApiReq::Tokens)
+            .ok_or_else(|| err(400, "bad address (64 hex chars)")),
+        (
+            Get,
+            [
+                "api",
+                what @ ("account" | "token"),
+                a,
+                "token-transfers" | "transfers",
+            ],
+        ) if (*what == "token") == (parts[3] == "transfers") => parse_addr(a)
+            .map(|of| ApiReq::TokenMoves {
+                of,
+                by_token: *what == "token",
+            })
+            .ok_or_else(|| err(400, "bad address (64 hex chars)")),
+        (Get, ["api", "token", t]) => {
+            let holder = query.split('&').find_map(|kv| kv.strip_prefix("holder="));
+            let holder = match holder.map(parse_addr) {
+                Some(None) => return Err(err(400, "bad holder address (64 hex chars)")),
+                h => h.flatten(),
+            };
+            parse_addr(t)
+                .map(|token| ApiReq::Token { token, holder })
+                .ok_or_else(|| err(400, "bad address (64 hex chars)"))
+        }
         (Get, ["api", "txs"]) => {
             let limit = query
                 .split('&')

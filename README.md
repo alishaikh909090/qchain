@@ -18,14 +18,15 @@ Docs: [`docs/WHITEPAPER.md`](docs/WHITEPAPER.md) (design) · [`docs/ARCHITECTURE
 ## Smart contracts (protocol 3, the rules of every new chain)
 Programs that live on the chain, written in Rust and compiled to WebAssembly. Every validator runs them
 in the same metered interpreter, so their results are final like any transfer.
-- Write: `contracts/` has the SDK and examples (a counter and an upgrade of it, a token, a piggy bank that holds real coins, a token faucet that calls the token); guide in `contracts/README.md`
+- Write: `contracts/` has the SDK and examples (a counter and an upgrade of it, a token, a piggy bank that holds real coins, a token faucet that calls the token); tokens follow a written standard, `contracts/TOKEN_STANDARD.md`; guide in `contracts/README.md`
 - Contracts call contracts: the callee sees the caller as sender, a failed callee is undone on its own, no re-entrancy, at most 8 deep
 - Upgrades: immutable by default; a contract deployed with an admin can get new code (same address, storage and coins, optional `migrate`), and the admin role can be handed over or given up for good (`qchain upgrade`, `qchain set-admin`)
 - Use: `qchain deploy`, `qchain call`, `qchain view` (free read), the wallet's Contracts tab, or the HTTP API (`/api/contract`, `/api/receipt`, `/api/view`); the explorer shows each contract's code, storage and calls
+- Tokens (QTS-1) are in the wallet like coins: balances, sending, history. Anyone can make a token with any name, so those somebody sends you are kept apart until you take them
 - Gas: fee ≥ 1 coin per 1,000,000 gas, at most 20 M per transaction and 100 M per block; a failing call pays its fee and changes nothing else
 - Deterministic by construction: pinned interpreter (wasmi 2.0.6), eager compilation, no floating point, 1 MiB memory, receipts in the state root (rules in `docs/PROTOCOL_SPEC.md` §16)
 - State root (protocol 3): Merkle trees over every growing map, so a block costs hashing for what it changed, not for the whole state (1,000,000 accounts: 5 ms per block instead of 175 ms)
-- `./testnet-contracts.sh` runs it live on 4 validators. Not yet: an outside review of the gas table, a token standard (docs/ROADMAP.md)
+- `./testnet-contracts.sh` runs it live on 4 validators. Not yet: an outside review of the gas table and of the contracts (docs/ROADMAP.md)
 
 ## Running a network
 - Peer discovery: give a node one `--seeds` address; it learns and dials the rest, and remembers peers across restarts
@@ -114,6 +115,8 @@ Storage
 Pages, documents, fuzzing
 
     bash tests/web_net.sh explorer_ui.py wallet_ui.py     # both pages in headless Chrome against a network it starts
+    bash tests/web_net.sh token_ui.py   # tokens in both pages: sending, false names, invented events
+    OLD=<v0.24.1 binary> bash tests/token_index.sh   # the token index on a chain made by an older version
     python3 tests/wallet_contracts_e2e.py                 # the wallet's Contracts tab, the same way
     python3 tests/docs.py                                 # commands, options, files, constants and versions in the documents against the program
     fuzz/run-all.sh
@@ -185,6 +188,7 @@ script sets `RUSTC_BOOTSTRAP=1`).
 - node.rs: validator adapter (signing, persistence before voting, timers, gossip), mempool, sync, disk storage
 - client.rs: wallet/ops CLI + hostile-client attack suite
 - compact.rs, relay.rs, outbox.rs, here.rs: what nodes send each other, and how little of it twice
+- tokens.rs: what the API says about tokens
 - store.rs, blocklog.rs, dbtool.rs: blocks on disk, the database of positions and indexes, `qchain db ...`
 - backup.rs, scrub.rs: backup and restore, and the check of old blocks
 - statedb.rs and others: the state on disk (`--state-db`, `--low-memory`, experimental)

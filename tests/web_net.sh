@@ -19,13 +19,21 @@ T=(--dir "$D" --node 127.0.0.1:9590)
   "$B" deploy "${T[@]}" --from bob --wasm contracts/build/counter.wasm --admin bob --name ctr
   "$B" call "${T[@]}" --from bob --contract ctr --method increment
   "$B" loadtest "${T[@]}" --from alice --txs 300
+  # tokens of the standard: one that is used, and one with the same symbol that somebody sends to everybody
+  "$B" deploy "${T[@]}" --from alice --wasm contracts/build/standard_token.wasm --arg u64:100000000 --arg u64:2 --arg u64:1 --arg 'str:RUPI Digital Rupi' --name rupi
+  "$B" call "${T[@]}" --from alice --contract rupi --method transfer --arg addr:bob --arg u64:125050
+  "$B" call "${T[@]}" --from bob --contract rupi --method transfer --arg addr:carol --arg u64:5000
+  "$B" call "${T[@]}" --from alice --contract rupi --method mint --arg addr:dave --arg u64:777
+  "$B" call "${T[@]}" --from bob --contract rupi --method burn --arg u64:50
+  "$B" deploy "${T[@]}" --from carol --wasm contracts/build/standard_token.wasm --arg u64:900 --arg u64:0 --arg u64:0 --arg 'str:RUPI Digital Rupi' --name copy
+  "$B" call "${T[@]}" --from carol --contract copy --method transfer --arg addr:bob --arg u64:900
   # a contract that tries to be HTML
   "$B" deploy "${T[@]}" --from carol --wasm contracts/build/token.wasm --arg u64:5 --arg 'str:<img src=x onerror=BAD=1>' --name evil
   "$B" call "${T[@]}" --from carol --contract evil --method '<img src=x onerror=BAD=1>'
   "$B" call "${T[@]}" --from carol --contract evil --method name
 } > "$D/setup.txt" 2>&1
 for t in "$@"; do
-  API=http://127.0.0.1:8590 timeout 300 python3 "tests/$t" || { echo "  FAIL: $t"; BAD=1; }
+  API=http://127.0.0.1:8590 DIR=$D B=$B timeout 300 python3 "tests/$t" || { echo "  FAIL: $t"; BAD=1; }
 done
 [ -z "${KEEP:-}" ] || echo "running: http://127.0.0.1:8590, files in $D"
 [ $BAD = 0 ] && echo "WEB PAGES: ALL PASS" || { echo "WEB PAGES: FAILED"; exit 1; }

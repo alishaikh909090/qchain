@@ -472,6 +472,8 @@ transactions, for the next block. Read-only calls (`view_call`, `POST /api/view`
 `VIEW_GAS` on worker threads against a snapshot of the state at the current height, and are not part of
 consensus; when the workers are busy the node answers "busy". The mempool holds one transaction per
 (sender, nonce). A node with the `rpc` storage role keeps every receipt, every transaction location and every account history since genesis in `state.redb` for its API; a `validator` keeps none (v0.21).
+Tokens are contracts, not a part of the protocol: contracts/TOKEN_STANDARD.md. An `rpc` node also indexes their `Transfer` events; questions to tokens for the
+API run on the same worker threads with 2,000,000 gas each, at most 25 tokens and 1.5 s for one answer.
 Block pacing (v0.20): a leader proposes at least `--block-time-ms` (1 s) after the previous commit; in
 round 0 with an empty mempool it waits `--idle-block-ms` (30 s) unless a transaction arrives, and while
 its own mempool is empty a node stretches its round-0 propose timeout by the same wait (later rounds and

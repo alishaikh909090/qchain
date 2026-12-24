@@ -35,6 +35,21 @@ name = "qchain-sdk"
 version = "0.1.0"
 
 [[package]]
+name = "qchain-token"
+version = "0.1.0"
+dependencies = [
+ "qchain-sdk",
+]
+
+[[package]]
+name = "standard_token"
+version = "0.1.0"
+dependencies = [
+ "qchain-sdk",
+ "qchain-token",
+]
+
+[[package]]
 name = "token"
 version = "0.1.0"
 dependencies = [

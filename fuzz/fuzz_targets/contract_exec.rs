@@ -9,6 +9,8 @@
 //!   - a failed contract changes nothing but the sender's fee and nonce (and the receipt list);
 //!   - running the same transaction twice from the same state gives the same state root
 //!     (catches non-determinism, including any effect of the compiled-module cache).
+//!
+//! A first byte of 240 or more: three people use a token of the standard (QTS-1); the balances always add up to the supply.
 #![no_main]
 use libfuzzer_sys::fuzz_target;
 use qchain::chain::{
@@ -23,6 +25,10 @@ const COUNTER: &[u8] = include_bytes!("../../contracts/build/counter.wasm");
 const TOKEN: &[u8] = include_bytes!("../../contracts/build/token.wasm");
 const PIGGY: &[u8] = include_bytes!("../../contracts/build/piggybank.wasm");
 const DRIPPER: &[u8] = include_bytes!("../../contracts/build/dripper.wasm");
+const STANDARD: &[u8] = include_bytes!("../../contracts/build/standard_token.wasm");
+const TOKEN_METHODS: &[&str] = &[
+    "transfer", "approve", "transfer_from", "mint", "burn", "set_owner", "allowance", "name", "init",
+];
 const METHODS: &[&str] = &[
     "increment", "count", "transfer", "balance_of", "name", "total_supply", "deposit", "withdraw",
     "deposit_of", "drip", "left", "f", "g", "run", "memory", "init", "",
@@ -31,8 +37,12 @@ const METHODS: &[&str] = &[
 struct Fixture {
     keys: Vec<Keypair>,
     state: State,
+    /// the same with the token of the standard
+    with: State,
     supply: u64,
     contracts: Vec<Address>,
+    /// the token of the standard, its supply with the third user
+    standard: Address,
 }
 
 fn tx(k: &Keypair, nonce: u64, kind: TxKind, fee: u64) -> Tx {
@@ -106,11 +116,25 @@ fn fixture() -> &'static Fixture {
         apply_tx_sig_checked(&mut state, &t, CID, &keys[0].address(), 1).unwrap();
         assert!(state.v3.receipts.last().unwrap().ok);
         contracts.push(dripper);
+        let mut input = [1_000u64, 2, 1].map(u64::to_le_bytes).concat();
+        input.extend_from_slice(b"FZS Fuzz");
+        let t = tx(
+            &keys[5],
+            0,
+            TxKind::Deploy { code: STANDARD.to_vec(), input, gas: 2_000_000, admin: None },
+            2,
+        );
+        let mut with = state.clone();
+        apply_tx_sig_checked(&mut with, &t, CID, &keys[0].address(), 1).unwrap();
+        assert!(with.v3.receipts.last().unwrap().ok);
+        let standard = vm::contract_address(&keys[5].address(), 0);
         Fixture {
             keys,
             state,
+            with,
             supply,
             contracts,
+            standard,
         }
     })
 }
@@ -172,11 +196,58 @@ fn check(f: &Fixture, s: &mut State, t: &Tx) {
     assert_eq!(state_root(&fresh), state_root(s), "incremental state root");
 }
 
+fn standard(f: &Fixture, mut r: R) {
+    let mut s = f.with.clone();
+    while let (Some(m), Some(p), Some(n)) = (r.u8(), r.u8(), r.u8()) {
+        let user = &f.keys[3 + p as usize % 3];
+        let who = |i: u8| match i % 8 {
+            6 => [0; 32],
+            7 => f.standard,
+            i => f.keys[i as usize % 6].address(),
+        };
+        let small = |n: u8| match n {
+            250.. => u64::MAX - (n as u64 - 250),
+            n => n as u64 * 5,
+        };
+        let method = TOKEN_METHODS[(m & 0x7f) as usize % TOKEN_METHODS.len()];
+        let (a, b, x) = (who(p >> 2), who(n), small(n));
+        let mut input = match method {
+            _ if m & 0x80 != 0 => r.take(n as usize % 90).to_vec(),
+            "transfer" | "mint" => a.to_vec(),
+            "transfer_from" => [a, b].concat(),
+            "allowance" => [a, b].concat(),
+            "approve" => {
+                let key = [b"a:", &user.address()[..], &a].concat();
+                let now = s.v3.storage.get(&f.standard).unwrap_or_default();
+                let now = now.get(&key).map_or(vec![0; 8], |v| v.to_vec());
+                [&a[..], &now].concat()
+            }
+            "set_owner" => if n & 1 == 0 { a.to_vec() } else { vec![] },
+            _ => vec![],
+        };
+        if m & 0x80 == 0 && matches!(method, "transfer" | "mint" | "transfer_from" | "approve" | "burn") {
+            input.extend(x.to_le_bytes());
+        }
+        let gas = if n == 249 { 150_000 } else { 1_000_000 }; // also: gas that ends in the middle
+        let nonce = s.acct(&user.address()).nonce;
+        let kind = TxKind::Call { contract: f.standard, method: method.into(), input, amount: 0, gas };
+        check(f, &mut s, &tx(user, nonce, kind, vm::gas_fee(gas)));
+        let st = s.v3.storage.get(&f.standard).unwrap_or_default();
+        let num = |v: &[u8]| u64::from_le_bytes(v.try_into().unwrap()) as u128;
+        let sum: u128 = st.iter().filter(|(k, _)| k.starts_with(b"b:")).map(|(_, v)| num(v)).sum();
+        let supply = st.get(&b"supply".to_vec()).map_or(0, |v| num(&v));
+        assert_eq!(sum, supply, "balances do not add up to the supply");
+    }
+}
+
 fuzz_target!(|data: &[u8]| {
     let f = fixture();
     let mut s = f.state.clone();
     let mut r = R(data);
     let Some(mode) = r.u8() else { return };
+    if mode >= 240 {
+        return standard(f, r);
+    }
     let user = &f.keys[5];
     let mut nonce = 0;
     if mode % 2 == 0 {

@@ -92,7 +92,19 @@ o=$($B upgrade --dir $D --node $(N 0) --from alice --contract ctr --wasm $W/coun
 echo "$o" | grep -q "NotAdmin" && ok "after giving up the admin role nobody can upgrade" || bad "still upgradeable"
 curl -s http://$(H 0)/api/contract/$(cat $D/contracts/ctr) | grep -q '"admin":null' && ok "explorer API shows it immutable" || bad "admin still set"
 
-hr "8. every validator agrees (same height, same state root)"
+hr "8. a token of the standard (QTS-1): decimals, an allowance, minting"
+o=$($B deploy --dir $D --node $(N 0) --from alice --wasm $W/standard_token.wasm --arg u64:100000 --arg u64:2 --arg u64:1 --arg "str:RUPI Digital Rupi" --name rupi); echo "$o"
+echo "$o" | grep -q "contract SUCCEEDED" && ok "deployed with the default gas" || bad "standard token"
+$B view --dir $D --node $(N 1) --contract rupi --method standard | grep -q '"QTS-1"' && ok "it says QTS-1" || bad "standard"
+$B call --dir $D --node $(N 0) --from alice --contract rupi --method approve --arg addr:bob --arg u64:0 --arg u64:500 | grep -E "SUCCEEDED|FAILED"
+o=$($B call --dir $D --node $(N 1) --from bob --contract rupi --method transfer_from --arg addr:alice --arg addr:bob --arg u64:400); echo "$o" | grep -E "SUCCEEDED|FAILED"
+o=$($B call --dir $D --node $(N 1) --from alice --contract rupi --method approve --arg addr:bob --arg u64:500 --arg u64:50); echo "$o" | grep -E "SUCCEEDED|FAILED"
+echo "$o" | grep -q "the allowance is not what you think it is" && ok "bob took 400 first, so changing 500 to 50 is refused" || bad "approve race"
+o=$($B call --dir $D --node $(N 2) --from bob --contract rupi --method mint --arg addr:bob --arg u64:1); echo "$o" | grep -q "only the owner" && ok "bob cannot mint" || bad "bob minted"
+t=$(curl -s "http://$(H 0)/api/token/$(cat $D/contracts/rupi)?holder=$(curl -s http://$(H 0)/api/token/$(cat $D/contracts/rupi)/transfers | grep -o '"to":"[0-9a-f]*"' | head -1 | cut -d'"' -f4)"); echo "$t"
+echo "$t" | grep -q '"balance":"400"' && echo "$t" | grep -q '"symbol":"RUPI"' && ok "the API: RUPI, bob has 4.00" || bad "token API"
+
+hr "9. every validator agrees (same height, same state root)"
 sleep 3
 for i in 0 1 2 3; do $B status --dir $D --node $(N $i); done | tee $D/st.txt
 [ $(awk '{print $3}' $D/st.txt | sort -u | wc -l) -le 2 ] && ok "all nodes finalizing together" || bad "nodes diverged"

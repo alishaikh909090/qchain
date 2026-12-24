@@ -58,6 +58,16 @@ const TX_SEQ: TableDefinition<u64, &[u8; 12]> = TableDefinition::new("tx_seq");
 /// tx id -> encode((height, receipt))
 const RECEIPTS: TableDefinition<&[u8; 32], &[u8]> = TableDefinition::new("receipts");
 
+/// holder ‖ token -> height of the newest movement (BE) ‖ 1 if the holder signed one of them itself, else 0.
+/// Which contracts *said* that an address has their tokens (tokens.rs).
+const TOKEN_SEEN: TableDefinition<&[u8; 64], &[u8; 9]> = TableDefinition::new("token_seen");
+/// `BY_TOKEN` or `BY_HOLDER` ‖ address ‖ height ‖ position ‖ number of the event (BE) -> ()
+const TOKEN_MOVES: TableDefinition<&[u8; 49], ()> = TableDefinition::new("token_moves");
+/// What the two tables above know: blocks 1..=this. Older versions of qchain do not write it.
+const TOKEN_HEIGHT: &str = "token_height";
+pub const BY_TOKEN: u8 = b't';
+pub const BY_HOLDER: u8 = b'h';
+
 /// What the node builds beyond blocks and their locations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
@@ -190,6 +200,57 @@ fn addr_key(a: &Address, h: u64, i: u32) -> [u8; 44] {
     k[..32].copy_from_slice(a);
     k[32..].copy_from_slice(&at12(h, i));
     k
+}
+
+fn move_key(by: u8, a: &Address, h: u64, i: u32, event: u32) -> [u8; 49] {
+    let mut k = [0u8; 49];
+    k[0] = by;
+    k[1..45].copy_from_slice(&addr_key(a, h, i));
+    k[45..].copy_from_slice(&event.to_be_bytes());
+    k
+}
+
+/// The two token tables, open for writing.
+struct TokenTables<'a> {
+    seen: redb::Table<'a, &'static [u8; 64], &'static [u8; 9]>,
+    moves: redb::Table<'a, &'static [u8; 49], ()>,
+}
+
+impl<'a> TokenTables<'a> {
+    fn open(w: &'a redb::WriteTransaction) -> Result<Self, redb::Error> {
+        Ok(TokenTables {
+            seen: w.open_table(TOKEN_SEEN)?,
+            moves: w.open_table(TOKEN_MOVES)?,
+        })
+    }
+    /// The movements of the transaction at (`h`, `i`), signed by `signer`. Adding them twice changes nothing.
+    fn add(
+        &mut self,
+        (h, i): (u64, u32),
+        signer: &Address,
+        r: &crate::vm::Receipt,
+    ) -> Result<u64, redb::Error> {
+        let mut n = 0;
+        for (e, m) in crate::tokens::moves(r) {
+            n += 1;
+            (self.moves).insert(&move_key(BY_TOKEN, &m.token, h, i, e), ())?;
+            for a in m.holders() {
+                self.moves.insert(&move_key(BY_HOLDER, &a, h, i, e), ())?;
+                let mut k = [0u8; 64];
+                k[..32].copy_from_slice(&a);
+                k[32..].copy_from_slice(&m.token);
+                let old = self.seen.get(&k)?.map(|v| *v.value()).unwrap_or_default();
+                let was = u64::from_be_bytes(old[..8].try_into().unwrap());
+                let mut v = [0u8; 9];
+                v[..8].copy_from_slice(&h.max(was).to_be_bytes());
+                v[8] = old[8] | u8::from(a == *signer);
+                if v != old {
+                    self.seen.insert(&k, &v)?;
+                }
+            }
+        }
+        Ok(n)
+    }
 }
 
 pub fn segment_path(dir: &Path, seg: u32) -> PathBuf {
@@ -686,6 +747,8 @@ impl Store {
             w.open_table(ADDR_TXS)?;
             w.open_table(TX_SEQ)?;
             w.open_table(RECEIPTS)?;
+            m.insert(TOKEN_HEIGHT, &0u64.to_be_bytes()[..])?;
+            TokenTables::open(&w)?;
         }
         w.commit()?;
         Ok(())
@@ -722,6 +785,10 @@ impl Store {
     /// Blocks 1..=this are in the indexes (0 on a validator).
     pub fn index_height(&self) -> u64 {
         self.meta_u64("index_height")
+    }
+    /// Blocks 1..=this are in the token index (0 on a validator, and after a version that did not have it).
+    pub fn token_height(&self) -> u64 {
+        self.meta_u64(TOKEN_HEIGHT)
     }
     /// Transactions indexed (the chain's total on an indexing role).
     pub fn tx_count(&self) -> u64 {
@@ -1000,6 +1067,7 @@ impl Store {
         let mut tx_count = self.tx_count();
         let w = self.write()?;
         let mut indexed = idx_from;
+        let mut tokens = self.token_height();
         {
             let mut m = w.open_table(META)?;
             let mut locs = w.open_table(BLOCK_LOC)?;
@@ -1008,6 +1076,7 @@ impl Store {
             let mut addr = w.open_table(ADDR_TXS)?;
             let mut seq = w.open_table(TX_SEQ)?;
             let mut rec = w.open_table(RECEIPTS)?;
+            let mut tok = TokenTables::open(&w)?;
             for it in items {
                 let h = it.block.header.height;
                 if let Some((sh, loc)) = it.stored {
@@ -1017,9 +1086,13 @@ impl Store {
                 by_hash.insert(&it.block.header.hash(), h)?;
                 // only contiguously: index_height = "blocks 1..=this are indexed"
                 if self.role.indexes() && h == indexed + 1 {
+                    let mut place = std::collections::HashMap::new();
                     for (i, t) in it.block.txs.iter().enumerate() {
-                        let at = at12(h, i as u32);
-                        tx_loc.insert(&t.id(), &at)?;
+                        let (at, id) = (at12(h, i as u32), t.id());
+                        tx_loc.insert(&id, &at)?;
+                        if !it.receipts.is_empty() {
+                            place.insert(id, (i as u32, t.sender()));
+                        }
                         for a in tx_parties(t) {
                             addr.insert(&addr_key(&a, h, i as u32), ())?;
                         }
@@ -1028,12 +1101,19 @@ impl Store {
                     }
                     for r in it.receipts {
                         rec.insert(&r.tx, crate::codec::to_vec(&(h, r)).unwrap().as_slice())?;
+                        if let Some((i, signer)) = place.get(&r.tx) {
+                            tok.add((h, *i), signer, r)?;
+                        }
+                    }
+                    if tokens == indexed {
+                        tokens = h;
                     }
                     indexed = h;
                 }
                 m.insert("committed_height", &h.to_be_bytes()[..])?;
             }
             m.insert("index_height", &indexed.to_be_bytes()[..])?;
+            m.insert(TOKEN_HEIGHT, &tokens.to_be_bytes()[..])?;
             m.insert("tx_count", &tx_count.to_be_bytes()[..])?;
         }
         crate::failpoint::hit("before_db_commit", || {});
@@ -1092,6 +1172,8 @@ impl Store {
         w.delete_table(ADDR_TXS)?;
         w.delete_table(TX_SEQ)?;
         w.delete_table(RECEIPTS)?;
+        w.delete_table(TOKEN_SEEN)?;
+        w.delete_table(TOKEN_MOVES)?;
         {
             let mut m = w.open_table(META)?;
             m.insert("index_height", &0u64.to_be_bytes()[..])?;
@@ -1100,9 +1182,72 @@ impl Store {
             w.open_table(ADDR_TXS)?;
             w.open_table(TX_SEQ)?;
             w.open_table(RECEIPTS)?;
+            m.insert(TOKEN_HEIGHT, &0u64.to_be_bytes()[..])?;
+            TokenTables::open(&w)?;
         }
         w.commit()?;
         Ok(())
+    }
+
+    /// Make the token index from the stored receipts, for a database written by a version that had none (or that ran in
+    /// between). `block_at` gives a block of the chain. Returns the number of movements found. A stop in the middle
+    /// leaves `token_height` at 0, and the next start does it again.
+    pub fn fill_tokens(&self, block_at: &dyn Fn(u64) -> Option<Block>) -> Result<u64, redb::Error> {
+        const BATCH: usize = 5_000;
+        let top = self.index_height();
+        let w = self.write()?;
+        w.delete_table(TOKEN_SEEN)?;
+        w.delete_table(TOKEN_MOVES)?;
+        w.open_table(META)?
+            .insert(TOKEN_HEIGHT, &0u64.to_be_bytes()[..])?;
+        TokenTables::open(&w)?;
+        w.commit()?;
+        // where the contract transactions are that moved tokens, in the order of the chain
+        let mut at: Vec<(u64, u32, Hash)> = vec![];
+        {
+            let r = self.db.begin_read()?;
+            let (rec, loc) = (r.open_table(RECEIPTS)?, r.open_table(TX_LOC)?);
+            for row in rec.iter()? {
+                let (k, v) = row?;
+                let Some((_, x)) = de::<(u64, crate::vm::Receipt)>(v.value()) else {
+                    continue;
+                };
+                if crate::tokens::moves(&x).next().is_some()
+                    && let Some(l) = loc.get(k.value())?
+                {
+                    let (h, i) = un12(l.value());
+                    at.push((h, i, *k.value()));
+                }
+            }
+        }
+        at.sort_unstable();
+        let mut n = 0;
+        let mut now: Option<Block> = None;
+        let mut whole = true;
+        for part in at.chunks(BATCH) {
+            let w = self.write()?;
+            {
+                let mut tok = TokenTables::open(&w)?;
+                for (h, i, id) in part {
+                    if now.as_ref().is_none_or(|b| b.header.height != *h) {
+                        now = block_at(*h);
+                    }
+                    let tx = now.as_ref().and_then(|b| b.txs.get(*i as usize));
+                    match (tx, self.receipt(id)) {
+                        (Some(t), Some((_, r))) => n += tok.add((*h, *i), &t.sender(), &r)?,
+                        _ => whole = false,
+                    }
+                }
+            }
+            w.commit()?;
+        }
+        if whole {
+            let w = self.write()?;
+            w.open_table(META)?
+                .insert(TOKEN_HEIGHT, &top.to_be_bytes()[..])?;
+            w.commit()?;
+        }
+        Ok(n)
     }
 
     // ---------- API lookups (indexing role) ----------
@@ -1129,6 +1274,75 @@ impl Store {
                     .map(|(k, _)| un12(k.value()[32..].try_into().unwrap()))
                     .collect(),
             )
+        })()
+        .unwrap_or_default()
+    }
+
+    /// Contracts that said they moved tokens of `a`: (contract, height of the newest movement, `a` signed one itself). Those
+    /// `a` used itself come first, then the newest: tokens nobody asked for cannot push the others off a short list.
+    pub fn tokens_of(&self, a: &Address) -> Vec<(Address, u64, bool)> {
+        let mut out = (|| -> Option<Vec<(Address, u64, bool)>> {
+            let r = self.db.begin_read().ok()?;
+            let t = r.open_table(TOKEN_SEEN).ok()?;
+            let (mut lo, mut hi) = ([0u8; 64], [0xffu8; 64]);
+            lo[..32].copy_from_slice(a);
+            hi[..32].copy_from_slice(a);
+            let row = |(k, v): (redb::AccessGuard<&[u8; 64]>, redb::AccessGuard<&[u8; 9]>)| {
+                let (k, v) = (k.value(), v.value());
+                let h = u64::from_be_bytes(v[..8].try_into().unwrap());
+                (k[32..].try_into().unwrap(), h, v[8] == 1)
+            };
+            Some(t.range(&lo..=&hi).ok()?.flatten().map(row).collect())
+        })()
+        .unwrap_or_default();
+        out.sort_by_key(|(t, h, own)| (std::cmp::Reverse((*own, *h)), *t));
+        out
+    }
+
+    /// The token index as an older version leaves it: not there.
+    #[cfg(test)]
+    pub fn forget_tokens(&self) {
+        let w = self.write().unwrap();
+        w.delete_table(TOKEN_SEEN).unwrap();
+        w.delete_table(TOKEN_MOVES).unwrap();
+        w.open_table(META).unwrap().remove(TOKEN_HEIGHT).unwrap();
+        w.commit().unwrap();
+    }
+
+    /// Are all movements of this receipt in the index?
+    pub fn has_token_moves(&self, (h, i): (u64, u32), r: &crate::vm::Receipt) -> bool {
+        let look = || -> Option<bool> {
+            let rd = self.db.begin_read().ok()?;
+            let (t, seen) = (
+                rd.open_table(TOKEN_MOVES).ok()?,
+                rd.open_table(TOKEN_SEEN).ok()?,
+            );
+            for (e, m) in crate::tokens::moves(r) {
+                t.get(&move_key(BY_TOKEN, &m.token, h, i, e)).ok()??;
+                for a in m.holders() {
+                    t.get(&move_key(BY_HOLDER, &a, h, i, e)).ok()??;
+                    let k: [u8; 64] = [a, m.token].concat().try_into().unwrap();
+                    seen.get(&k).ok()??;
+                }
+            }
+            Some(true)
+        };
+        crate::tokens::moves(r).next().is_none() || look().unwrap_or(false)
+    }
+
+    /// Movements of a token (`BY_TOKEN`) or of an address (`BY_HOLDER`), newest first: (height, position, event).
+    pub fn token_moves(&self, by: u8, a: &Address, limit: usize) -> Vec<(u64, u32, u32)> {
+        (|| -> Option<Vec<(u64, u32, u32)>> {
+            let r = self.db.begin_read().ok()?;
+            let t = r.open_table(TOKEN_MOVES).ok()?;
+            let lo = move_key(by, a, 0, 0, 0);
+            let hi = move_key(by, a, u64::MAX, u32::MAX, u32::MAX);
+            let row = |k: &[u8; 49]| {
+                let (h, i) = un12(k[33..45].try_into().unwrap());
+                (h, i, u32::from_be_bytes(k[45..].try_into().unwrap()))
+            };
+            let it = t.range(&lo..=&hi).ok()?.rev().take(limit).flatten();
+            Some(it.map(|(k, _)| row(k.value())).collect())
         })()
         .unwrap_or_default()
     }

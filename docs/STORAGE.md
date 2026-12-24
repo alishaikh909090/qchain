@@ -77,7 +77,7 @@ A refusal names the block and the reason. Copy the directory before using `--rep
 | | `validator` | `rpc` (default for a new directory) |
 |---|---|---|
 | Block log from genesis, block locations, snapshots | yes | yes |
-| Transactions by id, account history, every receipt since genesis | no: lookups answer "not enabled on this node" | yes, in `state.redb` |
+| Transactions by id, account history, every receipt since genesis, movements of tokens | no: lookups answer "not enabled on this node" | yes, in `state.redb` |
 
 - Changing to `validator` drops the indexes.
 - Changing to `rpc` builds them at the next start by re-executing from genesis.
@@ -197,6 +197,10 @@ The node prints both sizes at start (`caches: blocks … MiB, database … MiB`)
 - **Network queues:** each peer has an outbound queue of up to 4,096 messages, and frames being
   written are held until the write returns. This part varies with timing and load.
 - **Indexes** are on disk, in `state.redb`.
+- **The token index** (tables `token_seen` and `token_moves`) lists what the receipts' `Transfer` events say: by token, by address, and which tokens an
+  address has seen. It is written with the block, like the others. `token_height` in `meta` says how far it goes. If that is not the height of
+  the other indexes (the version before had no token index, or ran in between), the next start makes it again from the stored
+  receipts, and nothing is executed again. It holds no balances. One movement takes at most five small entries. Test: `tests/token_index.sh`.
 - **In memory by default:** the state (accounts, contracts, validators). It grows with the number of
   accounts and contracts, not with the number of blocks. `--low-memory` keeps most of it on disk (Phase 2 below; protocol 3
   chains, experimental), with a cache of its own, `--state-cache-mb`.

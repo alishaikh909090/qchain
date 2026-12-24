@@ -1573,6 +1573,14 @@ impl ViewSnapshot {
         }
     }
 
+    pub fn contract(&self, a: &Address) -> Option<crate::vm::ContractInfo> {
+        self.contracts.get(a).cloned()
+    }
+    /// Bytes of a contract's code: what every call pays for, whatever it does.
+    pub fn code_bytes(&self, code_hash: &Hash) -> usize {
+        self.code.get(code_hash).map_or(0, |c| c.len())
+    }
+
     /// Run `method` read-only with VIEW_GAS (nothing it does is kept).
     pub fn call(
         self,
@@ -1580,6 +1588,18 @@ impl ViewSnapshot {
         method: &str,
         input: Vec<u8>,
         caller: Address,
+    ) -> Result<crate::vm::Frame, &'static str> {
+        self.call_with(contract, method, input, caller, crate::vm::VIEW_GAS)
+    }
+
+    /// `call` with an amount of gas of the node's choice.
+    pub fn call_with(
+        self,
+        contract: &Address,
+        method: &str,
+        input: Vec<u8>,
+        caller: Address,
+        gas: u64,
     ) -> Result<crate::vm::Frame, &'static str> {
         use crate::vm;
         if self.protocol < 3 {
@@ -1602,17 +1622,7 @@ impl ViewSnapshot {
             self.height,
             true,
         );
-        Ok(vm::run(
-            world,
-            *contract,
-            caller,
-            0,
-            None,
-            input,
-            vm::VIEW_GAS,
-            Some(method),
-        )
-        .1)
+        Ok(vm::run(world, *contract, caller, 0, None, input, gas, Some(method)).1)
     }
 }
 

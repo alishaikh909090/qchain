@@ -3,6 +3,14 @@ const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 const fmt = (n) => Number(n).toLocaleString('en-US');
 const plural = (n, one, many) => `${fmt(n)} ${Number(n) === 1 ? one : many || one + 's'}`;
+/** An amount of a token, given as text in its smallest units: '123450' with 2 decimals is '1,234.5'. */
+const units = (n, decimals) => {
+  const s = String(n).padStart((decimals || 0) + 1, '0'), at = s.length - (decimals || 0), rest = s.slice(at).replace(/0+$/, '');
+  return s.slice(0, at).replace(/\B(?=(\d{3})+$)/g, ',') + (rest ? '.' + rest : '');
+};
+/** What to call a token. Anyone can give a contract any name, so its address always stands near it. */
+const tokenName = (t) => (t && (t.symbol || t.name)) || 'Unnamed token';
+const NOBODY = '0'.repeat(64);
 const short = (h, a = 8, b = 6) => h && h.length > a + b + 1 ? h.slice(0, a) + '…' + h.slice(-b) : (h || '');
 const store = {
   get: (k) => { try { return localStorage.getItem(k); } catch { return null; } },
