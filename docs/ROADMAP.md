@@ -1,6 +1,6 @@
 # Roadmap
 
-Status on 2026-12-24, v0.24.1. A prototype, not audited. The order is a plan, not a promise: a phase starts when the one
+Status on 2026-12-24, v0.25.0. A prototype, not audited. The order is a plan, not a promise: a phase starts when the one
 before it has passed its tests. What is done is in RELEASE_NOTES.md; nothing below is implemented unless it says so.
 
 | | Work | New chain needed? | Status |
@@ -9,7 +9,7 @@ before it has passed its tests. What is done is in RELEASE_NOTES.md; nothing bel
 | 2 | State on disk, `--low-memory` (storage Phase 2) | no | Done, v0.22.0, experimental, off by default |
 | 3 | Slow lines: blocks as lists, transactions fetched once | no | Done, v0.23.0; second test between two homes passed (v0.24.0) and found F58 (clocks), fixed in v0.24.1 |
 | 4 | Storage Phase 3 (STORAGE.md): backup and restore (3a), checking old blocks while the node runs (3b), archive role (3c) | no | 3a and 3b done, v0.24.0; 3c open |
-| 5 | **Contracts, part A** (below) | no | Token standard, and tokens in wallet and explorer: done, not released yet. Items 3 to 6 open |
+| 5 | **Contracts, part A** (below) | no | Token standard, and tokens in wallet and explorer: done, v0.25.0. Items 3 to 6 open |
 | 6 | **Contracts, part B, and the other rule changes: protocol 4** (below) | **yes** | Open; read prices proposed in PROPOSAL_READ_GAS.md |
 | 7 | Public testnet with independent operators (TESTNET_PLAN.md) | starts on protocol 4 | Open |
 | 8 | Outside audit, then a decision about a mainnet | – | Open |
@@ -21,9 +21,9 @@ explorer view; examples `counter`, `token`, `piggybank`, `dripper`, `standard_to
 
 ## Contracts, part A: no rule changes, works on today's chains
 
-1. **A token standard.** Done: QTS-1 (contracts/TOKEN_STANDARD.md) with allowances, minting and burning by an owner, symbol, decimals and
+1. **A token standard.** Done, v0.25.0: QTS-1 (contracts/TOKEN_STANDARD.md) with allowances, minting and burning by an owner, symbol, decimals and
    fixed events; the crate `qchain-token` and the example `standard_token`.
-2. **Tokens in the wallet and explorer.** Done: balances, sending like coins, history, a page for each token.
+2. **Tokens in the wallet and explorer.** Done, v0.25.0: balances, sending like coins, history, a page for each token.
 3. **More reference contracts**, each with tests for misuse: multi-signature wallet, time lock or vesting, NFT, escrow, a simple exchange
    between two tokens.
 4. **Tools for contract authors:** a project template, tests on one's own machine without a network, a description of a contract's

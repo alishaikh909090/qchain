@@ -1,8 +1,9 @@
 # Release notes
 
-## Unreleased
+## v0.25.0 — tokens: a standard, and tokens in the wallet and explorer (no protocol change)
 
-No protocol change: consensus rules, gas, block encoding and wire messages are as in v0.24.1, and it works on today's chains.
+Not audited. Consensus rules, gas, block encoding and wire messages are as in v0.24.1, so it works on today's chains and nodes run in one network with
+v0.19.2 and later. No migration is needed from v0.21 or later; a node with the role `rpc` adds its token index at the first start.
 
 - **A token standard, QTS-1** (contracts/TOKEN_STANDARD.md): name, symbol, decimals, supply, balances, transfer, allowances, and fixed events. `approve` names the
   allowance it replaces, so lowering one cannot be used against its owner. New crate `contracts/token`, new example `standard_token` with

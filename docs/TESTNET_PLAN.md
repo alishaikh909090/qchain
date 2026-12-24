@@ -1,6 +1,6 @@
 # Plan: an independently operated public testnet
 
-Status (v0.24.1): **not reached.** Today's networks are run by one person: the laptop testnet's four
+Status (v0.25.0): **not reached.** Today's networks are run by one person: the laptop testnet's four
 validator keys were all created by `qchain init` on one machine, its P2P port is closed by design (only
 the web page is reachable, through a Cloudflare tunnel), so nobody else can run a validator on it. This
 document is the plan to change that; nothing in it has happened unless a section says so.
