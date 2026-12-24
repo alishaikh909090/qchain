@@ -25,7 +25,7 @@ function lock() {
   seed = keys = acct = shownBal = null; clearInterval(timer); cancelAnimationFrame(balRun); $('bal').textContent = '…'; people = ''; $('s-known').innerHTML = '';
   for (const i of ['s-to', 's-amt', 'd-amt']) $(i).value = '';
   $('s-who').textContent = '';
-  tokens = []; moves = []; coin = null; drawTokens(); $('tok-a').value = ''; say('m-tok', '');
+  tokens = []; moves = []; coin = null; drawTokens(); clearGroup(); $('tok-a').value = ''; say('m-tok', '');
   $('phrase').innerHTML = ''; $('phrase').classList.add('hide'); $('hist').innerHTML = ''; say('m-act', ''); say('m-top', '');
   for (const d of document.querySelectorAll('dialog[open]')) d.close('no');
   route();
@@ -73,13 +73,14 @@ $('b-phrase').onclick = async () => {
 };
 
 /* ---------- tabs ---------- */
-const TABS = ['send', 'receive', 'deleg', 'stake', 'contract', 'safety'];
+const TABS = ['send', 'receive', 'shared', 'deleg', 'stake', 'contract', 'safety'];
 function tab(t) {
   document.querySelectorAll('#tabs button').forEach((x) => { const on = x.dataset.t === t; x.classList.toggle('on', on); x.setAttribute('aria-selected', on); x.tabIndex = on ? 0 : -1; if (on) x.scrollIntoView({block: 'nearest', inline: 'nearest'}); });
   history.replaceState(null, '', t === 'send' ? location.pathname : '#' + t); // a link can open a tab
   for (const x of TABS) $('t-' + x).classList.toggle('hide', x !== t);
   if (t !== 'safety') { $('phrase').innerHTML = ''; $('phrase').classList.add('hide'); $('b-phrase').textContent = 'Show my 24 words'; }
   say('m-act', '');
+  if (t === 'shared' && keys) { drawNeeds(); loadGroup(); }
 }
 document.querySelectorAll('#tabs button').forEach((b) => { b.onclick = () => tab(b.dataset.t); });
 $('tabs').onkeydown = (e) => {
@@ -148,6 +149,7 @@ async function settle(t, done) {
   say('m-act', 'Sent, but no block has it yet. Look at your activity in a moment.'); refresh();
   return false;
 }
+const act2 = (f) => async (ev) => { try { await f(ev); } catch (e) { say('m-act', sentence(e.message), 'bad'); if (e.field) $(e.field).focus(); } };
 const act = (f) => async () => { try { await f(); } catch (e) { say('m-act', sentence(e.message), 'bad'); if (e.field) $(e.field).focus(); } };
 
 let looked = 0;
@@ -157,9 +159,10 @@ $('s-to').oninput = async () => {
   if (!isAddr(a)) { $('s-who').textContent = /^[0-9a-f]*$/.test(a) && a.length < 64 ? `${64 - a.length} characters are missing.` : 'An address has 64 characters, 0 to 9 and a to f.'; return; }
   $('s-who').innerHTML = mark(a, 24) + '<span>Looking it up…</span>';
   const known = await isKnown(a);
-  if (n === looked) $('s-who').innerHTML = mark(a, 24) + `<span>${a === keys.address ? 'This is your own address.' : known ? 'This address is in use on the chain.' : 'Nobody has used this address yet. Check it letter by letter.'}</span>`;
+  if (n === looked) $('s-who').innerHTML = mark(a, 24) + `<span>${a === keys.address ? 'This is your own address.' : shared()[a] ? `Your shared wallet "${esc(shared()[a])}".` : known ? 'This address is in use on the chain.' : 'Nobody has used this address yet. Check it letter by letter.'}</span>`;
 };
 async function isKnown(a) {
+  if (shared()[a]) return true;
   try { const x = await api('/api/account/' + a); return x.balance > 0 || x.nonce > 0 || x.has_pubkey || x.stake > 0; } catch { return true; }
 }
 const left = () => {
@@ -204,12 +207,12 @@ const trusted = (t, k = kept()) => (k[t.address] ?? (t.used_by_holder ? 1 : 0)) 
 /** A transfer costs about 220,000 gas; every call also pays for the size of the contract. */
 const tokenGas = (t) => (200000 + 16 * (t.code_bytes || 0) + 300000 <= 1e6 ? 1e6 : 2e6);
 const tokenFee = (t) => Q.gasFee(tokenGas(t));
-function tokenAmount(t) {
-  const m = /^(\d*)(?:\.(\d*))?$/.exec($('s-amt').value.replace(/[, ]/g, '')), d = t.decimals || 0, rest = m && (m[2] || '').replace(/0+$/, '');
-  if (!m || !(m[1] || m[2])) throw wrong('s-amt', `Enter how many ${tokenName(t)} you want to send.`);
-  if (rest.length > d) throw wrong('s-amt', d ? `${tokenName(t)} has at most ${plural(d, 'digit')} after the point.` : `${tokenName(t)} can only be sent in whole numbers.`);
+function tokenAmount(t, id = 's-amt') {
+  const m = /^(\d*)(?:\.(\d*))?$/.exec($(id).value.replace(/[, ]/g, '')), d = t.decimals || 0, rest = m && (m[2] || '').replace(/0+$/, '');
+  if (!m || !(m[1] || m[2])) throw wrong(id, `Enter how many ${tokenName(t)} you want to send.`);
+  if (rest.length > d) throw wrong(id, d ? `${tokenName(t)} has at most ${plural(d, 'digit')} after the point.` : `${tokenName(t)} can only be sent in whole numbers.`);
   const n = BigInt((m[1] || '0') + rest.padEnd(d, '0'));
-  if (!n) throw wrong('s-amt', `Enter how many ${tokenName(t)} you want to send.`);
+  if (!n) throw wrong(id, `Enter how many ${tokenName(t)} you want to send.`);
   return n;
 }
 async function loadTokens() {
@@ -271,21 +274,26 @@ async function sendToken(t, to) {
   if (to === t.address) throw wrong('s-to', 'This is the address of the token itself. Tokens sent there would be lost.');
   const [known, con] = await Promise.all([isKnown(to), api('/api/contract/' + to).catch(() => null)]);
   const twin = tokens.some((x) => x.address !== t.address && t.symbol && x.symbol === t.symbol);
-  const warn = [con ? 'This address is a contract. If it was not made to send tokens on, they are lost for good.' : !known && 'Nobody has used this address yet. If a letter is wrong, the tokens are lost for good.',
+  const warn = [shared()[to] ? '' : con ? 'This address is a contract. If it was not made to send tokens on, they are lost for good.' : !known && 'Nobody has used this address yet. If a letter is wrong, the tokens are lost for good.',
     twin && `You have two tokens called ${t.symbol}. Compare the token contract above with the one you mean.`].filter(Boolean).join(' ');
   const gas = tokenGas(t), fee = Q.gasFee(gas);
   const x = await send({type: 'call', contract: t.address, method: 'transfer', input: Q.encodeArgs(['addr:' + to, 'u64:' + n]), amount: 0, gas}, `Send ${amount}?`,
     [['Amount', esc(amount), true], ['To', party(to)], ['Token contract', party(t.address, true)]], {fee, warn, yes: 'Send it', to});
-  if (!x) return;
+  if (await outcome(x, () => `You sent ${amount}.`, 'The token did not move')) { $('s-to').value = $('s-amt').value = ''; $('s-who').textContent = ''; left(); }
+}
+/** Wait for what a contract made of the transaction, and say it. True if it was done. */
+async function outcome(x, good, bad) {
+  if (!x) return false;
   for (let i = 0; i < 60; i++) {
     await new Promise((r) => setTimeout(r, 700));
     let r; try { r = await api('/api/receipt/' + x.id); } catch { continue; }
-    if (!keys) return;
-    if (!r.ok) say('m-act', `The token did not move: ${r.error}. Only the fee was paid.`, 'bad');
-    else { way(3, `You sent ${amount}. Final in block ${fmt(r.height)}.`, 'ok'); drawDone(x); $('s-to').value = $('s-amt').value = ''; $('s-who').textContent = ''; left(); }
-    await loadTokens(); return refresh();
+    if (!keys) return false;
+    if (!r.ok) say('m-act', `${bad}: ${r.error.replace(/^abort: /, '')}. Only the fee was paid.`, 'bad');
+    else { way(3, `${good()} Final in block ${fmt(r.height)}.`, 'ok'); drawDone(x); }
+    await loadTokens(); refresh(); return r.ok;
   }
   say('m-act', 'Sent, but no block has it yet. Look at your activity in a moment.'); refresh();
+  return false;
 }
 /** The validator whose card is picked. */
 const chosen = () => { const x = document.querySelector('#d-val input:checked'); return x ? x.value : ''; };
@@ -421,7 +429,7 @@ async function activity() {
     if (t.move) { const d = dayOf(t.time), top = d !== day ? `<div class="day">${esc(d)}</div>` : ''; day = d; return top + tokenRow(t); }
     const d = dayOf(t.time), top = d !== day ? `<div class="day">${esc(d)}</div>` : ''; day = d;
     const k = t.kind, to = k.to || k.validator, from = t.from === me, self = from && to === me, pay = k.type === 'transfer';
-    const other = from ? to : t.from, title = pay ? (self ? 'To yourself' : from ? 'Sent' : 'Received') : k.type === 'call' ? `Called ${k.method}` : WHAT[k.type] || k.type;
+    const other = from ? to : t.from, title = pay ? (self ? 'To yourself' : from ? 'Sent' : 'Received') : k.type === 'call' ? (shared()[k.to] ? `${SHARED_WHAT[k.method] || 'Called ' + k.method}: ${shared()[k.to]}` : `Called ${k.method}`) : WHAT[k.type] || k.type;
     const amt = k.amount && k.type !== 'set_commission' ? (pay && !self ? (from ? '−' : '+') : '') + fmt(k.amount) : '';
     return `${top}<div>${mark(other || me, 38, ['call', 'deploy', 'upgrade', 'set_admin'].includes(k.type))}<div class="grow"><a href="/#/tx/${esc(t.id)}">${esc(title)}</a><div class="sub">${other && !self ? `${from ? 'to' : 'from'} <span class="mono">${esc(short(other))}</span>` : `block ${fmt(t.height)}`}</div></div><div><div class="amt${pay && !from ? ' in' : ''}">${amt}</div><div class="sub" style="text-align:right">${esc(ago(t.time))}</div></div></div>`;
   }).join('') : '<div class="muted">Nothing yet. Your payments will be listed here.</div>';
@@ -437,6 +445,7 @@ async function refresh(strict) {
     drawMine();
     $('locked').innerHTML = [a.stake && `${fmt(a.stake)} staked`, given && `${fmt(given)} delegated`, earned && `${fmt(earned)} to collect`, back && `${fmt(back)} on their way back`, a.pending && plural(a.pending, 'transaction') + ' waiting'].filter(Boolean).map((x) => `<div>${x}</div>`).join('');
     if ($('m-top').textContent.startsWith('No answer')) say('m-top', '');
+    if (!strict && !$('t-shared').classList.contains('hide')) loadGroup();
     if (!strict) { if (Date.now() - tokenAge > 12000) await loadTokens(); activity(); }
   } catch (e) { if (strict) throw e; say('m-top', 'No answer from this node: ' + e.message, 'bad'); }
 }
@@ -462,7 +471,10 @@ async function enter() {
 $('field').innerHTML = mark(a, 290);
   $('addr-short').textContent = short(a, 8, 6); $('me-copy').innerHTML = copyBtn(a, 'Copy address');
   $('addr').textContent = a; $('addr-copy').innerHTML = `<button type="button" class="btn" data-copy="${a}">Copy address</button>`; $('qr').innerHTML = qrSvg(a);
-  $('more').href = '/#/address/' + a; say('m-top', ''); tab(TABS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'send');
+  $('more').href = '/#/address/' + a; say('m-top', '');
+  const link = /^#shared-([0-9a-f]{64})$/.exec(location.hash);
+  tab(link ? 'shared' : TABS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'send');
+  if (link && !shared()[link[1]]) { $('g-add').open = true; $('g-addr').value = link[1]; }
   const s = await api('/api/status'); chainId = s.chain_id;
   $('b-faucet').classList.toggle('hide', !s.faucet); if (s.faucet) $('b-faucet').textContent = `Get ${fmt(s.faucet.amount)} free test coins`;
   show('main'); lastUse = Date.now();

@@ -52,6 +52,8 @@ export const MAX_TX_GAS = 20000000, GAS_PER_COIN = 1000000;
 /** Smallest fee that buys `gas` (the chain refuses less). */
 export const gasFee = (gas) => Math.ceil(gas / GAS_PER_COIN);
 /** Address of the contract `deployer` (hex) creates with its transaction number `nonce`. */
+/** SHA3-256, as hex, of hex. */
+export const sha3 = (h) => hex(sha3_256(unhex(h)));
 export function contractAddress(deployer, nonce) {
   return hex(sha3_256(new W().raw(enc.encode('qchain/contract/v1')).raw(addr32(deployer)).u64(nonce).done()));
 }

@@ -85,8 +85,23 @@ fn multisig_pays_only_when_enough_agree() {
     assert_eq!(num(&r.ret), 0);
     let p = n.view(&w, "proposal", &u64le(0)).ret;
     assert_eq!(p[32..64], n.addr(0)); // who proposed it
-    assert_eq!((num(&p[64..72]), num(&p[72..80])), (0b001, 0)); // alice approves; a payment
-    assert_eq!(p[80..], args(&[&to], &[600]));
+    // alice approves; the first owners; a payment
+    assert_eq!(
+        (num(&p[64..72]), num(&p[72..80]), num(&p[80..88])),
+        (0b001, 0, 0)
+    );
+    assert_eq!(p[88..], args(&[&to], &[600]));
+    // the digest can be computed by who does not trust the node
+    let m = [
+        b"qchain/multisig/v1",
+        &w[..],
+        &u64le(0),
+        &p[72..80],
+        &p[80..81],
+        &p[88..],
+    ]
+    .concat();
+    assert_eq!(p[..32], sha3(&m));
     refused(
         &mut n,
         0,
@@ -167,7 +182,14 @@ fn multisig_pays_only_when_enough_agree() {
         0,
         "no such open proposal",
     );
-    assert_eq!(n.view_u64(&w, "count", b""), 3, "ids are never used twice");
+    let ids = |n: &Net, below| n.view(&w, "open", &u64le(below)).ret;
+    assert_eq!(ids(&n, u64::MAX), u64le(3), "ids are never used twice");
+    for _ in 0..3 {
+        done(&mut n, 0, &w, "propose_pay", &args(&[&to], &[1]));
+    }
+    done(&mut n, 0, &w, "revoke", &u64le(4));
+    assert_eq!(ids(&n, u64::MAX), args(&[], &[6, 5, 3]));
+    assert_eq!(ids(&n, 5), args(&[], &[6, 3]));
 }
 
 #[test]
@@ -342,6 +364,11 @@ fn multisig_changes_its_owners() {
     refused(&mut n, 0, &w, "approve", &ap0, 0, void);
     refused(&mut n, 0, &w, "execute", &u64le(0), 0, void);
     assert!(!n.view(&w, "proposal", &u64le(0)).ok);
+    assert_eq!(
+        n.view(&w, "open", &u64le(u64::MAX)).ret,
+        u64le(2),
+        "a void one is not open"
+    );
     // bob is number 0 now: the bits belong to the new order
     done(&mut n, 1, &w, "propose_pay", &args(&[&a], &[1_000]));
     assert_eq!(num(&n.view(&w, "proposal", &u64le(2)).ret[64..72]), 1);

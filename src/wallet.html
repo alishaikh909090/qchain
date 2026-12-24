@@ -89,6 +89,24 @@ label:has(+.known:not(:empty)) .to-line:not(:empty){padding-bottom:6px}
 .done .mark:last-child{animation:land .45s .22s cubic-bezier(.2,.8,.2,1) both}
 @keyframes go{from{transform:scaleX(0)}}
 @keyframes land{from{opacity:0;transform:scale(.8)}}
+/* shared wallets */
+.group{display:grid;gap:18px}
+.group .small,.prop .small{font-size:14.5px}
+.bal2{font-size:34px;font-weight:600;letter-spacing:-.02em;line-height:1.1;font-variant-numeric:tabular-nums}
+.bal2 small{font-size:16px;font-weight:400;color:var(--muted);letter-spacing:0}
+#g-head .copy:first-of-type{margin-left:0;padding-left:0}
+.owns{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.own{display:flex;align-items:center;gap:8px;border:1px solid var(--line);border-radius:9px;padding:5px 11px 5px 6px;font:400 14px var(--mono)}
+.prop .owns{margin-top:0}
+.prop .own:not(.y){opacity:.62}
+.own.y{border-color:var(--final);background:var(--final-bg);color:var(--final);font-weight:500}
+.own i{font:500 13.5px var(--sans)}
+.props{display:grid;gap:12px}
+.prop{border:1px solid var(--line);border-radius:12px;padding:16px 18px;display:grid;gap:12px;background:var(--sunk)}
+.prop .top-line{display:flex;justify-content:space-between;align-items:baseline;gap:6px 16px;flex-wrap:wrap}
+.prop b{font-size:22px;font-weight:600;letter-spacing:-.01em}
+.prop .to{display:flex;align-items:center;gap:9px}
+.prop .btn{background:var(--surface)}.prop .btn.go{background:var(--go)}
 /* tokens: contracts that keep balances of their own */
 #tok>details{padding:14px 24px}
 #tok>details p{color:var(--muted);font-size:15px}
@@ -210,7 +228,7 @@ dialog form{display:grid;gap:18px;padding:26px}
 
   <div class="side">
     <div class="panel" id="acts">
-      <div class="tabs" id="tabs" role="tablist" aria-label="What to do"><button type="button" role="tab" id="tab-send" aria-controls="t-send" data-t="send" aria-selected="true" class="on">Send</button><button type="button" role="tab" id="tab-receive" aria-controls="t-receive" data-t="receive" aria-selected="false" tabindex="-1">Receive</button><button type="button" role="tab" id="tab-deleg" aria-controls="t-deleg" data-t="deleg" aria-selected="false" tabindex="-1">Earn</button><button type="button" role="tab" id="tab-stake" aria-controls="t-stake" data-t="stake" aria-selected="false" tabindex="-1">Validator</button><button type="button" role="tab" id="tab-contract" aria-controls="t-contract" data-t="contract" aria-selected="false" tabindex="-1">Contracts</button><button type="button" role="tab" id="tab-safety" aria-controls="t-safety" data-t="safety" aria-selected="false" tabindex="-1">Safety</button></div>
+      <div class="tabs" id="tabs" role="tablist" aria-label="What to do"><button type="button" role="tab" id="tab-send" aria-controls="t-send" data-t="send" aria-selected="true" class="on">Send</button><button type="button" role="tab" id="tab-receive" aria-controls="t-receive" data-t="receive" aria-selected="false" tabindex="-1">Receive</button><button type="button" role="tab" id="tab-shared" aria-controls="t-shared" data-t="shared" aria-selected="false" tabindex="-1">Shared</button><button type="button" role="tab" id="tab-deleg" aria-controls="t-deleg" data-t="deleg" aria-selected="false" tabindex="-1">Earn</button><button type="button" role="tab" id="tab-stake" aria-controls="t-stake" data-t="stake" aria-selected="false" tabindex="-1">Validator</button><button type="button" role="tab" id="tab-contract" aria-controls="t-contract" data-t="contract" aria-selected="false" tabindex="-1">Contracts</button><button type="button" role="tab" id="tab-safety" aria-controls="t-safety" data-t="safety" aria-selected="false" tabindex="-1">Safety</button></div>
 
       <div class="stack" id="t-send" role="tabpanel" aria-labelledby="tab-send">
         <div class="known hide" id="s-what" role="group" aria-label="What to send"></div>
@@ -222,6 +240,38 @@ dialog form{display:grid;gap:18px;padding:26px}
 
       <div class="stack hide" id="t-receive" role="tabpanel" aria-labelledby="tab-receive">
         <div class="qr"><div id="qr"></div><div class="stack" style="padding:0"><p>Whoever pays you needs this address. It is safe to show to anybody.</p><div class="mono break" id="addr"></div><div class="btns" id="addr-copy"></div></div></div>
+      </div>
+
+      <div class="stack hide" id="t-shared" role="tabpanel" aria-labelledby="tab-shared">
+        <p id="g-none">A shared wallet belongs to several people. Money leaves it only when enough of them agree, for example 2 of 3. One stolen or lost key is then not the end.</p>
+        <div class="known hide" id="g-list" role="group" aria-label="Your shared wallets"></div>
+        <div class="msg box" id="m-g" role="status"></div>
+        <div class="group hide" id="g-one">
+          <div class="yours" id="g-head"></div>
+          <div id="g-worth"></div>
+          <div id="g-own"></div>
+          <div class="props" id="g-open" role="group" aria-label="Waiting for a decision"></div>
+          <div class="group" id="g-act">
+            <details id="g-pay"><summary>Pay from it</summary><div>
+              <div class="cols"><label>What?<select id="g-what" name="g-what"></select></label><label>How much?<input id="g-amt" name="g-amt" inputmode="decimal" autocomplete="off" placeholder="0"></label></div>
+              <label>To which address?<input id="g-to" name="g-to" class="mono" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="64 characters"></label>
+              <div><button type="button" class="btn go" id="b-g-pay">Ask the owners</button></div></div></details>
+            <details id="g-owners"><summary>Change the owners</summary><div>
+              <label>All owners from then on, one on each line<textarea id="g-new" class="mono" rows="4" spellcheck="false" autocomplete="off" autocapitalize="off"></textarea></label>
+              <label>How many must agree?<select id="g-newneed" name="g-newneed"></select><span class="hint" id="g-newrisk"></span></label>
+              <div><button type="button" class="btn" id="b-g-own">Ask the owners</button></div></div></details>
+          </div>
+          <div class="btns"><button type="button" class="btn small" id="b-g-in">Put money in</button><button type="button" class="btn small" id="b-g-forget">Take it off this page</button></div>
+        </div>
+        <details id="g-make"><summary>Make a shared wallet</summary><div>
+          <label>Its name<input id="g-name" name="g-name" autocomplete="off" maxlength="40" placeholder="Family, shop, project"></label>
+          <label>The other owners' addresses, one on each line<textarea id="g-others" class="mono" rows="3" spellcheck="false" autocomplete="off" autocapitalize="off"></textarea><span class="hint">You are an owner too. Ask each of them for the address in their wallet, under Receive.</span></label>
+          <label>How many must agree?<select id="g-need" name="g-need"></select><span class="hint" id="g-risk"></span></label>
+          <div><button type="button" class="btn go" id="b-g-make">Check and make it</button></div></div></details>
+        <details id="g-add"><summary>Add one you belong to</summary><div>
+          <label>Its address, or the link you were sent<input id="g-addr" name="g-addr" class="mono" spellcheck="false" autocomplete="off" autocapitalize="off"></label>
+          <label>A name for it<input id="g-addname" name="g-addname" autocomplete="off" maxlength="40" placeholder="Shared wallet"></label>
+          <div><button type="button" class="btn go" id="b-g-add">Add it</button></div></div></details>
       </div>
 
       <div class="stack hide" id="t-deleg" role="tabpanel" aria-labelledby="tab-deleg">
@@ -281,5 +331,6 @@ dialog form{display:grid;gap:18px;padding:26px}
 </form></dialog>
 <script src="/wallet.js"></script>
 <script src="/ui/wallet-page.js"></script>
+<script src="/ui/shared.js"></script>
 </body>
 </html>

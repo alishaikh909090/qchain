@@ -25,7 +25,8 @@ explorer view; examples `counter`, `token`, `piggybank`, `dripper`, `standard_to
    fixed events; the crate `qchain-token` and the example `standard_token`.
 2. **Tokens in the wallet and explorer.** Done, v0.25.0: balances, sending like coins, history, a page for each token.
 3. **More reference contracts**, each with tests for misuse. Done, not released yet: `multisig` and `timelock` (vesting, counted in blocks because contracts
-   cannot ask for the time). Open: NFT, escrow, a simple exchange between two tokens.
+   cannot ask for the time). The wallet has a tab for shared wallets. Open: NFT, escrow, a simple exchange between two
+   tokens; coins paid by a contract in the receiver's history.
 4. **Tools for contract authors:** a project template, tests on one's own machine without a network, a description of a contract's
    methods (names and argument types) that the wallet and explorer can read, clear error messages.
 5. **Source check:** rebuild a contract from its source and compare it with the code on the chain.

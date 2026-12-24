@@ -206,18 +206,19 @@ const pages = {
     // all at once: on a slow line each round trip is seen
     const [acc, txs, con, ask, held, mv, its] = await Promise.all([api('/api/account/' + at), api('/api/account/' + at + '/txs'), or('/api/contract/' + at),
       or('/api/token/' + at), or('/api/account/' + at + '/tokens'), or('/api/account/' + at + '/token-transfers'), or('/api/token/' + at + '/transfers')]);
+    const safe = con && MULTISIG.includes(con.code_hash) && await api('/api/view', {method: 'POST', body: JSON.stringify({contract: a, method: 'owners_of'})}).then((r) => (r.ok ? r.return : null)).catch(() => null);
     const tok = con && ask && (ask.token.standard || (ask.token.name && ask.token.supply)) ? ask.token : null, own = tok && its;
     const given = acc.delegations.reduce((x, d) => x + d.amount, 0), back = acc.unbonding.reduce((x, u) => x + u.amount, 0);
     const isVal = !!acc.validator_status;
     const all = acc.balance + acc.stake + given + back;
     const parts = [['Free to spend', acc.balance, 'var(--go)'], ['Own stake', acc.stake, '#1fa396'], ['Delegated', given, '#5aa9e6'], ['On their way back', back, '#a88bd8']].filter((x) => x[1]);
-    return {stage: `<div class="stage">${mark(a, 196, !!con)}<div class="grow"><h1>${names[a] ? esc(names[a]) : tok ? esc(tokenName(tok)) : con ? 'Contract' : 'Address'} ${isVal ? stateTag(acc.validator_status) : ''}</h1><p class="full mono">${esc(a)}${copyBtn(a)}</p>
+    return {stage: `<div class="stage">${mark(a, 196, !!con)}<div class="grow"><h1>${names[a] ? esc(names[a]) : tok ? esc(tokenName(tok)) : safe ? 'Shared wallet' : con ? 'Contract' : 'Address'} ${isVal ? stateTag(acc.validator_status) : ''}</h1><p class="full mono">${esc(a)}${copyBtn(a)}</p>
       ${tok ? `<p>${tok.symbol && tok.name ? esc(tok.name) + '. ' : ''}A token. Anyone can give a token any name: what counts is the address above.</p>` : con && !all ? '<p>It holds no coins.</p>' : `<div class="worth">${fmt(all)} <span class="muted">${all === 1 ? 'coin' : 'coins'}</span></div>`}</div></div>`,
     html: `${parts.length > 1 ? `<section class="panel"><header><h2>Where the coins are</h2></header><div class="what" aria-hidden="true">${parts.map(([, x, c]) => `<i style="flex:${x} 1 0;background:${c}"></i>`).join('')}</div><div class="parts">${parts.map(([k, x, c]) => `<div style="--c:${c}"><span>${k}</span><b>${fmt(x)}</b></div>`).join('')}</div>
       ${acc.delegations.length || acc.unbonding.length ? kv([
         acc.delegations.length && ['Delegated', acc.delegations.map((d) => `<div>${coins(d.amount)} to ${who(d.validator)}</div>`).join('')],
         acc.unbonding.length && ['On their way back', acc.unbonding.map((u) => `<div>${coins(u.amount)}, free at block ${blk(u.release)}</div>`).join('')]]) : ''}</section>` : ''}
-    ${tok ? tokenCard(tok) : ''}
+    ${tok ? tokenCard(tok) : ''}${safe ? safeCard(safe, con) : ''}
     ${own && own.transfers.length ? `<section class="panel"><header><h2>${own.transfers.length >= 50 ? 'Latest 50 movements' : plural(own.transfers.length, 'movement')} of this token</h2></header>${moveTable(own.transfers, own.tokens)}</section>` : ''}
     ${held && held.tokens.some((t) => t.balance && t.balance !== '0') ? heldCard(held) : ''}
     ${mv && mv.transfers.length ? `<section class="panel"><header><h2>Tokens in and out</h2></header>${moveTable(mv.transfers, mv.tokens, a)}</section>` : ''}
@@ -252,6 +253,8 @@ function moveTable(list, known, me) {
   return `<div class="scroll"><table><thead><tr>${when ? '<th scope="col">Transaction</th>' : ''}<th scope="col">From</th><th scope="col">To</th><th scope="col" class="num">Tokens</th>${when ? '<th scope="col" class="num opt">Block</th><th scope="col" class="num opt">When</th>' : ''}</tr></thead>
   <tbody>${list.map((m) => `<tr>${when ? `<td>${txl(m.tx, 8, 4)}</td>` : ''}<td>${end(m.from, from)}</td><td>${end(m.to, to)}</td><td class="num">${much(m)}</td>${when ? `<td class="num opt">${blk(m.height)}</td><td class="num muted opt">${esc(ago(m.time))}</td>` : ''}</tr>`).join('')}</tbody></table></div>`;
 }
+/** A shared wallet (contracts/README.md, multisig): the number that must agree, then the owners. */
+const safeCard = (h, con) => { const l = h.slice(16).match(/.{64}/g) || [], need = parseInt(h.slice(0, 2), 16); return `<section class="panel"><header><h2>Shared wallet</h2></header>${kv([['Must agree', `${need} of ${plural(l.length, 'owner')}, before anything leaves it`], ['Owners', `<div class="signers">${l.map((x) => who(x)).join('')}</div>`], con.admin && ['Careful', `<span class="tag bad">Not safe</span> ${who(con.admin)} can replace its code and take everything.`]])}</section>`; };
 const tokenCard = (t) => `<section class="panel"><header><h2>Token</h2></header>${kv([
   ['All of them', t.supply === null ? '<span class="muted">the contract does not say</span>' : `${units(t.supply, t.decimals)} ${esc(tokenName(t))}`],
   t.decimals !== null && ['Smallest part', t.decimals ? `${units('1', t.decimals)} ${esc(tokenName(t))}` : 'One whole token'],

@@ -6,6 +6,10 @@
   owners agree, and whose approvals name the digest of what they approve; and `timelock`, coins or tokens that somebody gets later, all at once or little by little,
   counted in blocks. `src/wallet_contract_tests.rs` compares both with models over 1,500 random calls; twelve bugs planted one at a time were all found by the
   tests. The fuzz target `contract_exec` has a thief who tries to rob the multisig, and checks that the time lock holds exactly what it owes.
+- **Shared wallets in the wallet page:** a tab `Shared` to make one, join by link, ask for a payment in coins or tokens, agree, take it back, pay, and change the owners.
+  The page computes the digest from what it shows, refuses contracts with other code or with an admin, and warns of calls it cannot explain. The explorer shows the owners.
+  `tests/shared_ui.py` does it with three people in three browsers, one of whom is lied to by the node.
+- Known gap: coins that a contract pays (from a shared wallet or a time lock) raise the receiver's balance but are not in the receiver's list of transactions yet.
 
 ## v0.25.0 — tokens: a standard, and tokens in the wallet and explorer (no protocol change)
 

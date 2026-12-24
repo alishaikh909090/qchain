@@ -31,7 +31,7 @@ const EXPLORER: &str = include_str!("explorer.html");
 const WALLET: &str = include_str!("wallet.html");
 /// Style, scripts and typefaces of the two pages, all from this node: a page that holds keys loads nothing
 /// from another site. The typefaces' names carry a number, as browsers keep them for a year.
-const FILES: [(&str, &str, &[u8]); 8] = [
+const FILES: [(&str, &str, &[u8]); 10] = [
     ("/wallet.js", JS, include_bytes!("wallet.js")),
     ("/ui/ui.css", CSS, include_bytes!("web/ui.css")),
     ("/ui/ui.js", JS, include_bytes!("web/ui.js")),
@@ -41,6 +41,13 @@ const FILES: [(&str, &str, &[u8]); 8] = [
         "/ui/wallet-page.js",
         JS,
         include_bytes!("web/wallet-page.js"),
+    ),
+    ("/ui/shared.js", JS, include_bytes!("web/shared.js")),
+    // the contract the wallet puts on the chain for a shared wallet
+    (
+        "/ui/multisig-1.wasm",
+        "application/wasm",
+        include_bytes!("../contracts/build/multisig.wasm"),
     ),
     ("/ui/sans-1.woff2", WOFF2, include_bytes!("web/sans.woff2")),
     ("/ui/mono-1.woff2", WOFF2, include_bytes!("web/mono.woff2")),
@@ -675,6 +682,19 @@ mod tests {
             let url = css[i + 4..].split(')').next().unwrap();
             assert!(FILES.iter().any(|x| x.0 == url), "{url} is not served");
         }
+    }
+
+    /// The wallet knows a shared wallet by the hash of its code. If the contract is built anew, the page must know the new hash (and keep
+    /// the old one: those on the chain do not change).
+    #[test]
+    fn pages_know_the_shared_wallet() {
+        let get = |name: &str| FILES.iter().find(|f| f.0 == name).unwrap().2;
+        let hash = hex::encode(sha3(get("/ui/multisig-1.wasm")));
+        let js = std::str::from_utf8(get("/ui/ui.js")).unwrap();
+        assert!(
+            js.contains(&format!("'{hash}'")),
+            "MULTISIG in ui.js needs {hash}"
+        );
     }
 
     #[test]

@@ -11,6 +11,8 @@ const units = (n, decimals) => {
 /** What to call a token. Anyone can give a contract any name, so its address always stands near it. */
 const tokenName = (t) => (t && (t.symbol || t.name)) || 'Unnamed token';
 const NOBODY = '0'.repeat(64);
+/** SHA3-256 of the shared wallet's code, contracts/build/multisig.wasm (a test compares them). Older builds stay in the list. */
+const MULTISIG = ['195fc6a84784e7f9423c54c63b40af990291d1926517bafb87c40692622b0522'], MULTISIG_FILE = '/ui/multisig-1.wasm';
 const short = (h, a = 8, b = 6) => h && h.length > a + b + 1 ? h.slice(0, a) + '…' + h.slice(-b) : (h || '');
 const store = {
   get: (k) => { try { return localStorage.getItem(k); } catch { return null; } },

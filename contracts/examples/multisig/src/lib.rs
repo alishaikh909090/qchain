@@ -264,14 +264,28 @@ pub extern "C" fn owners_of() {
     ret(&v);
 }
 
-/// Returns the id the next proposal will get: all proposals so far have smaller ones.
+/// Input: an id (u64), or `u64::MAX` for the newest. Returns the id the next proposal will get (u64), then the ids below the one given that are
+/// open and not void, newest first. It looks at 200 ids at a time.
 #[unsafe(no_mangle)]
-pub extern "C" fn count() {
-    ret(&get_u64(b"next").to_le_bytes());
+pub extern "C" fn open() {
+    let mut r = Reader::new();
+    let below = r.u64();
+    r.done();
+    let (next, now) = (get_u64(b"next"), get_u64(b"set"));
+    let top = below.min(next);
+    let mut v = next.to_le_bytes().to_vec();
+    for id in (top.saturating_sub(200)..top).rev() {
+        if get(&key(id)).is_some_and(|p| u64_at(&p, 0) == now) {
+            v.extend_from_slice(&id.to_le_bytes());
+        }
+    }
+    ret(&v);
 }
 
-/// Input: id (u64). Returns digest (32), who proposed it (32), approvals as bits in the order of the owners (u64), kind (u64: 0 pay,
-/// 1 call, 2 new owners), and what was proposed.
+/// Input: id (u64). Returns digest (32), who proposed it (32), approvals as bits in the order of the owners (u64), how often the owners
+/// had changed (u64), kind (u64: 0 pay, 1 call, 2 new owners), and what was proposed. The digest is the SHA3-256 of
+/// "qchain/multisig/v1", this contract's address, the id, how often the owners had changed, one byte for the kind, and what was
+/// proposed: who does not trust the node computes it from the rest.
 #[unsafe(no_mangle)]
 pub extern "C" fn proposal() {
     let mut r = Reader::new();
@@ -281,6 +295,7 @@ pub extern "C" fn proposal() {
     let mut v = digest(id, &p).to_vec();
     v.extend_from_slice(&address_at(&owners(), p[12] as usize * 32));
     v.extend_from_slice(&(votes(&p) as u64).to_le_bytes());
+    v.extend_from_slice(&p[..8]);
     v.extend_from_slice(&(p[HEAD - 1] as u64).to_le_bytes());
     v.extend_from_slice(&p[HEAD..]);
     ret(&v);

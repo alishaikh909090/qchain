@@ -82,6 +82,7 @@ wallet and the explorer show and send it like coins. The crate `token/` has the 
 ## Multisig: a wallet of several people
 
 `multisig` pays only when enough of its owners agree, for example 2 of 3: one stolen or lost key is then not the end.
+The wallet's **Shared** tab does all of this without commands: make one, send the link to the other owners, ask, agree, pay.
 
     qchain deploy --dir net --node 127.0.0.1:9100 --from alice --wasm build/multisig.wasm --name safe \
                   --arg u64:2 --arg addr:alice --arg addr:bob --arg addr:carol
@@ -94,8 +95,10 @@ wallet and the explorer show and send it like coins. The crate `token/` has the 
 - `propose_call` calls any contract as the multisig: address, coins to send along, length of the method's name, name, input. A token payment is
   `--arg addr:<token> --arg u64:0 --arg u64:8 --arg str:transfer --arg addr:<to> --arg u64:<amount>`.
 - `propose_owners` replaces the owners and the number that must agree. After it, every other open proposal is void.
-- `approve` names the digest, a hash of exactly what will be done. Compute or compare it yourself if you do not trust the node you ask: with a wrong one the
-  chain refuses. `revoke` takes an approval back. A proposal that cannot be carried out stays open and unchanged. Proposals do not expire.
+- `approve` names the digest, a hash of exactly what will be done. The wallet computes it from what it shows you, so a node that shows something else gets no
+  approval: with a wrong digest the chain refuses. How it is made stands at `proposal` in the source. `revoke` takes an approval back. A proposal that cannot be carried out stays open and unchanged. Proposals do not expire. `open` lists them.
+- The wallet takes in a contract only if its code is the one it knows and it has no admin. For that it believes the node it asks, as for balances: when you join
+  one with a lot of money in it, look it up on a second node.
 - **Deploy it without `--admin`.** An admin could replace the code and take everything; `GET /api/contract/<address>` shows whether there is one.
 - If so many owners lose their keys that too few are left, the money is gone. 2 of 3 survives one loss, 2 of 2 none.
 

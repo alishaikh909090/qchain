@@ -23,6 +23,7 @@ in the same metered interpreter, so their results are final like any transfer.
 - Upgrades: immutable by default; a contract deployed with an admin can get new code (same address, storage and coins, optional `migrate`), and the admin role can be handed over or given up for good (`qchain upgrade`, `qchain set-admin`)
 - Use: `qchain deploy`, `qchain call`, `qchain view` (free read), the wallet's Contracts tab, or the HTTP API (`/api/contract`, `/api/receipt`, `/api/view`); the explorer shows each contract's code, storage and calls
 - Tokens (QTS-1) are in the wallet like coins: balances, sending, history. Anyone can make a token with any name, so those somebody sends you are kept apart until you take them
+- Shared wallets (the contract `multisig`) are a tab of the wallet: make one for up to 16 owners, ask, agree, pay. The page hashes what it shows and approves only that
 - Gas: fee ≥ 1 coin per 1,000,000 gas, at most 20 M per transaction and 100 M per block; a failing call pays its fee and changes nothing else
 - Deterministic by construction: pinned interpreter (wasmi 2.0.6), eager compilation, no floating point, 1 MiB memory, receipts in the state root (rules in `docs/PROTOCOL_SPEC.md` §16)
 - State root (protocol 3): Merkle trees over every growing map, so a block costs hashing for what it changed, not for the whole state (1,000,000 accounts: 5 ms per block instead of 175 ms)
@@ -116,6 +117,7 @@ Pages, documents, fuzzing
 
     bash tests/web_net.sh explorer_ui.py wallet_ui.py     # both pages in headless Chrome against a network it starts
     bash tests/web_net.sh token_ui.py   # tokens in both pages: sending, false names, invented events
+    bash tests/web_net.sh shared_ui.py  # a shared wallet used by three people, and a node that lies to one of them
     OLD=<v0.24.1 binary> bash tests/token_index.sh   # the token index on a chain made by an older version
     python3 tests/wallet_contracts_e2e.py                 # the wallet's Contracts tab, the same way
     python3 tests/docs.py                                 # commands, options, files, constants and versions in the documents against the program

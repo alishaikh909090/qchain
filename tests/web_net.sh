@@ -27,6 +27,8 @@ T=(--dir "$D" --node 127.0.0.1:9590)
   "$B" call "${T[@]}" --from bob --contract rupi --method burn --arg u64:50
   "$B" deploy "${T[@]}" --from carol --wasm contracts/build/standard_token.wasm --arg u64:900 --arg u64:0 --arg u64:0 --arg 'str:RUPI Digital Rupi' --name copy
   "$B" call "${T[@]}" --from carol --contract copy --method transfer --arg addr:bob --arg u64:900
+  # a shared wallet that its maker could replace
+  "$B" deploy "${T[@]}" --from carol --wasm contracts/build/multisig.wasm --admin carol --arg u64:1 --arg addr:carol --arg addr:bob --name trap
   # a contract that tries to be HTML
   "$B" deploy "${T[@]}" --from carol --wasm contracts/build/token.wasm --arg u64:5 --arg 'str:<img src=x onerror=BAD=1>' --name evil
   "$B" call "${T[@]}" --from carol --contract evil --method '<img src=x onerror=BAD=1>'
