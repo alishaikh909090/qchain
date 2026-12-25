@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Every check of a release, one after the other. A script in this folder or testnet-*.sh that is neither run here nor listed
-# under "not run" stops it, so that none is forgotten and goes stale. About three hours on two cores.
+# under "not run" stops it, so that none is forgotten and goes stale. About four hours on two cores.
 #   sudo OLD20=<v0.20 binary> OLD19=<v0.19.2 binary> OLD241=<v0.24.1 binary> OLD=<last release's binary> bash tests/run-all.sh [name ...]
 # Results: $OUT/summary.txt and one log per check. Exit 1 on a failure. What needs one of the OLD… binaries is reported as not run without them.
 # Needs: root (iptables, network namespaces, FUSE), python3 with playwright, opencv, zxing-cpp and python-bitcoinlib,
@@ -28,7 +28,7 @@ old() { # name, value of the variable, its name, command...
 
 # not run: what they are for is in brackets
 SKIP="run-all.sh livenet.py wire_proof.py(wire-proof.sh) net_bench.py(measures) net_faults_timing.py(measures) net_faults_repeat.sh(repeats)
- memory_flat.sh(measures) memory_plateau.sh(measures) small_memory.sh(measures) legacy_bigchain.sh(needs a 550 MB chain) backup_big.sh(15 minutes and 10 GB)"
+ memory_flat.sh(measures) validators_bench.py(measures) memory_plateau.sh(measures) small_memory.sh(measures) legacy_bigchain.sh(needs a 550 MB chain) backup_big.sh(15 minutes and 10 GB)"
 for f in tests/*.sh tests/*.py testnet*.sh anchor-replay.sh deploy/test-setup.sh; do
   b=$(basename "$f")
   [[ "$SKIP" == *"$b"* ]] || grep -q "^\(r\|old\) .*$b" "$0" || { say "FAILED: $f is not in tests/run-all.sh"; exit 1; }
@@ -91,6 +91,26 @@ r web-about bash tests/web_net.sh about_ui.py
 old token-index "${OLD241:-}" OLD241 env OLD="${OLD241:-}" bash tests/token_index.sh
 r web-contracts python3 tests/wallet_contracts_e2e.py
 old mixed "${OLD:-}" OLD env HOURS=0.17 EVERY=60 B="$B" B3="${OLD:-}" python3 tests/soak.py "$OUT/soak"
+# the draft of protocol 4: its own checks, and those above that touch its rules on chains made with it
+four() { local n=$1; shift; r "p4-$n" env QCHAIN_NEW_CHAIN_PROTOCOL=4 "$@"; }
+r p4-live python3 tests/protocol4_live.py
+four testnet ./testnet.sh
+four byzantine ./testnet-byzantine.sh
+four delegate ./testnet-delegate.sh
+four leader ./testnet-leader.sh
+four recovery ./testnet-recovery.sh
+four contracts ./testnet-contracts.sh
+four restart-idle bash tests/restart_idle.sh
+four crash bash tests/storage_crash.sh
+four corrupt bash tests/storage_corrupt.sh
+four state-db bash tests/state_db.sh
+four state-low env MODE=--low-memory bash tests/state_db.sh
+four backup python3 tests/backup.py
+four net-faults python3 tests/net_faults.py
+four web bash tests/web_net.sh explorer_ui.py wallet_ui.py
+four web-tokens bash tests/web_net.sh token_ui.py
+four web-shared bash tests/web_net.sh shared_ui.py
+four web-about bash tests/web_net.sh about_ui.py
 r fuzz env SECS="$QCHAIN_FUZZ_SECS" bash fuzz/run-all.sh
 [ $FAILED = 0 ] && say "ALL CHECKS PASSED (what was not run is above)" || say "$FAILED FAILED"
 [ $FAILED = 0 ]

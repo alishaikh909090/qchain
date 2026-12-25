@@ -1,4 +1,4 @@
-# Security assumptions and known limitations (v0.28.1)
+# Security assumptions and known limitations (v0.29.0)
 
 qchain is a research prototype. It has **not** been independently audited. Nothing here is a claim of
 production readiness. This file lists what the design assumes and what is known to be missing.
@@ -70,8 +70,10 @@ Consensus
   1 coin per 1,000,000 gas); there is no fee market.
 - Round 0's leader is a stake-weighted pick seeded by the previous block hash; later rounds rotate through the
   validator set (round-robin), so the order of fallback leaders is predictable.
-- Leader choice uses the previous block hash as randomness. The previous leader and a coalition of validators can
-  influence it (grinding is limited to the choice of which valid block to propose); it is not a VRF/beacon.
+- **Protocols 1 to 3: a leader can choose who leads next, itself included, whatever its stake** (AUDIT_PREP F62). The choice depends on the previous block's hash, and
+  whoever makes that block can try hashes until it likes the result. Such a validator can lead every block, take all rewards and fees, and keep transactions out; it
+  cannot make a wrong block or take coins. On such a chain the validators must trust each other in this. The draft of protocol 4 has a fixed order by stake instead, which everybody knows in
+  advance, so the next leaders can be attacked by name (their addresses in the network are not published, but the peers know them).
 
 Cryptography
 - Key files are encrypted at rest unless `--plaintext` is given (Argon2id 64 MiB/3 passes + ChaCha20-Poly1305; `encrypt-key`

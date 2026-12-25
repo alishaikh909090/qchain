@@ -1,5 +1,6 @@
 //! A chain in memory for contract authors: three people, no network, no files, no waiting. What a contract does here it does on a
-//! network with protocol 3 too: the same code runs it, with the same gas, fees and limits. Signatures are left out, and blocks are only counted.
+//! network too: the same code runs it, with the same gas, fees and limits. Signatures are left out, and blocks are only counted. `Local::new` follows protocol
+//! 3, `Local::with_protocol(4)` the draft of protocol 4, where amounts count millionths of a coin and contracts know the time.
 //!
 //! ```no_run
 //! use qchain::local::{Input, Local};
@@ -12,13 +13,13 @@
 use crate::chain::{Chain, Genesis, State, Tx, TxBody, TxKind, apply_tx_sig_checked, view_call};
 use crate::client::deploy_gas;
 use crate::crypto::{Address, Keypair, SCHEME_MLDSA65};
+use crate::rules::rules;
 use crate::vm::{self, Frame, Receipt};
 
 /// They have 1,000,000 coins each at the start.
 pub const PEOPLE: [&str; 3] = ["alice", "bob", "carol"];
-/// What a call here costs its sender, like one from the wallet: 2 coins for 2,000,000 gas.
+/// What a call here costs its sender under protocol 3: 2 coins for 2,000,000 gas. (Under protocol 4 4,000,000 gas for 4 coins.)
 pub const FEE: u64 = 2;
-const GAS: u64 = 2_000_000;
 const CHAIN: u32 = 1;
 
 pub struct Local {
@@ -58,6 +59,10 @@ impl Default for Local {
 
 impl Local {
     pub fn new() -> Local {
+        Local::with_protocol(3)
+    }
+    pub fn with_protocol(protocol: u32) -> Local {
+        let coin = rules(protocol).coin;
         // the same keys, and so the same addresses, in every run
         let key = |i: u8| Keypair::from_seed(&[i; 32]);
         let people: Vec<Keypair> = (1..=3).map(key).collect();
@@ -65,12 +70,18 @@ impl Local {
         let g = Genesis {
             chain_id: CHAIN,
             validators: (validators.iter())
-                .map(|v| (v.pk.clone(), 100_000))
+                .map(|v| (v.pk.clone(), 100_000 * coin))
                 .collect(),
-            alloc: (people.iter()).map(|k| (k.address(), 1_000_000)).collect(),
+            alloc: (people.iter())
+                .map(|k| (k.address(), 1_000_000 * coin))
+                .collect(),
         };
+        let mut state = Chain::from_genesis_protocol(&g, protocol).state;
+        if state.rules().knows_time {
+            state.v4.time = 1_800_000_000_000;
+        }
         Local {
-            state: Chain::from_genesis_protocol(&g, 3).state,
+            state,
             height: 1,
             people,
             proposer: validators[0].address(),
@@ -92,6 +103,16 @@ impl Local {
     pub fn height(&self) -> u64 {
         self.height
     }
+    /// The time a contract sees, in seconds since 1970 (0 before protocol 4). Each transaction here takes one second.
+    pub fn time(&self) -> u64 {
+        self.state.v4.time / 1000
+    }
+    /// So many seconds go by, without blocks.
+    pub fn wait(&mut self, seconds: u64) {
+        if self.state.rules().knows_time {
+            self.state.v4.time += seconds * 1000;
+        }
+    }
     /// So many blocks go by.
     pub fn skip(&mut self, blocks: u64) {
         self.height += blocks;
@@ -104,7 +125,7 @@ impl Local {
                 scheme: SCHEME_MLDSA65,
                 from: k.address(),
                 kind,
-                fee: vm::gas_fee(gas),
+                fee: self.state.rules().gas_fee(gas),
                 nonce: self.state.acct(&k.address()).nonce,
                 chain_id: CHAIN,
             },
@@ -125,6 +146,7 @@ impl Local {
             };
         }
         self.height += 1;
+        self.wait(1);
         self.state.v3.receipts.last().cloned().unwrap()
     }
     /// Puts a contract on the chain. Nobody can replace it later.
@@ -150,14 +172,15 @@ impl Local {
         input: Input,
         coins: u64,
     ) -> Receipt {
+        let gas = self.state.rules().usual_gas;
         let kind = TxKind::Call {
             contract,
             method: method.into(),
             input: input.0,
             amount: coins,
-            gas: GAS,
+            gas,
         };
-        self.run(who, kind, GAS)
+        self.run(who, kind, gas)
     }
     /// Only reads, free of charge.
     pub fn view(&self, contract: Address, method: &str, input: Input) -> Frame {
@@ -216,6 +239,26 @@ mod tests {
             c.deploy("bob", token, bad).unwrap_err(),
             "abort: at most 9 decimals"
         );
+    }
+
+    /// The same under the draft of protocol 4: millionths, and time.
+    #[test]
+    fn the_draft_of_protocol_4() {
+        let code = wat::parse_str(
+            r#"(module (import "env" "time" (func $t (result i64))) (import "env" "set_return" (func $r (param i32 i32))) (memory (export "memory") 1)
+            (func (export "now") (i64.store (i32.const 0) (call $t)) (call $r (i32.const 0) (i32.const 8))))"#,
+        )
+        .unwrap();
+        assert!(Local::new().deploy("alice", &code, Input::new()).is_err());
+        let mut c = Local::with_protocol(4);
+        let clock = c.deploy("alice", &code, Input::new()).unwrap();
+        let t = c.time();
+        assert_eq!(c.number(clock, "now", Input::new()), t);
+        c.wait(86_400);
+        let r = c.call("bob", clock, "now", Input::new(), 0);
+        assert_eq!(r.ret, (t + 86_400).to_le_bytes());
+        assert_eq!(c.time(), t + 86_401);
+        assert_eq!(c.balance(&c.address("bob")), (1_000_000 - 4) * 1_000_000);
     }
 
     /// Blocks can go by, coins can go along, and a contract pays out.

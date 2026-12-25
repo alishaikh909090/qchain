@@ -39,6 +39,7 @@ mod sys {
         pub fn value() -> i64;
         pub fn balance() -> i64;
         pub fn height() -> i64;
+        pub fn time() -> i64;
         pub fn storage_read(kp: *const u8, kl: i32, vp: *mut u8, cap: i32) -> i32;
         pub fn storage_write(kp: *const u8, kl: i32, vp: *const u8, vl: i32);
         pub fn storage_remove(kp: *const u8, kl: i32) -> i32;
@@ -96,6 +97,12 @@ pub fn balance() -> u64 {
 /// Height of the block this call is in.
 pub fn height() -> u64 {
     unsafe { sys::height() as u64 }
+}
+
+/// The time of the block this call is in, in seconds since 1970. **Only on chains of protocol 4** (a draft): on others a contract that uses it cannot be
+/// deployed. The validator who makes the block chooses it, up to about 15 seconds ahead: good for days, useless as a random number.
+pub fn time() -> u64 {
+    unsafe { sys::time() as u64 }
 }
 
 /// Read a storage value (keys up to 128 bytes, values up to 16 KiB).
@@ -240,6 +247,19 @@ pub fn call(
         4 => Err(CallError::TooDeep),
         5 => Err(CallError::NoContract),
         _ => Err(CallError::Failed),
+    }
+}
+
+/// After `call` answered `CallError::Failed`: why, for example `insufficient token balance` or `out of gas`, at most 256 bytes. Empty on chains before protocol 4,
+/// which do not say it. The words are the other contract's: show them, do not decide by them.
+pub fn call_error() -> alloc::string::String {
+    let n = unsafe { sys::return_len() } as usize;
+    let mut v = vec![0u8; n];
+    unsafe { sys::return_read(v.as_mut_ptr()) };
+    let s = alloc::string::String::from_utf8(v).unwrap_or_default();
+    match s.strip_prefix("abort: ") {
+        Some(own) => own.into(),
+        None => s,
     }
 }
 

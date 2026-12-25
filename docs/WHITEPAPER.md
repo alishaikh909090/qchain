@@ -1,4 +1,4 @@
-# qchain technical whitepaper (v0.28.1)
+# qchain technical whitepaper (v0.29.0)
 
 Status: research prototype. Not audited, not production-ready, no real value should ever depend on it.
 This document describes what the code in this repository does; anything not implemented is listed in
@@ -110,6 +110,9 @@ chosen by stake-weighted draw from `SHA3(prev block hash || height)`; round r's 
 places after it in the (address-ordered) active set, so every validator leads once in any n consecutive rounds
 and f offline validators can waste at most f rounds in a row.
 
+This draw has a weakness that was found late (AUDIT_PREP F62): the maker of a block can try block hashes until the draw falls on itself, so one validator can lead every block. The draft of
+protocol 4 replaces the draw by a fixed order by stake (Tendermint's proposer priority; PROTOCOL_SPEC §17.8).
+
 ### 4.2 Rounds
 
 At each height, round `r` runs:
@@ -199,6 +202,9 @@ networks get, added contracts. Under protocol 2 and later a block no longer pays
 reward pool that is part of the supply. A delegation records the index when it last settled; it is paid
 `amount x (index now - index then)` when it changes (delegate, undelegate, slash) or when its owner sends
 `ClaimRewards`. Block cost no longer grows with the number of delegators.
+
+In the draft of protocol 4 the reward counts time (30 coins a second) and not blocks, so that a busy chain does not make more
+coins than a quiet one (PROTOCOL_SPEC §17.4).
 
 The reward is a placeholder
 for a testnet; there is no inflation schedule or fee market design.

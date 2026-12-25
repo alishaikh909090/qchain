@@ -1,6 +1,6 @@
-# qchain protocol specification (v0.28.1)
+# qchain protocol specification (v0.29.0)
 
-Status: describes what qchain v0.28.1 does, so that an auditor can check the code against it and another
+Status: describes what qchain v0.29.0 does, so that an auditor can check the code against it and another
 team could write a compatible client. Not audited. Where this document and the code disagree, the code
 is what runs today and the disagreement is a bug to report.
 
@@ -332,7 +332,7 @@ Genesis { chain_id: u32, validators: Vec<(public key, stake: u64)>, alloc: Vec<(
 `genesis.bin`:
 - **Protocol 1**: `encode(Genesis)` (the format of every version up to v0.16).
 - **Protocol 2 and 3**: `encode((chain_id, validators, alloc, protocol: u32))` with `protocol` = 2 or 3.
-  `qchain init` makes protocol-3 networks; `--protocol 1|2` makes the older ones.
+  `qchain init` makes protocol-3 networks; `--protocol 1|2` makes the older ones, `--protocol 4` the draft of §17 (the same encoding with 4).
 
 A reader first tries the protocol-2 form, then the protocol-1 form; strict decoding makes the two
 unambiguous. Unknown protocol numbers are rejected. The protocol is fixed for the life of the chain and
@@ -470,7 +470,8 @@ run the contract (`apply_tx_envelope`): validity does not depend on what the con
 leaves a contract transaction that does not fit the block's gas or byte budget, and that sender's later
 transactions, for the next block. Read-only calls (`view_call`, `POST /api/view`, P2P `View`) run with
 `VIEW_GAS` on worker threads against a snapshot of the state at the current height, and are not part of
-consensus; when the workers are busy the node answers "busy". The mempool holds one transaction per
+consensus; when the workers are busy the node answers "busy". `POST /api/try` runs a call that may change things, for a given caller and amount, on a copy of the state
+with `TRIAL_GAS` (10,000,000), and says whether it works, why not, and how much gas it used; nothing is kept, and it promises nothing about later. The mempool holds one transaction per
 (sender, nonce). A node with the `rpc` storage role keeps every receipt, every transaction location and every account history since genesis in `state.redb` for its API; a `validator` keeps none (v0.21).
 Tokens are contracts, not a part of the protocol: contracts/TOKEN_STANDARD.md. An `rpc` node also indexes their `Transfer` events; questions to tokens for the
 API run on the same worker threads with 2,000,000 gas each, at most 25 tokens and 1.5 s for one answer.
@@ -500,7 +501,7 @@ it; a mixed network only finalizes empty blocks at the pace of its least patient
 | `MAX_GENESIS_SUPPLY` | 2^60 |
 | `REWARD_SCALE_BITS` | 64 |
 | `MAX_ROUND` (node.rs) | 100,000 |
-| `LATEST_PROTOCOL` | 3 |
+| `DEFAULT_PROTOCOL` / `LATEST_PROTOCOL` | 3 / 4 (a draft, §17) |
 
 Contracts (`src/vm.rs`):
 
@@ -533,7 +534,7 @@ Contracts (`src/vm.rs`):
   and an account's tree key, and for contracts the encodings of
   `Deploy`, `Call`, `Upgrade` and `SetAdmin`, a contract address and gas fees. The Rust code reproduces it
   (`cargo test --lib vectors`), and `wallet-src/vectors_check.mjs` recomputes every value a second
-  time from the rules in this document with independent JavaScript libraries (52 checks, all match).
+  time from the rules in this document with independent JavaScript libraries (all match). For the draft of protocol 4 also twelve blocks with their leaders, new coins and state root.
 - Contracts: `src/contract_tests.rs` (end to end through blocks, hostile modules, limits, and the gas
   used by the example counter, pinned so a change in the interpreter's costs cannot go unnoticed).
 - Encoding: golden byte strings recorded from bincode for every encoding shape and for qchain types
@@ -679,31 +680,33 @@ contract's error; a callee's failure shows only as the status its caller receive
 ## 17. Protocol 4 (draft, `src/rules.rs`)
 
 **Status: a draft.** It runs, but its rules can still change until a release says that they are fixed, and a chain made with the draft may then
-stop working. `qchain init` therefore still makes protocol 3 chains; `--protocol 4` asks for the draft. Why each rule is as it is:
+stop working: if a rule of it changes, it gets another number, so that a newer version refuses such a chain by name and does not execute it by the wrong rules. `qchain init` therefore still makes protocol 3 chains; `--protocol 4` asks for the draft. Why each rule is as it is:
 `PROPOSAL_PROTOCOL4.md`. Everything not named here is as under protocol 3.
 
 **17.1 Amounts.** Every amount in the state, in transactions and in contracts counts **units**; a coin is `COIN` = 1,000,000 units. The rules only ever count
 units. Under protocols 1 to 3 a unit is a coin. `MAX_GENESIS_SUPPLY` stays 2^60, in units: about 1.15 million million coins.
+
+The numbers are the fields of `Rules` in `src/rules.rs`; the names in capitals are those of §14.
 
 | Name | Protocol 3 | Protocol 4 (units) | in coins |
 |---|---|---|---|
 | `MIN_STAKE` / `MIN_SELF_STAKE` | 10,000 / 5,000 | 10,000,000,000 / 5,000,000,000 | 10,000 / 5,000 |
 | `MIN_DELEGATION` | 1,000 | 1,000,000,000 | 1,000 |
 | Gas for one unit (`gas_per_unit`) | 1,000,000 | 1 | 1,000,000 gas cost 1 coin, as before |
-| `MIN_FEE` | none (nodes ask for 1) | 100,000 | 0.1 |
+| `min_fee` | none (nodes ask for 1) | 100,000 | 0.1 |
 | Reward | 1,000 for each block | 30,000 for each millisecond | 30 for each second |
 | `FUEL_CALL` / `FUEL_CALL_INDIRECT` | 3 / 6 | 6 / 12 | |
 | `GAS_CALL_CODE_BYTE` | 16 | 32 | |
 | `GAS_STORAGE_READ` | 2,000, and `GAS_BYTE` for each byte copied | 12,000, and `GAS_STORAGE_READ_BYTE` = 2 for each byte of the stored value | |
 
-**17.2 The lowest fee is a rule.** Between checks 4 and 5 of §5: `fee ≥ MIN_FEE`, else `FeeTooLow`. Exempt, because the chain needs them and each is only valid
+**17.2 The lowest fee is a rule.** Between checks 4 and 5 of §5: `fee ≥ min_fee`, else `FeeTooLow`. Exempt, because the chain needs them and each is only valid
 once: Evidence, ProposalEvidence, Unjail. A contract transaction must also pay for its gas (§16); the higher of the two counts, they are not added.
 
-**17.3 State.** `StateV4 { time: u64, gap: u64 }`: the `time` of the newest block (ms; 0 after genesis), and how many milliseconds of it are paid for by the next block's reward. The
+**17.3 State.** `StateV4 { time: u64, gap: u64, turns: Vec<(Address, i128)> }`: the `time` of the newest block (ms; 0 after genesis), how many milliseconds the next block's reward pays for, and the credits of §17.8 in address order. The
 state root's last part becomes `encode((unbonding, minted, burned, v2.reward_pool, protocol, v3.receipts, v4))`; the rest of it, its prefix included, is as under protocol 3.
 
 **17.4 Reward for time.** `begin_block` also takes the block's `time`. Step 4 pays `v4.gap · 30,000` units in place of `BLOCK_REWARD`, shared as before. Then, for a block with time `t`:
-`gap = 0` if `v4.time = 0` (nothing to count from), else `min(t − v4.time, MAX_PAID_MS)` with `MAX_PAID_MS` = 60,000; and `v4.time = t`.
+`gap = 0` if `v4.time = 0` (nothing to count from), else `min(t − v4.time, max_paid_ms)` with `max_paid_ms` = 60,000; and `v4.time = t`.
 
 So a leader is paid for the time between the two blocks *before* its own. The time it writes itself into its header decides what the *next* leader gets. That is on purpose: if a leader were paid up to
 its own time, one that sets its clock 15 s ahead (as far as the others vote for) would take on a busy chain the reward of the 14 blocks after it as well. The sum paid for a stretch of time is the same
@@ -718,3 +721,15 @@ costs nothing more. A key that is not set costs only the first part.
 
 **17.7 Why a callee failed.** When `call` returns `CALL_FAILED`, `return_len` and `return_read` give the callee's receipt error (§16) as UTF-8, cut to at most 256 bytes at the end of a character. Under protocol
 3 they give nothing. For the other statuses there is nothing to give, as before.
+
+**17.8 Whose turn it is** (`src/turns.rs`), in place of `pick_proposer` for round 0. Under protocols 1 to 3 the hash of the last block chooses the next leader, and whoever makes that block can try hashes until the choice falls
+on itself (AUDIT_PREP F62). Here no content of a block has an influence. `next(active, turns)`, with the active set before the block in address order, `n` its size, `T` its total power, all numbers signed:
+
+1. Each active validator's credit is the one in `turns`, or `−(T + T / 8)` if it has none there. Credits of validators that are not active are dropped.
+2. `ratio = ceil((largest − smallest credit) / 2T)`; if it is above 1, every credit is divided by it (towards zero).
+3. `middle = floor(sum of the credits / n)`; every credit becomes `credit − middle + power`.
+4. The leader is the one with the most credit, of several the one with the lowest address. Its credit drops by `T`.
+
+The leader of round 0 of the next block is the leader `next` gives; the leader of round `k` is `k` places after it in address order, as before (§7). `begin_block` stores the credits `next` gives, first of all, from
+the active set as it was before the block; which round the block came from and who made it do not matter. With an empty active set there are no credits and no leader. This is Tendermint's
+proposer priority. Each validator leads as often as its share of the power says, at any moment to within two turns; the order is known in advance to everybody.

@@ -1,6 +1,6 @@
 # Plan: an independently operated public testnet
 
-Status (v0.28.1): **not reached.** Today's networks are run by one person: the laptop testnet's four
+Status (v0.29.0): **not reached.** Today's networks are run by one person: the laptop testnet's four
 validator keys were all created by `qchain init` on one machine, its P2P port is closed by design (only
 the web page is reachable, through a Cloudflare tunnel), so nobody else can run a validator on it. This
 document is the plan to change that; nothing in it has happened unless a section says so.
@@ -71,7 +71,8 @@ Item 6 is node policy and can come later, but strangers can fill the mempool unt
 1. Each operator: `qchain keygen --encrypt --dir ~/qchain --name val` on their own machine; publishes the
    `.pub` file and address in a pull request to a public testnet repository, signed from their GitHub
    account (identity = account, not a claim in a chat).
-2. Coordinator: `qchain init --pubkeys a.pub,b.pub,... --wallets faucet --protocol 3` with equal stake;
+2. Coordinator: `qchain init --pubkeys a.pub,b.pub,... --wallets faucet --protocol 4` with equal stake (once protocol 4 is
+   fixed; until then it is a draft, PROPOSAL_PROTOCOL4.md);
    publishes `genesis.bin` and its SHA3-256 in the same repository and announces the hash in a second
    channel.
 3. Each operator independently: `qchain fetch-genesis --http <seed> --sha3 <hash>` (refuses a mismatch)

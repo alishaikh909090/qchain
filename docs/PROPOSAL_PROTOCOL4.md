@@ -1,8 +1,25 @@
 # Proposal: what protocol 4 should change
 
-Status on 2026-12-25: **a list of decisions, nothing of it is implemented.** Rules can only change on a new chain, so everything that needs new rules
-is decided together, once, before the public testnet's first block. Chains of protocols 1 to 3 keep their rules. The numbers are from the documents named beside
-them; what was not measured says so.
+Status on 2026-12-25: **decided along the recommendations and implemented as a draft in v0.29.0** (`qchain init --protocol 4`, PROTOCOL_SPEC §17). A draft can still change, and a chain made
+with it may then stop working; new chains are protocol 3 unless asked otherwise. Rules can only change on a new chain, so everything that needs new rules
+is decided together, once, before the public testnet's first block. Chains of protocols 1 to 3 keep their rules. The text below is the one the decisions were made on; the table says what came of it.
+
+| | Decision | In the draft |
+|---|---|---|
+| 1 | Reading costs by the byte | Yes: 12,000 and 2 for each stored byte. A full block of reads of 16 kB values from disk took 4.0 s and takes 0.2 s; of small ones 2.9 s and 0.5 s (BENCHMARKS.md) |
+| 2 | Calls cost twice as much | Yes. The slowest case is 1.3 ns for each gas in the cloud, before 1.7. The laptop has not measured it yet |
+| 3 | Contracts know the time | Yes: `time()`, whole seconds |
+| 4 | Reward for time | Yes: 30 coins a second, at most a minute for each block. Paid for the time between the two blocks *before* the leader's own, because a leader chooses its own block's time and could otherwise take the reward of the next ones, too |
+| 5 | Six decimals | Yes. Commands, explorer and wallet show and read coins with a point |
+| 6 | The lowest fee is a rule | Yes: 0.1 coin, about what checking a signature costs at the price of gas. A million gas costs a coin, as before, and parts of a million cost parts of a coin |
+| 7 | ML-DSA check for contracts | No: nothing on the first public testnet needs it |
+| 8 | A deposit for what is stored | **Open.** Nobody could know how much to deposit without a trial run, and that exists only since v0.29.0. To be decided before the draft is fixed |
+| 9 | Unused gas comes back | No. Instead a free trial run (`POST /api/try`): the wallet tries each call first and buys a quarter more than it used |
+| 10 | A caller hears why | Yes: `return_read` after a failed call, at most 256 bytes |
+| 11 | How many validators | No rule changed; the limit stays 100. Measured: each validator sends 1.4 MB for a block with 10 of them, 5.8 MB with 20 and 11 MB with 30 (BENCHMARKS.md). Nearly all of it is votes passed on to peers that have them already, which is not a rule. So: at most about 10 for the first public testnet, until nodes pass votes on only where they are missing |
+| 12 | Penalties | Unchanged, for a testnet whose coins have no value |
+| 13 | **Who leads next** (new) | Yes. While the draft was written it turned out that a leader can choose the next leader, itself, under protocols 1 to 3 (AUDIT_PREP F62). The draft has a fixed order by stake |
+| 14 | Waiting times in blocks (new) | **Open.** Coins taken out of stake come back after 20 blocks, 20 seconds on a busy chain and ten minutes on a quiet one, and only that long can cheating be punished. Now that the state knows the time, days would be possible. The numbers belong with point 12 |
 
 Each point has what is wrong today, the choices, and a recommendation. The answer is the owner's.
 
@@ -60,7 +77,7 @@ Recommended: measure 10, 20 and 30 validators first; start with a small set.
 - A second signature scheme beside ML-DSA. The format has room for one (`scheme`), so it does not need to be decided now.
 - Anything else that can be done without new rules: the mempool (O18), pages.
 
-## How it would be built
+## How it was planned to be built
 
 1. The answers to 1 to 12, written into PROTOCOL_SPEC as text first.
 2. Protocol 4 as a set of rules beside 1 to 3, chosen by the chain, never by a node's option. Old chains must replay with the same receipts and roots.
