@@ -746,7 +746,7 @@ machine. Synthetic accounts, uniformly random. The node does not use this code y
 
 ## The draft of protocol 5 (v0.29.0)
 
-Cloud workspace, 2 cores. Not measured on the laptop yet (`windows/gas-benchmark.bat` measures both protocols).
+Cloud workspace, 2 cores, unless it says otherwise.
 
 **A block with nothing but reads of storage**, 100 M gas, state on disk as with `--low-memory`, file in the page cache (`full_block_of_reads`). Each reads as many random entries as its gas buys and asks to see one byte of each:
 
@@ -766,6 +766,20 @@ A leader has 3 s for its proposal, so under protocol 3 such blocks can cost vali
 | `memory.copy` of 64 kB | 1.35 to 1.37 ns | 1.33 ns |
 | a contract compiled for the first time | 1.22 ns | 0.62 ns |
 | **the slowest full block** | 0.17 s | 0.13 s |
+
+The same on the Windows laptop (2026-12-26, v0.30.1, `windows/gas-benchmark.bat`, one run, testnet stopped):
+
+| Slowest cases | Protocol 3 | Protocol 5 |
+|---|---|---|
+| a loop of `call_indirect` | 3.76 ns | 2.72 ns |
+| a loop of `call` | 3.45 ns | 2.66 ns |
+| `i64.div`, the slowest other instruction | 2.80 ns | 2.04 ns |
+| `memory.copy` of 64 kB | 2.27 ns | 1.99 ns |
+| a contract compiled for the first time | 4.62 ns | 1.37 ns |
+| **the slowest full block** (100 M gas), of loops / of compiling | 0.38 s / 0.46 s | 0.27 s / 0.14 s |
+
+The slowest full block takes 0.27 s instead of 0.46. Calls are still the slowest case. Division costs the same gas under both, so 2.80 and 2.04 show how much single runs on this laptop differ.
+The root of 1,000,000 accounts with 300 changes takes 8 ms, by the rules of protocol 2 it was 291 to 301 ms.
 
 **More validators** (`tests/validators_bench.py`, a minute each, empty blocks, everybody connected to everybody; protocols 3 and 5 give the same within a few percent). All of them ran on these two cores, so the time for a block shows the machine, and
 bytes and processor time are what each validator would need on its own:

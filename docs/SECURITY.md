@@ -101,7 +101,7 @@ Economics
 Smart contracts (protocol 3)
 - Contract results are consensus: the interpreter (wasmi 2.0.6, pinned) and its fuel costs are part of the
   protocol, so changing them needs every validator to upgrade together.
-- The gas table is benchmarked on a 2-core cloud machine (worst case about 2 ns per gas) and one laptop (calls about 4: too cheap, O11); not on other
+- The gas table is benchmarked on a 2-core cloud machine (worst case about 2 ns per gas) and one laptop (calls and compiling about 4: too cheap, O11; 2.7 at most in the draft of protocol 5); not on other
   hardware, and not reviewed from outside. Reads are far too cheap for a state on disk (O26).
 - The state root is incremental (Merkle trees) and copies of the state share structure,
   so block cost follows what changed. The persistent-map library (`imbl`) is part of the consensus code.

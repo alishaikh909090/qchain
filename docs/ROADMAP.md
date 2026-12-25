@@ -38,7 +38,7 @@ explorer view; examples `counter`, `token`, `piggybank`, `dripper`, `standard_to
 
 ## Contracts, part B: rules, so only for a new chain (protocol 5)
 
-**In the draft:** points 1, 2 (time; the signature check is left out), 3 (a deposit; unused gas is not refunded, a trial run instead) and the lowest fee as a rule. Measured in the cloud, not yet on the laptop.
+**In the draft:** points 1, 2 (time; the signature check is left out), 3 (a deposit; unused gas is not refunded, a trial run instead) and the lowest fee as a rule. Gas is measured in the cloud and on the laptop; blocks full of reads only in the cloud.
 
 Decided and tested together, once, before the public testnet's first block, so that there is one new chain and not several. The choices and recommendations: PROPOSAL_PROTOCOL5.md.
 

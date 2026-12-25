@@ -7,7 +7,7 @@ is decided together, once, before the public testnet's first block. Chains of pr
 | | Decision | In the draft |
 |---|---|---|
 | 1 | Reading costs by the byte | Yes: 12,000 and 2 for each stored byte. A full block of reads of 16 kB values from disk took 4.0 s and takes 0.2 s; of small ones 2.9 s and 0.5 s (BENCHMARKS.md) |
-| 2 | Calls cost twice as much | Yes. The slowest case is 1.3 ns for each gas in the cloud, before 1.7. The laptop has not measured it yet |
+| 2 | Calls cost twice as much | Yes. The slowest case is 1.3 ns for each gas in the cloud, before 1.7, and 2.7 on the laptop, before 4.6 |
 | 3 | Contracts know the time | Yes: `time()`, whole seconds |
 | 4 | Reward for time | Yes: 30 coins a second, at most a minute for each block. Paid for the time between the two blocks *before* the leader's own, because a leader chooses its own block's time and could otherwise take the reward of the next ones, too |
 | 5 | Six decimals | Yes. Commands, explorer and wallet show and read coins with a point |
