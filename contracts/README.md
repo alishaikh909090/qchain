@@ -62,11 +62,12 @@ files. What is different for a contract:
 | `qchain_sdk::time()` | no; a contract that uses it cannot be deployed | seconds since 1970, chosen by the block's maker within about 15 s |
 | After a failed `call` | only that it failed | `qchain_sdk::call_error()` says why, in the other contract's words |
 | Reading storage | 2,000, and 1 for each byte copied | 12,000, and 2 for each byte stored |
+| Storing | paid once | paid once, and a deposit: a coin for 1,000 bytes of key, value and 64 more for each entry. It is taken from whoever signed the transaction, and goes back to them when the entry is removed or gets another size, whoever does that. A contract sees none of it |
 | Calling a contract | 16 for each byte of its code | 32 |
 | `call` / `call_indirect` inside a contract | 3 / 6 | 6 / 12 |
 | A token transfer | about 200,000 gas for 1 coin | about 410,000 gas; the wallet pays about 0.5 coins, since parts of a million cost parts of a coin |
 
-`qchain::local::Local::with_protocol(4)` is the same for tests without a network; `wait(seconds)` lets time go by.
+`qchain::local::Local::with_protocol(5)` is the same for tests without a network; `wait(seconds)` lets time go by.
 
 ## Writing one
 

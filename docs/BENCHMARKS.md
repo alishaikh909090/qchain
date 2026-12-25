@@ -1,4 +1,4 @@
-# Benchmarks (v0.19.2 – v0.29.0)
+# Benchmarks (v0.19.2 – v0.30.0)
 
 Every number here was measured and the raw output is kept next to this file. None of it is a claim about
 a network of separate machines: **all four validators and the load client ran on one 2-vCPU machine**, so
@@ -777,8 +777,21 @@ bytes and processor time are what each validator would need on its own:
 | 20 | 5.8 MB | 46 Mbit/s | 17 GB a day | 81 ms | 134 kB | 1.6 to 1.7 |
 | 30 | 11 MB | 88 Mbit/s | 32 GB a day | 138 ms | 201 kB | 2.7 |
 
-What grows is the passing on of votes: each node sends every vote once to every peer, whether the peer has it or not. Sending only its own two votes to 29 peers would be 0.2 MB. That is how nodes talk and no rule, so
-it can be changed on running chains (AUDIT_PREP O17).
+What grows is the passing on: each node sent every vote, every proposal and every final block once to every peer, whether the peer had it or not.
+
+**The same with v0.30.0**, which sends them only where they are missing (`src/routes.rs`; no rule, so also on running chains). Two cores, a minute each after a minute to settle:
+
+| Validators | Sent by each, for each block | Before | At a block a second | On a quiet chain (30 s) | Processor time of each, for each block | A block | Seconds for a block here |
+|---|---|---|---|---|---|---|---|
+| 4 | 0.040 MB | 0.17 MB | 0.3 Mbit/s | 0.1 GB a day | 10 ms | 27 kB | 1.0 |
+| 10 | 0.15 MB | 1.4 MB | 1.2 Mbit/s | 0.4 GB a day | 19 ms | 67 kB | 1.1 |
+| 20 | 0.37 MB | 5.8 MB | 3.0 Mbit/s | 1.1 GB a day | 38 ms | 134 kB | 1.4 |
+| 30 | 0.76 MB | 11 MB | 6.1 Mbit/s | 2.2 GB a day | 65 ms | 168 kB | 2.0 |
+
+With 30 validators on two cores the blocks carried about 25 of the 30 votes (168 kB instead of 201): the machine did not get to all of them in the second before the next block. That is this machine; with 20 all were in.
+
+`tests/routes.py`, six validators, each with an address of its own: 68 kB for each validator and block when all are connected (460 kB when everything goes to everybody). After all connections but those of a line 0-1-2-3-4-5
+were cut without warning, three more blocks were final everywhere after 8 s (3 s the old way), and then blocks took 1.2 s, all in round 0. A validator that sent two votes to two different nodes was slashed after 1 s.
 
 ## Earlier measurements (other machines)
 

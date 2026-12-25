@@ -1,4 +1,4 @@
-# qchain architecture (v0.29.0)
+# qchain architecture (v0.30.0)
 
 ## 1. Source map
 
@@ -69,13 +69,14 @@ Conflict ─► Evidence tx from the two signatures ─► mempool ─► includ
 Decide ─► certificate = stored precommits of that round ─► Chain::commit ─► Msg::Commit ─► new height
 ```
 
-Votes and proposals are relayed on first receipt. Since a full block is 1.6 MB and every peer has had its
+Votes and proposals are relayed on first receipt, since v0.30.0 only to peers that do not get them from others anyway. Since a full block is 1.6 MB and every peer has had its
 transactions already, nodes since v0.23.0 send each other blocks as lists of ids:
 
 ```
 new tx ─► HaveTxs(id) ─► peer lacks it ─► GetTxs ─► Txs ─► mempool ─► HaveTxs(id) to its peers
 proposal ─► CompactProposal (header, votes, ids) ─► put together from the mempool ─► GetBlockTxs for the rest ─► on_block
 stuck? ─► Here (height, round, votes and proposals held) every 1.5 s ─► peer sends what is missing
+vote of V from a peer ─► that peer has V's votes from elsewhere ─► the next ones are not sent to it ─► Here every 0.3 s ─► it lacks one ─► about two peers send it
 ```
 
 | File | Part |
@@ -84,11 +85,12 @@ stuck? ─► Here (height, round, votes and proposals held) every 1.5 s ─► 
 | `src/relay.rs` | which announced transactions to ask of which peer, and how many at once |
 | `src/outbox.rs` | what waits for one peer: transactions go last |
 | `src/here.rs` | what a node has of a height, and what was sent to whom when |
+| `src/routes.rs` | whose votes and proposals a peer gets from others, and who answers when it lacks some |
 
 To older peers a node sends whole blocks and transactions, and every 1.5 s its own recent votes, its proof-of-lock prevotes
 and the current proposal again; after 6 s without a new block every vote it holds for the current and previous
-round. Repeating is what makes the protocol live over a lossy network. Every vote still crosses every
-connection at least once, so the bandwidth grows with the validator count: a known limitation for large sets.
+round. Repeating is what makes the protocol live over a lossy network. Between nodes since v0.30.0 a vote no longer crosses
+every connection; to older ones it does. What nobody saves is that each block carries a vote of every validator.
 
 Late precommits for the block just committed are collected and (same round only) included in the next
 block's `last_commit` so downtime tracking sees them.

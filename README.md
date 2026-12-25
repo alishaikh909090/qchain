@@ -1,4 +1,4 @@
-# qchain: post-quantum proof-of-stake L1 prototype (v0.29.0)
+# qchain: post-quantum proof-of-stake L1 prototype (v0.30.0)
 
 > Research prototype. **Not audited, not production-ready.** Read `docs/SECURITY.md` for assumptions and known limitations before relying on anything here.
 
@@ -16,7 +16,7 @@ Docs: [`docs/WHITEPAPER.md`](docs/WHITEPAPER.md) (design) · [`docs/ARCHITECTURE
 | Sybil resistance | Proof-of-stake, stake-weighted voting and leader choice | attacking costs real coins |
 
 ## Protocol 5 (a draft)
-The rules planned for the public testnet run since v0.29.0 on chains made with `qchain init --protocol 5`: six decimals, a lowest fee, a reward that counts time instead of blocks, leaders in a fixed order by stake, the time for contracts, dearer reads. They can still change, and such a chain may then stop working; new chains are protocol 3 unless asked otherwise. Rules: `docs/PROTOCOL_SPEC.md` §17. Why: `docs/PROPOSAL_PROTOCOL5.md`.
+The rules planned for the public testnet run on chains made with `qchain init --protocol 5`: six decimals, a lowest fee, a reward that counts time instead of blocks, leaders in a fixed order by stake, the time for contracts, dearer reads, a deposit for what contracts store, and seven days until coins come back from staking. They can still change, and such a chain may then stop working; new chains are protocol 3 unless asked otherwise. Rules: `docs/PROTOCOL_SPEC.md` §17. Why: `docs/PROPOSAL_PROTOCOL5.md`.
 
 **Known weakness of protocols 1 to 3:** a validator can make itself the next leader again and again, whatever its stake (`docs/AUDIT_PREP.md` F62). It cannot make a wrong block or take coins. Fixed only in the draft.
 
@@ -95,6 +95,7 @@ Consensus and network
     sudo python3 tests/net_faults.py          # real packet loss (iptables): 2|2 split, isolation, crash, rolling restart
                                               # (QCHAIN_TRACE_CONSENSUS=1 adds timestamped consensus events to node logs)
     sudo MBIT=4 python3 tests/slow_link.py    # two homes joined by a slow line: load, longest wait for a block, bytes. CLOCK=2.4: clocks apart
+    sudo python3 tests/routes.py             # votes go only where they are missing: all connected, only a line left, two votes by one validator
     python3 tests/evil_relay.py               # a peer that changes blocks on the way (needs: cargo build --release --example evil_relay)
     bash deploy/test-setup.sh                 # the server setup kit: encrypted keys, genesis hash, the unit's command line
     bash tests/wire-proof.sh                  # what is on the wire between two nodes (tests/wire_proof.py), and one changed bit
@@ -201,7 +202,7 @@ script sets `RUSTC_BOOTSTRAP=1`).
 - spv.rs: Bitcoin confirmation proofs (txid, BIP37 merkle proof, header chain, proof-of-work)
 - node.rs: validator adapter (signing, persistence before voting, timers, gossip), mempool, sync, disk storage
 - client.rs: wallet/ops CLI + hostile-client attack suite
-- compact.rs, relay.rs, outbox.rs, here.rs: what nodes send each other, and how little of it twice
+- compact.rs, relay.rs, outbox.rs, here.rs, routes.rs: what nodes send each other, and how little of it twice
 - tokens.rs: what the API says about tokens
 - about.rs, local.rs: what a contract says about itself; a chain in memory for contract tests
 - store.rs, blocklog.rs, dbtool.rs: blocks on disk, the database of positions and indexes, `qchain db ...`

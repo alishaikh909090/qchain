@@ -1,4 +1,4 @@
-# Security assumptions and known limitations (v0.29.0)
+# Security assumptions and known limitations (v0.30.0)
 
 qchain is a research prototype. It has **not** been independently audited. Nothing here is a claim of
 production readiness. This file lists what the design assumes and what is known to be missing.
@@ -56,9 +56,8 @@ Consensus
   < 1/3 faulty does not depend on it, but accountability is incomplete.
 - **Validator-set changes are only applied at block boundaries**; the active set is capped at 100 by stake, and
   votes are not aggregated (every vote is 3.3 KB, so a full certificate is up to ~330 KB).
-- **Bandwidth grows with the validator set squared.** Votes are not aggregated: each is a 3,309-byte
-  signature relayed once to every peer (to peers of v0.22.0 and older, a node also re-sends its own votes every 1.5 s). Measured with 4 validators: ~168 KB sent per validator per idle
-  block (docs/BENCHMARKS.md). Large validator sets need aggregation or announce-then-fetch gossip first.
+- **Bandwidth grows with the validator set.** Votes are not aggregated: each is a 3,309-byte signature, and a block carries one of each validator. Since v0.30.0 votes, proposals and final blocks go only to peers
+  that lack them; between a node and one of an older version everything still goes to the other once, as before. With 4 validators each sends 40 KB for an idle block, with 30 760 KB (docs/BENCHMARKS.md).
 - A malicious leader can still propose up to 1,000 transactions per block (the consensus cap), more than the
   300 honest leaders use; measured on 2 cores, about 1,450 transactions cost three rounds.
 - Header time must not go backwards. It is not a validity rule against a real clock, but honest nodes refuse to
@@ -92,7 +91,9 @@ Cryptography
 
 Economics
 - Rewards are a flat 1,000 per block to the proposer's pool; no inflation schedule, no fee burning design,
-  no minimum unbonding period tuned to a real attack cost (20 blocks is a testnet value).
+  no minimum unbonding period tuned to a real attack cost (20 blocks is a testnet value; the draft of protocol 5 has 7 days, a guess, too).
+- Protocol 5: whoever calls a contract leaves a deposit for what it stores, up to ten times the fee. A contract that never removes anything keeps it for ever; the wallet's trial shows the deposit before the call, but the call
+  can take another amount later, within that limit.
 - Protocol 1 chains pay every delegator of the proposer each block (O(delegators)); protocol 2 and later use a
   reward index instead.
 - Slashing percentages are testnet placeholders and have not been analysed game-theoretically.

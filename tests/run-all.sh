@@ -79,6 +79,7 @@ r disk-full-low env MODE=--low-memory bash tests/disk_full.sh
 r state-db bash tests/state_db.sh
 r state-low env MODE=--low-memory bash tests/state_db.sh
 r net-faults python3 tests/net_faults.py
+r routes python3 tests/routes.py
 r slow-line env MBIT=10 python3 tests/slow_link.py
 r clocks env MBIT=20 CLOCK=2.4 python3 tests/slow_link.py
 r relay python3 tests/evil_relay.py
@@ -107,6 +108,7 @@ four state-db bash tests/state_db.sh
 four state-low env MODE=--low-memory bash tests/state_db.sh
 four backup python3 tests/backup.py
 four net-faults python3 tests/net_faults.py
+r routes python3 tests/routes.py
 four web bash tests/web_net.sh explorer_ui.py wallet_ui.py
 four web-tokens bash tests/web_net.sh token_ui.py
 four web-shared bash tests/web_net.sh shared_ui.py
