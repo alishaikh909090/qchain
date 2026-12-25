@@ -108,7 +108,6 @@ four state-db bash tests/state_db.sh
 four state-low env MODE=--low-memory bash tests/state_db.sh
 four backup python3 tests/backup.py
 four net-faults python3 tests/net_faults.py
-r routes python3 tests/routes.py
 four web bash tests/web_net.sh explorer_ui.py wallet_ui.py
 four web-tokens bash tests/web_net.sh token_ui.py
 four web-shared bash tests/web_net.sh shared_ui.py

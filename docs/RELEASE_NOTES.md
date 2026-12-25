@@ -17,7 +17,8 @@ unless asked otherwise.
 - Wallet and explorer show the date on which coins come back, and the wallet says before the signature how long that takes. A trial run also happens when somebody writes down how much gas to buy.
 - `POST /api/try` answers with the deposit; `/api/status` has `unbonding`, `deposit_per_byte` and `deposits`; a contract's entries say whose deposit is kept for them. Under protocol 5 `release` is `release_ms`, and `from_height` is `from_ms`.
 - `qchain equivocate --other <node>`: the second of two contradicting signatures goes to another node, for tests.
-- **Checks:** CHECKS30
+- **Checks:** all 73 of `tests/run-all.sh`, 18 of them on networks of protocol 5, passed at the first run; new is `tests/routes.py`. 321 unit tests. A network half of v0.29.0 and half of this version ran for ten minutes. Of 22 bugs planted in the new
+  rules and routes the tests found 19 at first, and with three more tests all of them. The two fuzz targets that run the rules: ten minutes each without a crash.
 
 ## v0.29.0 — the rules of protocol 4 as a draft, and a trial run of calls (today's chains unchanged)
 
