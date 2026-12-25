@@ -54,9 +54,6 @@ const REBROADCAST: Duration = Duration::from_millis(1500);
 const SYNC_GRACE: Duration = Duration::from_millis(3000);
 const SYNC_BATCH: usize = 200;
 const MEMPOOL_MAX: usize = 10_000;
-/// Relay policy, not a consensus rule: the mempool only takes transactions paying at least this fee,
-/// so flooding the network costs coins. A block holding a lower-fee tx is still valid. Evidence and
-/// unjail are exempt: a reporter or a jailed validator must never be priced out of them.
 
 /// A pending transaction that this node has for this long goes into its block when validators with 2/3 of the
 /// stake it is connected to have it; before, when all of them do.

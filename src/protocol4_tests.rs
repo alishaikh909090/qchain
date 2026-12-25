@@ -234,7 +234,7 @@ fn the_lowest_fee_is_a_rule() {
             },
             fee,
         );
-        let (b, dropped) = n.made(&[t.clone()], NOW);
+        let (b, dropped) = n.made(std::slice::from_ref(&t), NOW);
         assert_eq!(dropped.is_empty(), ok, "{dropped:?}");
         if !ok {
             assert!(matches!(dropped[0].1, Reject::FeeTooLow));
@@ -269,6 +269,38 @@ fn the_lowest_fee_is_a_rule() {
         let kind = crate::consensus::VoteKind::Prevote;
         SignedVote::sign(&n.vals[2], CID, kind, 1, 0, Some([h; 32])).sig
     };
+    // and nothing else, whatever it is
+    let (contract, validator, admin) = ([1; 32], n.vals[0].address(), None);
+    let (code, input, gas, amount) = (vec![], vec![], 1, COIN);
+    for kind in [
+        TxKind::Transfer {
+            to: [7; 32],
+            amount,
+        },
+        TxKind::Stake { amount },
+        TxKind::Unstake { amount },
+        TxKind::Delegate { validator, amount },
+        TxKind::Undelegate { validator, amount },
+        TxKind::SetCommission { bps: 1 },
+        TxKind::ClaimRewards { validator },
+        TxKind::SetAdmin { contract, admin },
+        TxKind::Upgrade {
+            contract,
+            code: code.clone(),
+            input: input.clone(),
+            gas,
+        },
+        TxKind::Deploy {
+            code,
+            input,
+            gas,
+            admin,
+        },
+        call(1),
+    ] {
+        let t = n.tx(&n.user, kind, 0);
+        assert!(matches!(n.made(&[t], NOW).1[0].1, Reject::FeeTooLow));
+    }
     let e = Evidence {
         offender: n.vals[2].address(),
         kind: crate::consensus::VoteKind::Prevote,

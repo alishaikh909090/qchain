@@ -1088,8 +1088,8 @@ pub(crate) fn good_signatures(s: &State, txs: &[Tx]) -> Vec<bool> {
     good.into_iter().map(AtomicBool::into_inner).collect()
 }
 
-/// What a chain needs from its validators costs nothing: the proof that one of them cheated, and coming back from jail. Each is valid only once,
-/// so nobody can fill blocks with it.
+/// What a chain needs from its validators costs nothing: the proof that one of them cheated, and coming back from jail. They are only valid while
+/// there is something to punish or to end, so nobody can fill blocks with them.
 pub fn free_of_charge(k: &TxKind) -> bool {
     matches!(
         k,

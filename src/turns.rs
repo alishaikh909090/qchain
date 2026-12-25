@@ -137,6 +137,40 @@ mod tests {
         assert!(led <= 1001, "{led}");
     }
 
+    /// Nor does leaving right after each turn, when there is most debt to leave behind.
+    #[test]
+    fn debt_is_not_left_behind() {
+        let all = set(&[100, 100, 100, 100]);
+        let (mut t, mut led, mut there, mut away) = (vec![], 0, 0, false);
+        for _ in 0..4000 {
+            let active = if away { &all[1..] } else { &all[..] };
+            there += !away as usize;
+            let mine = run(active, &mut t, 1)[0] == all[0].0;
+            led += mine as usize;
+            away = mine;
+        }
+        assert!(led <= there / 4, "{led} of {there}");
+    }
+
+    /// The steps of §17.8 with numbers done by hand.
+    #[test]
+    fn by_hand() {
+        let c = |credits: &[i128]| -> Turns {
+            (credits.iter().enumerate())
+                .map(|(i, x)| ([i as u8 + 1; 32], *x))
+                .collect()
+        };
+        // the third is new: -450, so the middle is -150; a tie goes to the lowest address, which pays 400
+        let (t, l) = next(&set(&[100, 100, 200]), &c(&[0, 0]));
+        assert_eq!((t, l[0]), (c(&[-150, 250, -100]), 1));
+        // 1700 apart with a total of 200: everything is divided by 5; the one who has left is forgotten
+        let (t, l) = next(&set(&[100, 100]), &c(&[1700, 0, 99]));
+        assert_eq!((t, l[0]), (c(&[70, -70]), 1));
+        // -7 / 2 is -3 (towards zero), the middle of -3 and 0 is -2 (downwards)
+        let (t, l) = next(&set(&[1, 1]), &c(&[-7, 0]));
+        assert_eq!((t, l[0]), (c(&[0, 1]), 2));
+    }
+
     #[test]
     fn rounds_go_round() {
         let v = set(&[1, 2, 3]);

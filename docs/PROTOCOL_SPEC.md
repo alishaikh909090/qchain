@@ -699,8 +699,8 @@ The numbers are the fields of `Rules` in `src/rules.rs`; the names in capitals a
 | `GAS_CALL_CODE_BYTE` | 16 | 32 | |
 | `GAS_STORAGE_READ` | 2,000, and `GAS_BYTE` for each byte copied | 12,000, and `GAS_STORAGE_READ_BYTE` = 2 for each byte of the stored value | |
 
-**17.2 The lowest fee is a rule.** Between checks 4 and 5 of §5: `fee ≥ min_fee`, else `FeeTooLow`. Exempt, because the chain needs them and each is only valid
-once: Evidence, ProposalEvidence, Unjail. A contract transaction must also pay for its gas (§16); the higher of the two counts, they are not added.
+**17.2 The lowest fee is a rule.** Between checks 4 and 5 of §5: `fee ≥ min_fee`, else `FeeTooLow`. Exempt, because the chain needs them and they are only valid
+while there is something to punish or to end: Evidence, ProposalEvidence, Unjail. A contract transaction must also pay for its gas (§16); the higher of the two counts, they are not added.
 
 **17.3 State.** `StateV4 { time: u64, gap: u64, turns: Vec<(Address, i128)> }`: the `time` of the newest block (ms; 0 after genesis), how many milliseconds the next block's reward pays for, and the credits of §17.8 in address order. The
 state root's last part becomes `encode((unbonding, minted, burned, v2.reward_pool, protocol, v3.receipts, v4))`; the rest of it, its prefix included, is as under protocol 3.
@@ -723,7 +723,7 @@ costs nothing more. A key that is not set costs only the first part.
 3 they give nothing. For the other statuses there is nothing to give, as before.
 
 **17.8 Whose turn it is** (`src/turns.rs`), in place of `pick_proposer` for round 0. Under protocols 1 to 3 the hash of the last block chooses the next leader, and whoever makes that block can try hashes until the choice falls
-on itself (AUDIT_PREP F62). Here no content of a block has an influence. `next(active, turns)`, with the active set before the block in address order, `n` its size, `T` its total power, all numbers signed:
+on itself (AUDIT_PREP F62). Here neither the hash nor the time of a block has an influence, only the stakes. `next(active, turns)`, with the active set before the block in address order, `n` its size, `T` its total power, all numbers signed:
 
 1. Each active validator's credit is the one in `turns`, or `−(T + T / 8)` if it has none there. Credits of validators that are not active are dropped.
 2. `ratio = ceil((largest − smallest credit) / 2T)`; if it is above 1, every credit is divided by it (towards zero).
