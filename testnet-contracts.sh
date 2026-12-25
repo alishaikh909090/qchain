@@ -56,7 +56,8 @@ $B call --dir $D --node $(N 0) --from bob --contract piggy --method withdraw --a
 b2=$(bal bob)
 pb=$(curl -s http://$(H 0)/api/contract/$(cat $D/contracts/piggy)); echo "$pb"
 echo "$pb" | grep -q "\"balance\":$((3000 * COIN))\b" && ok "contract holds 3000 coins" || bad "contract balance"
-[ $((b1 - b2)) = $((3000 * COIN + 2 * FEE)) ] && ok "bob: -5000 +2000 and two fees" || bad "bob changed by $((b1 - b2))"
+# from protocol 5 on also a deposit for his entry: 64, the key and the value are 106 bytes, a thousandth of a coin each
+[ $((b1 - b2)) = $((3000 * COIN + 2 * FEE + 106 * (COIN / 1000))) ] && ok "bob: -5000 +2000, two fees and a deposit" || bad "bob changed by $((b1 - b2))"
 o=$($B call --dir $D --node $(N 0) --from alice --contract piggy --method withdraw --arg u64:1); echo "$o" | grep -E "FAILED"
 echo "$o" | grep -q "FAILED" && ok "alice cannot take bob's coins" || bad "alice took bob's coins"
 
@@ -141,7 +142,7 @@ buy | grep -E "SUCCEEDED|FAILED"; C bob escrow accept --arg u64:1 --arg hex:$(di
 C alice escrow dispute --arg u64:1 | grep -E "SUCCEEDED|FAILED"
 o=$(C bob escrow decide --arg u64:1 --arg u64:500); echo "$o" | grep -q "only the arbiter can do this" && ok "bob cannot decide for himself" || bad "bob decided: $o"
 b1=$(bal bob); a1=$(bal alice); C val2 escrow decide --arg u64:1 --arg coins:200 | grep -E "SUCCEEDED|FAILED"
-[ "$(( $(bal bob) - b1 )) $(( $(bal alice) - a1 ))" = "$((200 * COIN)) $((300 * COIN))" ] && ok "the arbiter splits it: 200 for bob, 300 back to alice" || bad "split $(( $(bal bob) - b1 )) $(( $(bal alice) - a1 ))"
+[ "$(( $(bal bob) - b1 )) $(( $(bal alice) - a1 ))" = "$((200 * COIN)) $((300 * COIN + 274 * (COIN / 1000)))" ] && ok "the arbiter splits it: 200 for bob, 300 back to alice (and her deposit)" || bad "split $(( $(bal bob) - b1 )) $(( $(bal alice) - a1 ))"
 
 hr "12. a collection: things that exist once"
 $B deploy --dir $D --node $(N 0) --from alice --wasm $W/collection.wasm --arg u64:2 --arg "str:BIRD Two Birds" --name birds | grep -E "SUCCEEDED|FAILED"
