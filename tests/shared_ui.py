@@ -55,7 +55,7 @@ with sync_playwright() as pw:
     c.fill("#g-addr",G); c.click("#b-g-add"); until(c,"!!groupData"); print("the others joined; contracts that only look like one are refused")
     # paying with two of three
     a.click("#g-pay summary"); a.fill("#g-to",DAVE); a.fill("#g-amt","5001"); bad(a,"#b-g-pay","It has only 5,000 coins"); a.fill("#g-to",G); bad(a,"#b-g-pay","the shared wallet itself")
-    a.fill("#g-to",DAVE); a.fill("#g-amt","1250"); d0=coins(DAVE); m=go(a,"#b-g-pay","1,250 coins",DAVE,"Family"); assert "1 more owner must agree" in m,m
+    a.fill("#g-to",DAVE); a.fill("#g-amt","1250"); d0=coins(DAVE); m=go(a,"#b-g-pay","1,250 coins",DAVE,"Family",*(["Deposit for storage"] if api("status")["deposit_per_byte"] else [])); assert "1 more owner must agree" in m,m
     card="document.querySelectorAll('#g-open .prop').length"
     until(b,card+"===1"); t=b.inner_text("#g-open"); assert "1,250 coins" in t and DAVE in t and t.count("agreed")>=1 and b.locator("[data-do=execute]").count()==0,t; shot(b,"asked")
     assert coins(DAVE)==d0; m=go(b,"[data-do=approve]","1,250",DAVE); assert "it can be carried out" in m,m

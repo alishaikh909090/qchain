@@ -149,8 +149,8 @@ const pages = {
       <thead><tr><th scope="col">From</th><th scope="col">To validator</th><th scope="col" class="num">Coins</th></tr></thead>
       <tbody>${v.delegations.map((d) => `<tr><td>${who(d.delegator)}</td><td>${who(d.validator)}</td><td class="num">${money(d.amount)}</td></tr>`).join('')}</tbody></table></div></section>` : ''}
     ${v.unbonding && v.unbonding.length ? `<section class="panel"><header><h2>Coins on their way back</h2></header><div class="scroll"><table>
-      <thead><tr><th scope="col">Owner</th><th scope="col" class="num">Coins</th><th scope="col" class="num">Free at block</th></tr></thead>
-      <tbody>${v.unbonding.map((u) => `<tr><td>${who(u.owner)}</td><td class="num">${money(u.amount)}</td><td class="num">${blk(u.release)}</td></tr>`).join('')}</tbody></table></div></section>` : ''}`};
+      <thead><tr><th scope="col">Owner</th><th scope="col" class="num">Coins</th><th scope="col" class="num">${v.unbonding[0].release_ms ? 'Free on' : 'Free at block'}</th></tr></thead>
+      <tbody>${v.unbonding.map((u) => `<tr><td>${who(u.owner)}</td><td class="num">${money(u.amount)}</td><td class="num">${u.release_ms ? until(u, 'release').slice(3) : blk(u.release)}</td></tr>`).join('')}</tbody></table></div>${v.unbonding_entries > v.unbonding.length ? `<div class="muted">and ${fmt(v.unbonding_entries - v.unbonding.length)} more</div>` : ''}</section>` : ''}`};
   },
 
   async block(q, h) {
@@ -220,7 +220,7 @@ const pages = {
     html: `${parts.length > 1 ? `<section class="panel"><header><h2>Where the coins are</h2></header><div class="what" aria-hidden="true">${parts.map(([, x, c]) => `<i style="flex:${x} 1 0;background:${c}"></i>`).join('')}</div><div class="parts">${parts.map(([k, x, c]) => `<div style="--c:${c}"><span>${k}</span><b>${money(x)}</b></div>`).join('')}</div>
       ${acc.delegations.length || acc.unbonding.length ? kv([
         acc.delegations.length && ['Delegated', acc.delegations.map((d) => `<div>${coins(d.amount)} to ${who(d.validator)}</div>`).join('')],
-        acc.unbonding.length && ['On their way back', acc.unbonding.map((u) => `<div>${coins(u.amount)}, free at block ${blk(u.release)}</div>`).join('')]]) : ''}</section>` : ''}
+        acc.unbonding.length && ['On their way back', acc.unbonding.map((u) => `<div>${coins(u.amount)}, free ${u.release_ms ? until(u, 'release') : 'at block ' + blk(u.release)}</div>`).join('')]]) : ''}</section>` : ''}
     ${tok ? tokenCard(tok) : ''}${safe ? safeCard(safe, con) : ''}
     ${own && own.transfers.length ? `<section class="panel"><header><h2>${own.transfers.length >= 50 ? 'Latest 50 movements' : plural(own.transfers.length, 'movement')} of this token</h2></header>${moveTable(own.transfers, own.tokens)}</section>` : ''}
     ${held && held.tokens.some((t) => t.balance && t.balance !== '0') ? heldCard(held) : ''}
@@ -330,7 +330,7 @@ function contractCard(c) {
     ['Who can change the code', c.admin ? who(c.admin) : 'Nobody'],
     ['Code', `${fmt(c.code_bytes)} bytes of WebAssembly${c.upgraded_at ? `, replaced in block ${blk(c.upgraded_at)}` : ''} <span class="muted mono">${esc(c.code_hash)}</span>`],
     ['Source', c.known ? `The same code as the example <span class="mono">${esc(c.known.name)}</span> in qchain ${esc(c.known.version)}, contracts/examples${c.admin ? '. Its admin can replace it' : ''}` : '<span class="muted">Unknown to this node. Whoever made it can publish the source, and anybody can compare: contracts/SOURCE_CHECK.md</span>'],
-    ['Storage', c.storage_listed === false ? 'Not listed by this node' : `${plural(c.storage_entries, 'entry', 'entries')}, ${fmt(c.storage_bytes)} bytes${c.storage.slice(0, 20).map((x) => `<div class="mono">${esc(x.key_text || x.key)} = ${esc(x.value)}</div>`).join('')}${c.storage_entries > 20 ? `<div class="muted">and ${fmt(c.storage_entries - 20)} more</div>` : ''}`]])}
+    ['Storage', c.storage_listed === false ? 'Not listed by this node' : `${plural(c.storage_entries, 'entry', 'entries')}, ${fmt(c.storage_bytes)} bytes${c.deposit ? `. ${inCoins(c.deposit)} of deposits are kept for it` : ''}${c.storage.slice(0, 20).map((x) => `<div class="mono">${esc(x.key_text || x.key)} = ${esc(x.value)}</div>`).join('')}${c.storage_entries > 20 ? `<div class="muted">and ${fmt(c.storage_entries - 20)} more</div>` : ''}`]])}
   ${c.about ? '' : `<form class="ask" id="cv"><input id="cv-m" placeholder="Method, for example name" spellcheck="false" autocomplete="off" aria-label="Method"><input id="cv-i" placeholder="Input as hex, if it needs one" spellcheck="false" autocomplete="off" aria-label="Input"><button class="btn">Read for free</button></form>
   <div class="answer" id="cv-out" role="status"></div>`}</section>`;
 }

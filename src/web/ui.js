@@ -9,7 +9,7 @@ const units = (n, decimals) => {
   return s.slice(0, at).replace(/\B(?=(\d{3})+$)/g, ',') + (rest ? '.' + rest : '');
 };
 /** How this chain counts: `coin` units are one coin (up to protocol 3 a unit is a coin). The API speaks in units, people in coins. */
-const MONEY = {coin: 1, decimals: 0, min_fee: 1, gas_per_unit: 1000000};
+const MONEY = {coin: 1, decimals: 0, min_fee: 1, gas_per_unit: 1000000, unbonding: '20 blocks', deposit_per_byte: 0};
 const setMoney = (status) => { for (const k in MONEY) if (status[k] !== undefined) MONEY[k] = status[k]; };
 const money = (n) => units(n, MONEY.decimals);
 const coinWord = (n) => Number(n) === MONEY.coin ? 'coin' : 'coins';
@@ -21,6 +21,10 @@ function unitsOf(text) {
   const n = Number((m[1] || '0') + rest.padEnd(MONEY.decimals, '0'));
   return Number.isSafeInteger(n) ? n : null;
 }
+/** Protocol 5: a row for what a contract's first storage will take, which nobody knows before it runs. */
+const depositRow = () => MONEY.deposit_per_byte && ['Deposit for what it stores', `${inCoins(MONEY.deposit_per_byte * 1000)} for 1,000 bytes`];
+/** When a wait ends: up to protocol 3 at a block, later at a time. `name`: 'release' or 'from'. */
+const until = (x, name) => x[name + '_ms'] ? 'on ' + new Date(x[name + '_ms']).toLocaleString('en-GB', {day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit'}) : `at block ${fmt(x[name] ?? x[name + '_height'])}`;
 /** What `gas` costs. */
 const gasFee = (gas) => Math.max(MONEY.min_fee, Math.ceil(gas / MONEY.gas_per_unit));
 /** What to call a token. Anyone can give a contract any name, so its address always stands near it. */
