@@ -9,6 +9,7 @@ Not audited. Consensus rules, gas, block encoding and wire messages are unchange
   while it only waited still takes its turn. It helps as soon as more than two thirds of the stake run this version.
 - The mark that prevents two proposals in one round, which is slashed, is now written to disk directly before a proposal is signed. A simulation of 3,000 quiet chains kills nodes
   just before and just after that moment; `tests/restart_idle.sh` kills validators of a running network 40 times.
+- **Checks:** all 54 of `tests/run-all.sh` passed at the first run.
 
 ## v0.28.0 — contracts that describe themselves, and a project to copy (no protocol change)
 
