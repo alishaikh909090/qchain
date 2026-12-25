@@ -462,6 +462,8 @@ struct ViewJob {
     method: String,
     input: Vec<u8>,
     caller: Address,
+    /// Some: a trial of a call that sends so many units along
+    trial: Option<u64>,
     reply: ViewReply,
 }
 
@@ -571,7 +573,10 @@ fn start_view_workers() -> SyncSender<Work> {
                         Err(_) => return,
                     };
                     let height = j.snap.height();
-                    let r = j.snap.call(&j.contract, &j.method, j.input, j.caller);
+                    let r = match j.trial {
+                        None => j.snap.call(&j.contract, &j.method, j.input, j.caller),
+                        Some(n) => (j.snap).trial(&j.contract, &j.method, j.input, j.caller, n),
+                    };
                     match j.reply {
                         ViewReply::Peer(p) => {
                             let _ = p.send(view_msg(r, height));
@@ -2511,6 +2516,7 @@ impl Node {
                         method,
                         input,
                         caller,
+                        trial,
                     },
                 reply,
             } => {
@@ -2521,6 +2527,7 @@ impl Node {
                     method,
                     input,
                     caller,
+                    trial,
                     reply: ViewReply::Api(reply.clone()),
                 };
                 if self.views.try_send(Work::View(job)).is_err() {
@@ -2773,6 +2780,7 @@ impl Node {
                     method,
                     input,
                     caller,
+                    trial: None,
                     reply: ViewReply::Peer(p),
                 };
                 if self.views.try_send(Work::View(job)).is_err() {

@@ -602,8 +602,9 @@ pub fn call(
     method: &str,
     args: &[String],
     amount: &str,
-    gas: u64,
+    gas: Option<u64>,
 ) {
+    let gas = gas.unwrap_or(rules_of(dir).usual_gas);
     let amount = units(rules_of(dir), amount);
     let addr = resolve_contract(dir, contract);
     let input = encode_args(dir, args);

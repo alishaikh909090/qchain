@@ -1773,6 +1773,23 @@ impl ViewSnapshot {
         self.call_with(contract, method, input, caller, crate::vm::VIEW_GAS)
     }
 
+    /// What would happen if `caller` sent this call now, with `amount` units along: whether it works, why not, and how much gas it uses. Nothing is
+    /// kept, nothing is paid and nobody signs. No promise: the call is executed later, on what the chain is then.
+    pub fn trial(
+        self,
+        contract: &Address,
+        method: &str,
+        input: Vec<u8>,
+        caller: Address,
+        amount: u64,
+    ) -> Result<crate::vm::Frame, &'static str> {
+        if self.accounts.get(&caller).map_or(0, |a| a.balance) < amount {
+            return Err("the caller has fewer coins than the call sends");
+        }
+        let gas = crate::vm::TRIAL_GAS;
+        self.run(contract, method, input, caller, gas, Some(amount))
+    }
+
     /// `call` with an amount of gas of the node's choice.
     pub fn call_with(
         self,
@@ -1781,6 +1798,19 @@ impl ViewSnapshot {
         input: Vec<u8>,
         caller: Address,
         gas: u64,
+    ) -> Result<crate::vm::Frame, &'static str> {
+        self.run(contract, method, input, caller, gas, None)
+    }
+
+    /// `sends`: the units that go along with a call that may change things; None: a view, which may not.
+    fn run(
+        self,
+        contract: &Address,
+        method: &str,
+        input: Vec<u8>,
+        caller: Address,
+        gas: u64,
+        sends: Option<u64>,
     ) -> Result<crate::vm::Frame, &'static str> {
         use crate::vm;
         if self.protocol < 3 {
@@ -1795,15 +1825,28 @@ impl ViewSnapshot {
         if input.len() > vm::MAX_INPUT_BYTES {
             return Err("input too long");
         }
+        let mut at = self.at;
+        at.height += sends.is_some() as u64; // a transaction gets into the next block at the earliest
         let world = vm::World::new(
             self.accounts,
             self.contracts,
             self.code,
             self.storage,
-            self.at,
-            true,
+            at,
+            sends.is_none(),
         );
-        Ok(vm::run(world, *contract, caller, 0, None, input, gas, Some(method)).1)
+        let value = sends.unwrap_or(0);
+        Ok(vm::run(
+            world,
+            *contract,
+            caller,
+            value,
+            None,
+            input,
+            gas,
+            Some(method),
+        )
+        .1)
     }
 }
 

@@ -413,8 +413,9 @@ enum Cmd {
         /// coins to send with the call
         #[arg(long, default_value = "0")]
         amount: String,
-        #[arg(long, default_value_t = 2_000_000)]
-        gas: u64,
+        /// gas to buy; without it, enough for a contract that calls two others (2,000,000, from protocol 4 on 4,000,000)
+        #[arg(long)]
+        gas: Option<u64>,
     },
     /// Contracts: read-only call (free, nothing changes)
     View {

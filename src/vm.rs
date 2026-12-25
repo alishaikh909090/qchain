@@ -73,6 +73,8 @@ pub const GAS_SHA3: u64 = 1_000;
 pub const GAS_SHA3_BYTE: u64 = 3;
 /// Gas given to a read-only (view) call made through a node's API.
 pub const VIEW_GAS: u64 = 5_000_000;
+/// Gas given to a trial of a call that changes something (`ViewSnapshot::trial`).
+pub const TRIAL_GAS: u64 = 10_000_000;
 
 pub const MAX_KEY_BYTES: usize = 128;
 pub const MAX_VALUE_BYTES: usize = 16 * 1024;

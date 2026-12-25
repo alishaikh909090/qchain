@@ -36,6 +36,8 @@ pub struct Rules {
     pub gas_storage_read: u64,
     /// For each byte of the stored value; None: for each byte copied, `vm::GAS_BYTE`.
     pub gas_storage_read_byte: Option<u64>,
+    /// No rule: the gas a command buys for a call if nobody says how much. Enough for a contract that calls two others.
+    pub usual_gas: u64,
 }
 
 const UP_TO_3: Rules = Rules {
@@ -57,6 +59,7 @@ const UP_TO_3: Rules = Rules {
     gas_call_code_byte: crate::vm::GAS_CALL_CODE_BYTE,
     gas_storage_read: crate::vm::GAS_STORAGE_READ,
     gas_storage_read_byte: None,
+    usual_gas: 2_000_000,
 };
 
 const FOUR: Rules = Rules {
@@ -81,6 +84,7 @@ const FOUR: Rules = Rules {
     gas_call_code_byte: 32,
     gas_storage_read: 12_000,
     gas_storage_read_byte: Some(2),
+    usual_gas: 4_000_000,
 };
 
 static OLD: Rules = UP_TO_3;
