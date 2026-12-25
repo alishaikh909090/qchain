@@ -666,7 +666,7 @@ fn envelope_check_agrees_with_full_execution() {
 
 /// Run method "run" of `code` as a lone contract (benchmarks).
 fn run_code(code: &[u8], storage: Arc<vm::Storage>, input: Vec<u8>, gas: u64) -> vm::Frame {
-    run_code_in(3, code, storage, input, gas)
+    run_code_in(P, code, storage, input, gas)
 }
 fn run_code_in(
     protocol: u32,
@@ -705,6 +705,78 @@ fn run_code_in(
 
 /// Worst-case speed of gas: how long one unit of gas takes for the slowest things a contract can
 /// do. Run: cargo test --release --lib gas_benchmark -- --ignored --nocapture
+/// The dearest thing a block can do with the state on disk: read as many different stored values as its gas buys, each where it has not looked
+/// before. Run: cargo test --release --lib full_block_of_reads -- --ignored --nocapture --test-threads 1
+#[test]
+#[ignore]
+fn full_block_of_reads() {
+    use std::time::Instant;
+    // read keys (8 bytes, at random) until the gas is used up, asking for one byte of each value
+    let code = wat(
+        r#"(module (import "env" "storage_read" (func $s (param i32 i32 i32 i32) (result i32)))
+        (import "env" "input_read" (func $i (param i32)))
+        (memory (export "memory") 1)
+        (func (export "run") (local $x i64) (call $i (i32.const 0)) (local.set $x (i64.load (i32.const 0)))
+          (loop $l
+            (local.set $x (i64.add (i64.mul (local.get $x) (i64.const 6364136223846793005)) (i64.const 1442695040888963407)))
+            (i64.store (i32.const 16) (i64.rem_u (i64.shr_u (local.get $x) (i64.const 20)) (i64.load (i32.const 8))))
+            (drop (call $s (i32.const 16) (i32.const 8) (i32.const 64) (i32.const 1)))
+            (br $l))))"#,
+    );
+    for (entries, bytes) in [(1_000_000u64, 32usize), (20_000, 16_384)] {
+        let mut n = Net::new(P);
+        n.low = None;
+        let (c, r) = n.deploy(0, &code, b"");
+        assert!(r.ok, "{}", r.error);
+        let mut s = n.c.state.clone();
+        let (k, v) = (&n.users[1], vec![7u8; bytes]);
+        let all = (0..entries).map(|i| (i.to_le_bytes().to_vec(), v.clone()));
+        s.v3.storage.take(&c);
+        let keys: Vec<Vec<u8>> = (0..entries).map(|i| i.to_le_bytes().to_vec()).collect();
+        s.v3.storage.put_back(c, Arc::new(all.collect()), &keys);
+        let block = |mut s: State| {
+            let mut used = 0;
+            for i in 0..vm::MAX_BLOCK_GAS / vm::MAX_TX_GAS {
+                let kind = TxKind::Call {
+                    contract: c,
+                    method: "run".into(),
+                    input: [u64le(i * 977 + 5), u64le(entries)].concat(),
+                    amount: 0,
+                    gas: vm::MAX_TX_GAS,
+                };
+                let nonce = s.acct(&k.address()).nonce;
+                let t = Tx::build(k, kind, gas_fee(vm::MAX_TX_GAS), nonce, CID);
+                apply_tx_sig_checked(&mut s, &t, CID, &[9; 32], 2).unwrap();
+                let r = s.v3.receipts.last().unwrap();
+                assert_eq!(r.error, "out of gas");
+                used += r.gas_used;
+            }
+            used
+        };
+        let t = Instant::now();
+        block(s.clone());
+        println!(
+            "protocol {P}, {entries} values of {bytes} bytes: in memory {:?}",
+            t.elapsed()
+        );
+        let dir = std::env::temp_dir().join(format!("qchain-reads-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = Arc::new(crate::statefile::StateFile::open(&dir).unwrap());
+        let (mirror, _) = crate::mirror::Mirror::open(&file, None, &s, 2).unwrap();
+        mirror.put_on_disk(&mut s).unwrap();
+        for what in ["first", "second"] {
+            let t = Instant::now();
+            block(s.clone());
+            println!(
+                "protocol {P}, {entries} values of {bytes} bytes: from disk, {what} {:?}",
+                t.elapsed()
+            );
+        }
+        drop((s, mirror, file));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
 #[test]
 #[ignore]
 fn gas_benchmark() {
