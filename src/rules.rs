@@ -205,6 +205,8 @@ mod tests {
             assert_eq!(rules(p), &UP_TO_3);
         }
         assert_eq!(rules(5), &FIVE);
+        let all: Vec<u32> = (0..10).filter(|p| known(*p)).collect();
+        assert_eq!(all, [1, 2, 3, 5]);
         for r in [&UP_TO_3, &FIVE] {
             assert_eq!(10u64.pow(r.decimals), r.coin);
             // paid for each block or for time, not both

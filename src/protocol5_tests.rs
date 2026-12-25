@@ -985,3 +985,66 @@ fn jail_counts_time() {
     ));
     assert!(back(&n, time + 600_000).is_empty());
 }
+
+/// A chain of the first draft is not opened, and its rules are not mistaken for these.
+#[test]
+fn the_first_draft_is_refused() {
+    let g = Genesis {
+        chain_id: CID,
+        validators: vec![],
+        alloc: vec![],
+    };
+    for (protocol, ok) in [(2, true), (3, true), (4, false), (5, true), (6, false)] {
+        let read = genesis_from_bytes(&genesis_to_bytes(&g, protocol));
+        assert_eq!(read.map(|r| r.1), ok.then_some(protocol));
+    }
+}
+
+/// The marks: the first block of every hour, an hour after the last one to the millisecond.
+#[test]
+fn a_mark_every_hour() {
+    let mut n = Four::new(5, [100_000; 4]);
+    for t in [
+        0,
+        1,
+        MARK_MS - 1,
+        MARK_MS,
+        2 * MARK_MS - 1,
+        2 * MARK_MS + 5,
+        3 * MARK_MS + 4,
+    ] {
+        n.block(&[], NOW + t);
+    }
+    let marks: Vec<_> = (n.c.state.v5.marks.iter())
+        .map(|m| (m.0, m.1 - NOW))
+        .collect();
+    assert_eq!(marks, [(1, 0), (4, MARK_MS), (6, 2 * MARK_MS + 5)]);
+}
+
+/// A contract that calls another twice, which writes the same entry each time: one entry, one deposit. And who signs leaves it, not who calls.
+#[test]
+fn one_entry_has_one_deposit() {
+    let twice = wat(
+        r#"(module (import "env" "call" (func $c (param i32 i32 i32 i32 i32 i64 i64) (result i32)))
+        (import "env" "input_read" (func $i (param i32)))
+        (memory (export "memory") 1) (data (i32.const 100) "put") (data (i32.const 200) "\07\32\00\00\00") (data (i32.const 210) "\07\50\00\00\00")
+        (func $put (param i32) (if (call $c (i32.const 0) (i32.const 100) (i32.const 3) (local.get 0) (i32.const 5) (i64.const 0) (i64.const 0)) (then unreachable)))
+        (func (export "go") (call $i (i32.const 0)) (call $put (i32.const 200)) (call $put (i32.const 210))))"#,
+    );
+    let mut n = Net::new(5);
+    let (shelf, _) = n.deploy(0, &shelf(), b"");
+    let (twice, r) = n.deploy(0, &twice, b"");
+    assert!(r.ok, "{}", r.error);
+    for (before, len) in [(0, 80), (80, 80)] {
+        // the second time the entry is there with 80 bytes, gets 50, and 80 again: nothing changes but whose it is
+        let u = 1 + (before > 0) as usize;
+        let r = n.call(u, &twice, "go", &shelf, 0);
+        assert!(r.ok, "{}", r.error);
+        let kept = crate::demo::deposits(&n.c.state);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[&n.addr(u)], (64 + 1 + len) * COIN / 1000);
+        assert_eq!(n.c.state.v5.deposits, kept[&n.addr(u)]);
+        assert_eq!(n.balance(&n.addr(u)), start() - FEE);
+        assert_eq!(n.balance(&n.addr(1)), start() - FEE);
+    }
+}
