@@ -347,8 +347,9 @@ pub fn status(dir: &Path, node: &str) {
     } = c.ask(Msg::GetStatus, |m| matches!(m, Msg::Status { .. }))
     {
         println!(
-            "{node}  height={height} tip={} round={round} mempool={mempool} peers={peers} validators={active} stake={power}",
-            short(&tip)
+            "{node}  height={height} tip={} round={round} mempool={mempool} peers={peers} validators={active} stake={}",
+            short(&tip),
+            rules_of(dir).show(power)
         );
     }
 }

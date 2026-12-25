@@ -108,8 +108,8 @@ enum Cmd {
         #[arg(long)]
         plaintext: bool,
         /// rule set for the new chain: 3 (contracts), 2 (reward index, no contracts), 1 (chains made up to v0.16) or 4 (DRAFT: its rules can still change, and a chain made with it may then stop working)
-        #[arg(long, default_value_t = qchain::chain::DEFAULT_PROTOCOL)]
-        protocol: u32,
+        #[arg(long)]
+        protocol: Option<u32>,
     },
     /// Run a validator node
     Node {
@@ -548,6 +548,16 @@ fn main() {
             plaintext,
             protocol,
         } => {
+            // the test scripts make their networks without saying which protocol; this runs them all under another one
+            let from_env = || {
+                std::env::var("QCHAIN_NEW_CHAIN_PROTOCOL")
+                    .ok()?
+                    .parse()
+                    .ok()
+            };
+            let protocol = protocol
+                .or_else(from_env)
+                .unwrap_or(qchain::chain::DEFAULT_PROTOCOL);
             if !(1..=qchain::chain::LATEST_PROTOCOL).contains(&protocol) {
                 eprintln!("--protocol must be 1 to {}", qchain::chain::LATEST_PROTOCOL);
                 std::process::exit(2)

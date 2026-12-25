@@ -8,11 +8,12 @@
 #![no_main]
 use libfuzzer_sys::fuzz_target;
 use qchain::chain::{
-    Chain, Evidence, Genesis, State, Tx, TxBody, TxKind, Vote, apply_tx_sig_checked, begin_block, state_root,
+    Chain, Evidence, Genesis, State, Tx, TxBody, TxKind, Vote, apply_tx_sig_checked, begin_block, free_of_charge, state_root,
 };
 use qchain::codec::to_vec;
 use qchain::consensus::VoteKind;
 use qchain::crypto::{Keypair, SCHEME_MLDSA65};
+use qchain::rules::COIN;
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
@@ -23,24 +24,29 @@ struct Fixture {
     keys: Vec<Keypair>,
     state: State,
     supply: u64,
+    /// the same people under protocol 4, where a coin is a million units
+    state4: State,
+    supply4: u64,
 }
 
 fn fixture() -> &'static Fixture {
     static F: OnceLock<Fixture> = OnceLock::new();
     F.get_or_init(|| {
         let keys: Vec<Keypair> = (0..N as u8).map(|i| Keypair::from_seed(&[i + 1; 32])).collect();
-        let g = Genesis {
+        let g = |coin| Genesis {
             chain_id: CID,
-            validators: keys[..4].iter().map(|k| (k.pk.clone(), 100_000)).collect(),
-            alloc: keys.iter().map(|k| (k.address(), 1_000_000)).collect(),
+            validators: keys[..4].iter().map(|k| (k.pk.clone(), 100_000 * coin)).collect(),
+            alloc: keys.iter().map(|k| (k.address(), 1_000_000 * coin)).collect(),
         };
-        let state = Chain::from_genesis(&g).state;
-        let supply = state.supply();
-        Fixture { keys, state, supply }
+        let state = Chain::from_genesis(&g(1)).state;
+        let state4 = Chain::from_genesis_protocol(&g(COIN), 4).state;
+        let (supply, supply4) = (state.supply(), state4.supply());
+        Fixture { keys, state, supply, state4, supply4 }
     })
 }
 
-struct R<'a>(&'a [u8]);
+/// The second number: units in a coin.
+struct R<'a>(&'a [u8], u64);
 impl R<'_> {
     fn u8(&mut self) -> Option<u8> {
         let (&b, rest) = self.0.split_first()?;
@@ -59,7 +65,7 @@ impl R<'_> {
         for _ in 0..n {
             v = v << 8 | self.u8()? as u64;
         }
-        Some(if t % 4 == 1 { v % 200_000 } else { v })
+        Some(if t % 4 == 1 { (v % 200_000) * self.1 } else { v })
     }
 }
 
@@ -101,10 +107,15 @@ fn check(s: &State, genesis_supply: u64) {
 fuzz_target!(|data: &[u8]| {
     let f = fixture();
     let Some((&proto, data)) = data.split_first() else { return };
-    let mut s = f.state.clone();
-    s.protocol = 1 + (proto % 3) as u32; // all three rule sets
+    let four = proto >= 128; // below it as before protocol 4 came, so that the seeds stay what they are
+    let mut s = if four { f.state4.clone() } else { f.state.clone() };
+    if !four {
+        s.protocol = 1 + (proto % 3) as u32; // all three older rule sets
+    }
+    let supply = if four { f.supply4 } else { f.supply };
     let mut height = 1u64;
-    let mut r = R(data);
+    let (start, mut time) = (1_800_000_000_000u64, 1_800_000_000_000u64);
+    let mut r = R(data, s.rules().coin);
     let addr: Vec<_> = f.keys.iter().map(|k| k.address()).collect();
     for _ in 0..64 {
         let Some(op) = r.u8() else { break };
@@ -124,8 +135,17 @@ fuzz_target!(|data: &[u8]| {
             height += 1 + (p as u64 % 7);
             let mut t = s.clone();
             let voters = s.active_set();
-            if begin_block(&mut t, height, &last_commit, &voters, &proposer).is_ok() {
+            time += (mask as u64 * p as u64) * 7; // up to seven and a half minutes; 0 if either is 0
+            if begin_block(&mut t, height, &last_commit, &voters, &proposer, time).is_ok() {
                 s = t;
+                if four {
+                    // never more than for the time that went by, and turns for exactly those who were active
+                    assert!(s.minted <= (time - start) * 30_000, "paid for time that has not gone by");
+                    assert!(s.v4.gap <= 60_000 && s.v4.time == time);
+                    assert!(s.v4.turns.iter().map(|x| x.0).eq(active.iter().map(|x| x.0)));
+                    let total: i128 = active.iter().map(|x| x.1 as i128).sum();
+                    assert!(s.v4.turns.iter().all(|x| x.1.abs() <= 3 * total), "a credit runs away");
+                }
             } else {
                 assert_eq!(to_vec(&s).unwrap(), before);
             }
@@ -155,7 +175,7 @@ fuzz_target!(|data: &[u8]| {
                 })),
             };
             let acct = s.acct(&addr[i]);
-            let fee = if k & 0x80 != 0 { r.amount().unwrap_or(0) } else { 1 };
+            let fee = if k & 0x80 != 0 { r.amount().unwrap_or(0) } else { s.rules().relay_fee };
             let nonce = if k & 0x40 != 0 { r.amount().unwrap_or(0) } else { acct.nonce };
             let tx = Tx {
                 body: TxBody { scheme: SCHEME_MLDSA65, from: addr[i], kind, fee, nonce, chain_id: CID },
@@ -163,10 +183,14 @@ fuzz_target!(|data: &[u8]| {
                 pk: acct.pk.is_none().then(|| f.keys[i].pk.clone()),
             };
             let proposer = addr[(k as usize) % 4];
-            if apply_tx_sig_checked(&mut s, &tx, CID, &proposer, height).is_err() {
+            let r = apply_tx_sig_checked(&mut s, &tx, CID, &proposer, height);
+            if four && r.is_ok() && !free_of_charge(&tx.body.kind) {
+                assert!(tx.body.fee >= COIN / 10, "carried for less than the lowest fee");
+            }
+            if r.is_err() {
                 assert_eq!(to_vec(&s).unwrap(), before, "refused tx changed the state");
             }
         }
-        check(&s, f.supply);
+        check(&s, supply);
     }
 });

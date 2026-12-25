@@ -90,6 +90,75 @@
       "genesis_block_hash": "19697ac029d260e6e993f17a06409ea8204e2ea4e73822f4590de8f0f1d1985b",
       "state_root": "42a535b92a6585f2152c594735ef69f15b84952dd30b00e0e6fa754526627983"
     },
+    "protocol_4": {
+      "about": "a draft: these values can still change. Every stake and amount above times 1,000,000, then twelve blocks without transactions and without last_commit: [time in ms, leader of round 0]",
+      "blocks": [
+        [
+          1800000001000,
+          "8840da07ca5a55deea78520f2bf372ff9fce50ebb38b53126a5a5ade9c831eb5"
+        ],
+        [
+          1800000005000,
+          "f1fb0ecd179c9532139af78ed10310948271089949a54133e1ae7c4c6144bbf9"
+        ],
+        [
+          1800000014000,
+          "8840da07ca5a55deea78520f2bf372ff9fce50ebb38b53126a5a5ade9c831eb5"
+        ],
+        [
+          1800000030000,
+          "8840da07ca5a55deea78520f2bf372ff9fce50ebb38b53126a5a5ade9c831eb5"
+        ],
+        [
+          1800000055000,
+          "f1fb0ecd179c9532139af78ed10310948271089949a54133e1ae7c4c6144bbf9"
+        ],
+        [
+          1800000091000,
+          "8840da07ca5a55deea78520f2bf372ff9fce50ebb38b53126a5a5ade9c831eb5"
+        ],
+        [
+          1800000140000,
+          "8840da07ca5a55deea78520f2bf372ff9fce50ebb38b53126a5a5ade9c831eb5"
+        ],
+        [
+          1800000204000,
+          "f1fb0ecd179c9532139af78ed10310948271089949a54133e1ae7c4c6144bbf9"
+        ],
+        [
+          1800000285000,
+          "8840da07ca5a55deea78520f2bf372ff9fce50ebb38b53126a5a5ade9c831eb5"
+        ],
+        [
+          1800000385000,
+          "8840da07ca5a55deea78520f2bf372ff9fce50ebb38b53126a5a5ade9c831eb5"
+        ],
+        [
+          1800000506000,
+          "f1fb0ecd179c9532139af78ed10310948271089949a54133e1ae7c4c6144bbf9"
+        ],
+        [
+          1800000650000,
+          "8840da07ca5a55deea78520f2bf372ff9fce50ebb38b53126a5a5ade9c831eb5"
+        ]
+      ],
+      "gap": 60000,
+      "genesis_bin_sha3": "82b115ed7e12e59ea8c2ebeb3395375a91d4606fdaa6a3b4998fd7bfafd7f498",
+      "genesis_block_hash": "0694e04553e3438fa8e26b939685b28f1bc1eb59d88c1d1bde986b263e4dcead",
+      "minted": 11370000000,
+      "state_root": "a0fb8595c9d8c2b92948a9e16401152743a01aa5b5e7cd23b018ca256ed22689",
+      "state_root_after": "2cf61ada1627bb81afc3ecdb8c5663346a5a550baffcb00b343df3ddabbba230",
+      "turns": [
+        [
+          "8840da07ca5a55deea78520f2bf372ff9fce50ebb38b53126a5a5ade9c831eb5",
+          "0"
+        ],
+        [
+          "f1fb0ecd179c9532139af78ed10310948271089949a54133e1ae7c4c6144bbf9",
+          "0"
+        ]
+      ]
+    },
     "validators": [
       {
         "key_seed_byte": 3,

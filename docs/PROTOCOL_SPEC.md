@@ -702,8 +702,8 @@ once: Evidence, ProposalEvidence, Unjail. A contract transaction must also pay f
 **17.3 State.** `StateV4 { time: u64, gap: u64 }`: the `time` of the newest block (ms; 0 after genesis), and how many milliseconds of it are paid for by the next block's reward. The
 state root's last part becomes `encode((unbonding, minted, burned, v2.reward_pool, protocol, v3.receipts, v4))`; the rest of it, its prefix included, is as under protocol 3.
 
-**17.4 Reward for time.** `begin_block` also takes the block's `time`. Step 4 pays `v4.gap · 30,000` units in place of `BLOCK_REWARD`, shared as before. Then, for block `h` with time `t`:
-`gap = 0` if `h = 1`, else `min(t − v4.time, MAX_PAID_MS)` with `MAX_PAID_MS` = 60,000; and `v4.time = t`.
+**17.4 Reward for time.** `begin_block` also takes the block's `time`. Step 4 pays `v4.gap · 30,000` units in place of `BLOCK_REWARD`, shared as before. Then, for a block with time `t`:
+`gap = 0` if `v4.time = 0` (nothing to count from), else `min(t − v4.time, MAX_PAID_MS)` with `MAX_PAID_MS` = 60,000; and `v4.time = t`.
 
 So a leader is paid for the time between the two blocks *before* its own. The time it writes itself into its header decides what the *next* leader gets. That is on purpose: if a leader were paid up to
 its own time, one that sets its clock 15 s ahead (as far as the others vote for) would take on a busy chain the reward of the 14 blocks after it as well. The sum paid for a stretch of time is the same

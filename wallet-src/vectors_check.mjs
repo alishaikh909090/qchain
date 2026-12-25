@@ -113,6 +113,41 @@ const root3 = sha3_256(cat(enc.encode('qchain-state-root-v3'), acctTree, valTree
   u64(0), u64(0), u64(0), u64(0), u32(3), u64(0)));
 check('state root, protocol 3 (Merkle roots of accounts and validators, seven empty trees, counters)', hex(root3), g.protocol_3.state_root);
 check('genesis block hash, protocol 3', hex(sha3_256(header(root3))), g.protocol_3.genesis_block_hash);
+// protocol 4 (draft, spec §17): millionths of a coin, the lowest fee, turns by credit, and a reward for time
+const g4 = g.protocol_4, MILL = 1_000_000n;
+const gv4 = cat(u32(g.chain_id), u64(g.validators.length), ...g.validators.map((x) => cat(u64(kp(x.key_seed_byte).publicKey.length), kp(x.key_seed_byte).publicKey, u64(BigInt(x.stake) * MILL))),
+  u64(g.alloc.length), ...g.alloc.map((x) => cat(unhex(kp(x.key_seed_byte).address), u64(BigInt(x.amount) * MILL))), u32(4));
+check('genesis.bin protocol 4 (sha3)', hex(sha3_256(gv4)), g4.genesis_bin_sha3);
+const i128 = (n) => { const b = new Uint8Array(16), v = new DataView(b.buffer), u = BigInt.asUintN(128, n); v.setBigUint64(0, u & (2n ** 64n - 1n), true); v.setBigUint64(8, u >> 64n, true); return b; };
+const bal4 = new Map(accts.map((x) => [hex(x.a), BigInt(x.bal) * MILL])), vals4 = vals.map((v) => ({ ...v, stake: BigInt(v.stake) * MILL }));
+const root4 = (s) => sha3_256(cat(enc.encode('qchain-state-root-v3'),
+  smtRoot([...bal4].map(([a, b]) => [treeKey(1, unhex(a)), sha3_256(cat(u64(b), u64(0), Uint8Array.of(0)))])),
+  smtRoot(vals4.map((v) => [treeKey(2, v.a), sha3_256(valInfo(v))])), zero, zero, zero, zero, zero, zero, zero,
+  u64(0), u64(s.minted), u64(0), u64(0), u32(4), u64(0), u64(s.time), u64(s.gap), u64(s.turns.length), ...s.turns.map(([a, n]) => cat(a, i128(n)))));
+const st4 = { minted: 0n, time: 0n, gap: 0n, turns: [] };
+const start4 = root4(st4);
+check('state root, protocol 4', hex(start4), g4.state_root);
+check('genesis block hash, protocol 4', hex(sha3_256(header(start4))), g4.genesis_block_hash);
+const total4 = vals4.reduce((s, v) => s + v.stake, 0n), up4 = (a, b) => (a + b - 1n) / b, down4 = (a, b) => (a - ((a % b) + b) % b) / b;
+let same = 0;
+for (const [time, leader] of g4.blocks) {
+  let c = vals4.map((v) => { const had = st4.turns.find((x) => hex(x[0]) === hex(v.a)); return had ? had[1] : -(total4 + total4 / 8n); });
+  const most = c.reduce((a, b) => (a > b ? a : b)), least = c.reduce((a, b) => (a < b ? a : b)), ratio = up4(most - least, 2n * total4);
+  if (ratio > 1n) c = c.map((x) => x / ratio);
+  const mid = down4(c.reduce((a, b) => a + b, 0n), BigInt(c.length));
+  c = c.map((x, i) => x + vals4[i].stake - mid);
+  let lead = 0; c.forEach((x, i) => { if (x > c[lead]) lead = i; });
+  c[lead] -= total4;
+  st4.turns = vals4.map((v, i) => [v.a, c[i]]);
+  same += hex(vals4[lead].a) === leader;
+  const pay = st4.gap * 30_000n, t = BigInt(time);
+  bal4.set(leader, (bal4.get(leader) || 0n) + pay); st4.minted += pay;
+  st4.gap = st4.time ? (t - st4.time < 60_000n ? t - st4.time : 60_000n) : 0n; st4.time = t;
+}
+check('leaders of twelve blocks, protocol 4', String(same), String(g4.blocks.length));
+check('coins made in them, protocol 4', String(st4.minted), String(g4.minted));
+check('credits after them, protocol 4', JSON.stringify(st4.turns.map(([a, n]) => [hex(a), String(n)])), JSON.stringify(g4.turns));
+check('state root after them, protocol 4', hex(root4(st4)), g4.state_root_after);
 const C = V.contracts, vecb = (b) => cat(u64(b.length), b);
 const dep = C.deploy, cl = C.call;
 check('Deploy kind = u32 10 || vec(code) || vec(input) || u64 gas || option(admin)', hex(cat(u32(10), vecb(unhex(dep.code)), vecb(unhex(dep.input)), u64(dep.gas), Uint8Array.of(1), unhex(dep.admin))), dep.kind_encoding);

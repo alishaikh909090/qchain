@@ -1891,10 +1891,10 @@ pub fn begin_block(
     if s.protocol >= 4 {
         s.v4.turns = crate::turns::next(&s.active_set(), &s.v4.turns).0;
         reward = s.v4.gap * r.reward_per_ms;
-        let since = if height == 1 {
-            0
-        } else {
-            time.saturating_sub(s.v4.time)
+        // after the genesis there is no time to count from
+        let since = match s.v4.time {
+            0 => 0,
+            before => time.saturating_sub(before),
         };
         s.v4.gap = since.min(r.max_paid_ms);
         s.v4.time = time;
