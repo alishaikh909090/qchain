@@ -1,4 +1,4 @@
-# qchain architecture (v0.30.0)
+# qchain architecture (v0.30.1)
 
 ## 1. Source map
 
@@ -28,6 +28,7 @@
 | `src/local.rs` | A chain in memory for the tests of contract authors (contracts/template) |
 | `src/tokens.rs` | What the API says about tokens: movements read from receipts, names and balances asked of the contracts. Not consensus |
 | `src/kat.rs`, `src/vectors.rs` | NIST and RFC known-answer tests; the conformance vectors in `docs/test-vectors.json` |
+| `src/testdir.rs` | A temporary folder of its own for each test |
 
 What is on disk (§4 and `docs/STORAGE.md`):
 

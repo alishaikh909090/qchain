@@ -421,8 +421,7 @@ fn index_of_movements() {
         keep(&n, &mut stored);
     }
     assert_eq!(from, 0);
-    let dir = std::env::temp_dir().join(format!("qchain-tokens-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = crate::testdir::fresh("tokens");
     let genesis = n.c.block_full(0).unwrap().header.hash();
     let s = Store::open(&dir, CID, genesis, Some(Role::Rpc), true).unwrap();
     for (block, receipts) in &stored {

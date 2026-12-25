@@ -56,6 +56,8 @@ pub mod statedb;
 pub mod statefile;
 pub mod storage;
 pub mod store;
+#[cfg(test)]
+mod testdir;
 pub mod tokens;
 pub mod treebase;
 pub mod turns;

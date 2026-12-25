@@ -52,10 +52,7 @@ struct Low {
 }
 impl Low {
     fn new(g: &Genesis, protocol: u32) -> Low {
-        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("qchain-low-{}-{n}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testdir::fresh("low");
         let mut c = Chain::from_genesis_protocol(g, protocol);
         let file = Arc::new(crate::statefile::StateFile::open(&dir).unwrap());
         let (mirror, _) = crate::mirror::Mirror::open(&file, None, &c.state, 0).unwrap();
@@ -770,8 +767,7 @@ fn full_block_of_reads() {
             "protocol {P}, {entries} values of {bytes} bytes: in memory {:?}",
             t.elapsed()
         );
-        let dir = std::env::temp_dir().join(format!("qchain-reads-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testdir::fresh("reads");
         let file = Arc::new(crate::statefile::StateFile::open(&dir).unwrap());
         let (mirror, _) = crate::mirror::Mirror::open(&file, None, &s, 2).unwrap();
         mirror.put_on_disk(&mut s).unwrap();

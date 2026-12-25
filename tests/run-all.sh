@@ -40,7 +40,8 @@ say "$("$B" --version), $(git rev-parse --short HEAD)$(git diff --quiet HEAD || 
 
 r fmt cargo fmt --check
 r clippy cargo clippy --release --all-targets --no-deps -- -D warnings
-r unit cargo test --release
+# more threads than this computer has cores, so that tests that share something meet each other
+r unit env RUST_TEST_THREADS=12 cargo test --release
 r unit-debug cargo test
 r audit cargo audit
 r selftest "$B" selftest

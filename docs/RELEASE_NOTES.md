@@ -1,5 +1,13 @@
 # Release notes
 
+## v0.30.1 — the tests also pass on computers with many cores (the program is that of v0.30.0)
+
+Not audited. **Only tests changed**: the program does what v0.30.0 does, everything below about v0.30.0 holds, and the two run together.
+
+- On a Windows laptop three of the 321 tests of v0.30.0 failed with "trees.redb is open elsewhere", and `update.bat` therefore replaced nothing. The contract tests are compiled twice, for protocols 3 and 5, and both copies counted their temporary folders from 0,
+  so two tests that ran at the same time took the same folder. It did not show on two cores with two threads. With 12 threads it failed there in three runs of three, and with one counter for all tests (`src/testdir.rs`) in none of three. No node ever uses these folders.
+- `tests/run-all.sh` now runs the unit tests with 12 threads.
+
 ## v0.30.0 — votes go only where they are missing, and the second draft of the new rules (today's chains unchanged)
 
 Not audited. **Nothing changes in the rules of protocols 1 to 3**: same gas, encoding and messages, nodes run in one network with v0.19.2 and later, and no migration is needed from v0.21 or later. New chains are protocol 3

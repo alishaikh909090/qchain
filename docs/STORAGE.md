@@ -1,4 +1,4 @@
-# Node storage (v0.30.0)
+# Node storage (v0.30.1)
 
 This file covers what a qchain node keeps on disk, what it trusts at start, how to migrate and roll
 back, and what is still planned. The approved long-term design is a block log, a database and node

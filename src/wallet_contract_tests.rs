@@ -1243,8 +1243,7 @@ fn coins_sent_by_contracts_are_listed() {
     keep(&n, &mut ran);
     assert_eq!(n.c.state.v3.sent.0.len(), 2);
 
-    let dir = std::env::temp_dir().join(format!("qchain-sent-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = crate::testdir::fresh("sent");
     let genesis = n.c.block_full(0).unwrap().header.hash();
     let s = Store::open(&dir, CID, genesis, Some(Role::Rpc), true).unwrap();
     let put = |s: &Store, part: &[(Block, Ran)]| {
