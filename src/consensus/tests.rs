@@ -456,6 +456,42 @@ fn restarted_leader_does_not_propose_twice_in_a_round() {
     assert!(!a2.iter().any(|x| matches!(x, Action::Propose { .. })));
 }
 
+/// Stopped while it waited for something to propose, a leader still has its turn, once. From the moment it is about to sign it has not.
+#[test]
+fn restarted_leader_that_only_waited_still_proposes() {
+    let vals = equal(4);
+    let prev = prev_with_leader(&vals, 0);
+    let turns = |a: &[Action]| {
+        (a.iter())
+            .filter(|x| matches!(x, Action::Propose { .. }))
+            .count()
+    };
+    let restore = |e: &Engine| Engine::restore(Some(addr(0)), vals.clone(), prev, e.snapshot());
+    let (mut e, _) = Engine::new(Some(addr(0)), 1, vals.clone(), prev);
+    e.wait_to_propose(3); // not the round we are in: means nothing
+    assert_eq!(turns(&restore(&e).1), 0);
+    e.wait_to_propose(0);
+    assert!(e.snapshot().proposed.is_empty());
+    let (mut e2, a) = restore(&e);
+    assert_eq!(turns(&a), 1);
+    // it has the turn now: a second stop before it says that it waits, or after it is about to sign, ends it
+    assert_eq!(turns(&restore(&e2).1), 0);
+    e2.wait_to_propose(0);
+    assert_eq!(turns(&restore(&e2).1), 1);
+    e2.about_to_propose(0);
+    assert_eq!(e2.snapshot().proposed, [0]);
+    assert_eq!(turns(&restore(&e2).1), 0);
+    // the round passes while it waits: the turn is gone, also after a restart
+    e.on_timeout(Timeout::Propose, 0);
+    assert_eq!(e.step(), Step::Prevote);
+    assert_eq!(turns(&restore(&e).1), 0);
+    // who is not the leader gets no turn by a restart
+    let (mut f, _) = Engine::new(Some(addr(1)), 1, vals.clone(), prev);
+    f.wait_to_propose(0);
+    let (_, a) = Engine::restore(Some(addr(1)), vals.clone(), prev, f.snapshot());
+    assert_eq!(turns(&a), 0);
+}
+
 // ---------------- network simulation ----------------
 
 struct Rng(u64);
@@ -498,6 +534,12 @@ enum Ev {
         hash: Hash,
     },
     Tick,
+    /// the leader's wait for transactions is over (only in the process that began it)
+    Duty {
+        round: u32,
+        reuse: Option<(Hash, u32)>,
+        life: u32,
+    },
 }
 
 struct Honest {
@@ -508,6 +550,10 @@ struct Honest {
     props: BTreeMap<u32, (Address, Hash, Option<u32>)>,
     emitted: BTreeMap<(VoteKind, u32), Option<Hash>>,
     decided: Option<(u32, Hash)>,
+    /// every proposal it ever signed; outlives crashes, unlike everything the node knows
+    signed_props: BTreeMap<u32, (Hash, Option<u32>)>,
+    /// how often it was started
+    life: u32,
 }
 
 struct Sim {
@@ -521,6 +567,11 @@ struct Sim {
     gst: u64,
     drop_pct: u64,
     bad: BTreeSet<Hash>,
+    /// leaders wait up to so long for transactions, as on a quiet chain; no two of their blocks are the same then
+    idle: u64,
+    /// turns taken by a node that was restarted in the same round; crashes just before and just after a signature
+    regained: u32,
+    cut: u32,
 }
 
 impl Sim {
@@ -532,7 +583,21 @@ impl Sim {
         gst: u64,
         drop_pct: u64,
     ) -> Sim {
+        Sim::with_idle(vals, prev, byz, seed, gst, drop_pct, 0)
+    }
+    fn with_idle(
+        vals: Vec<(Address, u64)>,
+        prev: Hash,
+        byz: &[usize],
+        seed: u64,
+        gst: u64,
+        drop_pct: u64,
+        idle: u64,
+    ) -> Sim {
         let mut s = Sim {
+            idle,
+            regained: 0,
+            cut: 0,
             vals: vals.clone(),
             prev,
             nodes: vec![],
@@ -559,6 +624,8 @@ impl Sim {
                 props: BTreeMap::new(),
                 emitted: BTreeMap::new(),
                 decided: None,
+                signed_props: BTreeMap::new(),
+                life: 0,
             }));
             s.process(i, acts);
             s.push(i, 1500, Ev::Tick);
@@ -608,9 +675,21 @@ impl Sim {
         while let Some(a) = work.pop_front() {
             let me = self.nodes[i].as_ref().unwrap().addr;
             match a {
+                Action::Propose { round, reuse } if self.idle > 0 => {
+                    // as node.rs: say that it waits, and propose when the wait is over
+                    let n = self.nodes[i].as_mut().unwrap();
+                    let life = n.life;
+                    if let Some(e) = n.eng.as_mut() {
+                        e.wait_to_propose(round);
+                        n.saved = e.snapshot();
+                    }
+                    let d = self.rng.below(self.idle);
+                    self.push(i, d, Ev::Duty { round, reuse, life });
+                }
                 Action::Propose { round, reuse } => {
                     let (hash, pol) = match reuse {
                         Some((h, vr)) => (h, Some(vr)),
+                        None if self.idle > 0 => unreachable!(),
                         None => (hh("blk", i, round), None),
                     };
                     let n = self.nodes[i].as_mut().unwrap();
@@ -696,7 +775,15 @@ impl Sim {
             return;
         }
 
+        if let Ev::Duty { round, reuse, life } = ev {
+            if life == n.life && round == e.round() && n.decided.is_none() {
+                self.duty(i, round, reuse);
+            }
+            return;
+        }
+
         let acts = match ev {
+            Ev::Duty { .. } => unreachable!(),
             Ev::Prop {
                 round,
                 from,
@@ -783,6 +870,54 @@ impl Sim {
         self.process(i, acts);
     }
 
+    /// The wait is over: mark, save, sign, send, in this order (node.rs, leader duty).
+    fn duty(&mut self, i: usize, round: u32, reuse: Option<(Hash, u32)>) {
+        self.seq += 1;
+        let (hash, pol) = match reuse {
+            Some((h, vr)) => (h, Some(vr)),
+            None => (sha3(format!("block {i} {}", self.seq).as_bytes()), None),
+        };
+        let cut = self.rng.pct(5);
+        let n = self.nodes[i].as_mut().unwrap();
+        let e = n.eng.as_mut().unwrap();
+        e.about_to_propose(round);
+        n.saved = e.snapshot();
+        if cut {
+            n.eng = None; // killed before the signature
+            self.cut += 1;
+            return;
+        }
+        if let Some(prev) = n.signed_props.insert(round, (hash, pol)) {
+            assert_eq!(
+                prev,
+                (hash, pol),
+                "TWO PROPOSALS by honest node {i} in round {round}"
+            );
+        }
+        self.regained += (n.life > 0 && round == 0) as u32;
+        n.known.insert(hash, true);
+        let me = n.addr;
+        n.props.insert(round, (me, hash, pol));
+        self.bcast(
+            i,
+            Ev::Prop {
+                round,
+                from: me,
+                hash,
+                pol,
+            },
+        );
+        if self.rng.pct(5) {
+            // killed when the proposal is out and its own vote is not on disk yet
+            self.nodes[i].as_mut().unwrap().eng = None;
+            self.cut += 1;
+            return;
+        }
+        let mut work = VecDeque::new();
+        self.local(i, &mut work, |e| e.on_proposal(round, me, hash, pol, true));
+        self.process(i, work.into());
+    }
+
     fn crash(&mut self, i: usize) {
         self.nodes[i].as_mut().unwrap().eng = None;
     }
@@ -790,6 +925,7 @@ impl Sim {
         let vals = self.vals.clone();
         let prev = self.prev;
         let n = self.nodes[i].as_mut().unwrap();
+        n.life += 1;
         let (mut e, mut acts) = Engine::restore(Some(n.addr), vals, prev, n.saved.clone());
         for (h, v) in n.known.clone() {
             acts.extend(e.add_block(h, v));
@@ -1140,6 +1276,51 @@ fn sim_fuzz_safety_always_liveness_after_gst() {
             "seed {seed} n={n} byz={byz:?} weighted={weighted}: no liveness after GST"
         );
     }
+}
+
+/// A quiet chain: leaders wait for transactions, and nodes are killed and started again and again while they do, and while they propose.
+/// No honest node ever signs two proposals for a round, they agree, and they get done.
+#[test]
+fn sim_leaders_restarted_while_they_wait() {
+    let (mut regained, mut cut) = (0, 0);
+    for seed in 0..3_000u64 {
+        let mut rng = Rng(seed.wrapping_mul(0xD134_2543_DE82_EF95) | 1);
+        let n = [1, 4, 4, 7][rng.below(4) as usize];
+        let prev = sha3(&seed.to_le_bytes());
+        let mut s = Sim::with_idle(equal(n), prev, &[], seed, rng.below(8_000), 20, 6_000);
+        for _ in 0..rng.below(12) {
+            if s.honest_all_decided() {
+                break;
+            }
+            let until = s.now + rng.below(1_500);
+            s.run(until);
+            let i = rng.below(n as u64) as usize;
+            if s.nodes[i].as_ref().unwrap().eng.is_some() {
+                s.crash(i);
+            } else {
+                s.restart(i);
+            }
+        }
+        // the ones that are down come back, also those killed just before a signature
+        for _ in 0..200 {
+            if s.honest_all_decided() {
+                break;
+            }
+            for i in 0..n {
+                if s.nodes[i].as_ref().unwrap().eng.is_none() {
+                    s.restart(i);
+                }
+            }
+            let until = s.now + 20_000;
+            s.run(until);
+        }
+        s.assert_agreement();
+        assert!(s.honest_all_decided(), "seed {seed} n={n}: no liveness");
+        regained += s.regained;
+        cut += s.cut;
+    }
+    println!("{regained} turns taken after a restart in round 0, {cut} kills around the signature");
+    assert!(regained > 200 && cut > 100);
 }
 
 /// Leader rotation: within a height, any n consecutive rounds have n different leaders (so f

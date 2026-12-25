@@ -34,9 +34,10 @@ sleep 5
 # stop, after new public keys are written and before and after the commit that names them. Written every
 # 2 blocks here, so the point is reached in time
 export QCHAIN_STATE_FLUSH_BLOCKS=2
+# before_proposal_signed: c has marked the round as its own on disk and nobody has a proposal: the others go on to the next round
 # before_precommit_sent: the vote is recorded as signed on c's disk and nobody has it. All three validators
 # are needed here, so the chain goes on only if c sends that same vote again after the restart
-for point in before_precommit_sent mid_record after_append after_tip before_db_commit after_db_commit \
+for point in before_proposal_signed before_precommit_sent mid_record after_append after_tip before_db_commit after_db_commit \
              ${QCHAIN_STATE_DB:+after_state_keys before_state_commit after_state_commit}; do
   kill -9 $(cat $R/c.pid) 2>/dev/null; sleep 1
   start c $F QCHAIN_FAILPOINT=$point

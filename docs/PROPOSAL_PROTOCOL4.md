@@ -58,7 +58,7 @@ Recommended: measure 10, 20 and 30 validators first; start with a small set.
 
 - Mining. The chain is proof of stake, and a second way to agree would double what has to be right.
 - A second signature scheme beside ML-DSA. The format has room for one (`scheme`), so it does not need to be decided now.
-- Anything else that can be done without new rules: the idle wait after a restart (O27), the mempool (O18), pages.
+- Anything else that can be done without new rules: the mempool (O18), pages.
 
 ## How it would be built
 

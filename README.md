@@ -1,4 +1,4 @@
-# qchain: post-quantum proof-of-stake L1 prototype (v0.28.0)
+# qchain: post-quantum proof-of-stake L1 prototype (v0.28.1)
 
 > Research prototype. **Not audited, not production-ready.** Read `docs/SECURITY.md` for assumptions and known limitations before relying on anything here.
 
@@ -120,6 +120,7 @@ Pages, documents, fuzzing
     bash tests/web_net.sh shared_ui.py  # a shared wallet used by three people, and a node that lies to one of them
     bash tests/web_net.sh about_ui.py   # contracts that describe themselves, as forms in both pages, and one whose words try to be HTML
     bash tests/template.sh              # the project for contract authors builds and passes its tests from an empty folder
+    bash tests/restart_idle.sh          # payments on a quiet chain after restarts and with the leader off; 40 kills around proposals
     bash tests/source_check.sh          # is a contract on the chain made from this source? contracts/source-check.sh
     OLD=<v0.24.1 binary> bash tests/token_index.sh   # the token index on a chain made by an older version
     python3 tests/wallet_contracts_e2e.py                 # the wallet's Contracts tab, the same way

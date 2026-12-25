@@ -2197,6 +2197,16 @@ impl Node {
         }
         // timers
         let h = self.next_height();
+        // there is something to propose now: the leader no longer has the idle wait, only the usual time from here on. If it is off,
+        // the next one takes over after that, not at the end of a wait that has lost its reason
+        if !self.mempool.is_empty() {
+            let usual = now + Duration::from_millis(timeout_ms(Timeout::Propose, 0));
+            for (at, k, r) in &mut self.timers {
+                if *k == Timeout::Propose && *r == 0 {
+                    *at = (*at).min(usual);
+                }
+            }
+        }
         let mut due: Vec<(Timeout, u32)> = vec![];
         self.timers.retain(|(at, k, r)| {
             if *at <= now {
@@ -2286,6 +2296,10 @@ impl Node {
                     }
                 };
                 let hash = block.header.hash();
+                // on disk before the signature exists: after a crash from here on this round is not proposed in again
+                self.eng.about_to_propose(round);
+                self.persist();
+                crate::failpoint::hit("before_proposal_signed", || {});
                 let sig = self.sign_proposal(round, pol, hash);
                 self.proposed_at = Some(Instant::now());
                 self.log(format!(
@@ -2296,6 +2310,10 @@ impl Node {
                     if pol.is_some() { ", re-proposal" } else { "" }
                 ));
                 self.on_proposal(Body::Full(block), round, pol, sig, None);
+            } else if since >= self.block_time && !self.eng.waits_to_propose() {
+                // nothing to propose: the wait can be long. Nothing is signed yet, and if the node is stopped now it may still take its turn.
+                self.eng.wait_to_propose(round);
+                self.persist();
             }
         }
     }

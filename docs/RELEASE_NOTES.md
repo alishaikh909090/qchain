@@ -1,5 +1,15 @@
 # Release notes
 
+## v0.28.1 — a quiet chain answers at once, also when a validator is off (no protocol change)
+
+Not audited. Consensus rules, gas, block encoding and wire messages are unchanged. Nodes run in one network with v0.19.2 and later, and no migration is needed from v0.21 or later.
+
+- **F61 (Medium, liveness):** on a chain without traffic a payment took up to 28.7 s if the validator whose turn it was did not run, and 28 s once after a leader was restarted. Now at most
+  4.2 s and 0.12 s, measured with four validators. The other validators no longer wait out the 30 s of an idle leader when there is a payment, and a leader that is restarted
+  while it only waited still takes its turn. It helps as soon as more than two thirds of the stake run this version.
+- The mark that prevents two proposals in one round, which is slashed, is now written to disk directly before a proposal is signed. A simulation of 3,000 quiet chains kills nodes
+  just before and just after that moment; `tests/restart_idle.sh` kills validators of a running network 40 times.
+
 ## v0.28.0 — contracts that describe themselves, and a project to copy (no protocol change)
 
 Not audited. Consensus rules, gas, block encoding and wire messages are unchanged, so it works on today's chains and nodes run in one network with v0.19.2 and

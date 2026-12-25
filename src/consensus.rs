@@ -110,7 +110,8 @@ pub struct Snapshot {
     pub valid: Option<(u32, Hash)>,
     /// Every vote this node has signed at this height: (kind, round, value).
     pub signed: Vec<(VoteKind, u32, Option<Hash>)>,
-    /// Rounds in which this node already proposed (never propose twice in a round).
+    /// Rounds in which this node proposed or may have proposed (never propose twice in a round). A round in which it is the leader and
+    /// still waits for something to propose is not in it (`Engine::wait_to_propose`).
     pub proposed: Vec<u32>,
 }
 
@@ -135,7 +136,10 @@ pub struct Engine {
     /// has two or more and counts once towards EACH value, as in the Tendermint paper)
     votes: VoteBook,
     signed: BTreeMap<(VoteKind, u32), Option<Hash>>,
+    /// rounds whose `Action::Propose` was given out; never given out twice
     proposed: BTreeSet<u32>,
+    /// of those the one the node has certainly signed nothing for yet, because it waits for transactions
+    waiting: Option<u32>,
     fired: BTreeSet<(u32, u8)>,
     decided: Option<(u32, Hash)>,
 }
@@ -166,6 +170,7 @@ impl Engine {
             votes: BTreeMap::new(),
             signed: BTreeMap::new(),
             proposed: BTreeSet::new(),
+            waiting: None,
             fired: BTreeSet::new(),
             decided: None,
         };
@@ -195,15 +200,36 @@ impl Engine {
                 e.votes.entry((k, r)).or_default().insert(me, vec![h]);
             }
         }
-        let out = vec![Action::Schedule {
+        let mut out = vec![];
+        // Stopped as the leader while it waited for something to propose: nothing was signed for this round, or the round would be in
+        // `proposed`. So it still has its turn. (Without this the others waited for it as long as an idle leader may take.)
+        if e.step == Step::Propose {
+            e.take_turn(&mut out);
+        }
+        out.push(Action::Schedule {
             kind: match e.step {
                 Step::Propose => Timeout::Propose,
                 Step::Prevote => Timeout::Prevote,
                 Step::Precommit => Timeout::Precommit,
             },
             round: e.round,
-        }];
+        });
         (e, out)
+    }
+
+    /// The node has its turn in `round` (`Action::Propose`), has signed nothing for it, and will wait: from now on `snapshot` says so.
+    pub fn wait_to_propose(&mut self, round: u32) {
+        if round == self.round && self.step == Step::Propose && self.proposed.contains(&round) {
+            self.waiting = Some(round);
+        }
+    }
+    /// To be called, and `snapshot` to be on disk, before a proposal for `round` is signed.
+    pub fn about_to_propose(&mut self, round: u32) {
+        self.proposed.insert(round);
+        self.waiting = None;
+    }
+    pub fn waits_to_propose(&self) -> bool {
+        self.waiting.is_some()
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -214,7 +240,9 @@ impl Engine {
             locked: self.locked,
             valid: self.valid,
             signed: self.signed.iter().map(|((k, r), h)| (*k, *r, *h)).collect(),
-            proposed: self.proposed.iter().copied().collect(),
+            proposed: (self.proposed.iter().copied())
+                .filter(|r| self.waiting != Some(*r))
+                .collect(),
         }
     }
 
@@ -447,19 +475,23 @@ impl Engine {
     fn start_round(&mut self, round: u32, out: &mut Vec<Action>) {
         self.round = round;
         self.step = Step::Propose;
-        if self.me.is_some()
-            && self.proposer(round) == self.me.unwrap()
-            && self.proposed.insert(round)
-        {
+        self.waiting = None;
+        self.take_turn(out);
+        out.push(Action::Schedule {
+            kind: Timeout::Propose,
+            round,
+        });
+    }
+
+    /// If we lead this round and have not had our turn in it: now.
+    fn take_turn(&mut self, out: &mut Vec<Action>) {
+        let round = self.round;
+        if self.me.is_some_and(|me| me == self.proposer(round)) && self.proposed.insert(round) {
             out.push(Action::Propose {
                 round,
                 reuse: self.valid.map(|(vr, h)| (h, vr)),
             });
         }
-        out.push(Action::Schedule {
-            kind: Timeout::Propose,
-            round,
-        });
     }
 
     /// Record and emit one of OUR votes — unless it would contradict a vote we already signed

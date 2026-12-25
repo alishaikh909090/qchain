@@ -60,6 +60,7 @@ r contracts-live ./testnet-contracts.sh
 r anchor ./testnet-anchor.sh
 r anchor-replay ./anchor-replay.sh
 old idle "${OLD19:-}" OLD19 env OLD="${OLD19:-}" ./testnet-idle.sh
+r restart-idle bash tests/restart_idle.sh
 r deploy bash deploy/test-setup.sh
 r wire bash tests/wire-proof.sh
 r economics python3 tests/proof_economics.py

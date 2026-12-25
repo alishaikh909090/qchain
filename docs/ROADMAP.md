@@ -1,6 +1,6 @@
 # Roadmap
 
-Status on 2026-12-25, v0.28.0. A prototype, not audited. The order is a plan, not a promise: a phase starts when the one
+Status on 2026-12-25, v0.28.1. A prototype, not audited. The order is a plan, not a promise: a phase starts when the one
 before it has passed its tests. What is done is in RELEASE_NOTES.md; nothing below is implemented unless it says so.
 
 | | Work | New chain needed? | Status |
