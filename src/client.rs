@@ -944,7 +944,7 @@ pub fn validators(dir: &Path, node: &str) {
 }
 
 /// Make validator `key` sign two different blocks at the same height (the cardinal BFT sin).
-pub fn equivocate(dir: &Path, node: &str, key: &str) {
+pub fn equivocate(dir: &Path, node: &str, other: Option<&str>, key: &str) {
     let g = load_genesis(dir);
     let k = wallet(dir, key);
     // connect under a throwaway identity: the validator's own node already holds one under its key
@@ -963,6 +963,15 @@ pub fn equivocate(dir: &Path, node: &str, key: &str) {
     );
     let va = SignedVote::sign(&k, g.chain_id, VoteKind::Prevote, tip + 1, 0, Some(ha));
     let vb = SignedVote::sign(&k, g.chain_id, VoteKind::Prevote, tip + 1, 0, Some(hb));
+    if let Some(o) = other {
+        let mut second = Conn::reach(o, &Keypair::generate(), g.chain_id);
+        c.send(Msg::Vote(va));
+        second.send(Msg::Vote(vb));
+        // a client's connection is served to its end only if it stays open for a moment
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        println!("  one to {node}, the other to {o}");
+        return;
+    }
     c.send(Msg::Vote(va));
     println!("  node says: {}", c.ack(Msg::Vote(vb)));
 }
@@ -971,7 +980,7 @@ pub fn equivocate(dir: &Path, node: &str, key: &str) {
 /// this key is the proposer, and send the node two different signed proposals for that round.
 /// The blocks need not be valid: the node checks the leader signature and detects the conflict
 /// before executing anything, and the two signatures alone are slashable evidence.
-pub fn equivocate_proposal(dir: &Path, node: &str, key: &str) {
+pub fn equivocate_proposal(dir: &Path, node: &str, other: Option<&str>, key: &str) {
     let (g, protocol) = load_genesis_protocol(dir);
     let r = rules(protocol);
     let k = wallet(dir, key);
@@ -1000,6 +1009,7 @@ pub fn equivocate_proposal(dir: &Path, node: &str, key: &str) {
         return;
     }
     println!("{key} is the leader of height {h} round {rounds:?}: signing two different proposals");
+    let mut second = other.map(|o| Conn::reach(o, &Keypair::generate(), g.chain_id));
     for (round, t) in rounds.iter().flat_map(|r| [(*r, 1u64), (*r, 2)]) {
         let header = Header {
             chain_id: g.chain_id,
@@ -1023,8 +1033,9 @@ pub fn equivocate_proposal(dir: &Path, node: &str, key: &str) {
             &proposal_bytes(g.chain_id, h, round, None, hash),
             CTX_PROPOSAL,
         );
+        let to = second.as_mut().filter(|_| t == 2).unwrap_or(&mut c);
         println!("  proposal {} (round {round})", short(&hash));
-        c.send(Msg::Proposal {
+        to.send(Msg::Proposal {
             block,
             round,
             pol_round: None,

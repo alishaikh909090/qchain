@@ -468,6 +468,9 @@ enum Cmd {
         /// sign two different PROPOSALS as round leader instead of two prevotes
         #[arg(long)]
         proposal: bool,
+        /// send the second one to this node instead: then no node sees both until they tell each other
+        #[arg(long)]
+        other: Option<String>,
     },
     /// Throughput benchmark: pre-sign many transfers, submit them over several connections, time finality
     Bench {
@@ -707,11 +710,13 @@ fn main() {
             node,
             key,
             proposal,
+            other,
         } => {
+            let other = other.as_deref();
             if proposal {
-                client::equivocate_proposal(&dir, &node, &key)
+                client::equivocate_proposal(&dir, &node, other, &key)
             } else {
-                client::equivocate(&dir, &node, &key)
+                client::equivocate(&dir, &node, other, &key)
             }
         }
         Cmd::Bench {

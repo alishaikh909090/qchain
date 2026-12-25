@@ -917,9 +917,13 @@ impl Node {
             }
         }
     }
-    /// Is what `who` signed for this round not sent to this peer until it says that it lacks it (`routes`)?
+    /// Is what `who` signed for this round not sent to this peer until it says that it lacks it (`routes`)? Only in round 0: when that did not
+    /// do, nothing is saved any more.
     fn holds_back(&self, p: &Peer, round: u32, who: &Address) -> bool {
-        p.asks && !self.unusual.contains(&round) && !p.routes.wanted(who, self.next_height())
+        p.asks
+            && round == 0
+            && !self.unusual.contains(&round)
+            && !p.routes.wanted(who, self.next_height())
     }
     fn broadcast_vote(&mut self, sv: SignedVote, except: Option<u64>) {
         let ours = except.is_none();
@@ -2034,6 +2038,8 @@ impl Node {
             };
         if valid {
             self.props.insert(hash, block.clone());
+        } else {
+            self.unusual.insert(round); // the leader may have sent others a good one
         }
         self.broadcast_proposal(&block, &offer, valid);
         self.tell_engine(round, hash, pol, valid);

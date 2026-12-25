@@ -10,7 +10,7 @@
 //! have what it lacks send it, about two of them each time. Whoever had to do that three times in a row sends to this peer at once again for a while
 //! (`lacked`), and for longer each time it happens. So a connection that breaks costs its peers a fraction of a second for a few blocks, not with every one.
 //!
-//! Only between nodes that both announce `FEATURE`; every other one is sent everything, as before. What does not look like an ordinary block is sent to
+//! Only in round 0 of a height, and only between nodes that both announce `FEATURE`; every other one is sent everything, as before. What does not look like an ordinary block is sent to
 //! everybody at once, too (`Node::unusual`): otherwise a validator that tells one half of the network this and the other half that would be noticed later.
 
 use crate::crypto::Address;
