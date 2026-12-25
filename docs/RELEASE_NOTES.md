@@ -22,7 +22,8 @@ unless asked otherwise.
 - Tests: every contract test runs under both protocols; ten more for the draft (`src/protocol4_tests.rs`), and its rules a second time in JavaScript (`wallet-src/vectors_check.mjs`) and a third time in Python against a running network
   (`tests/protocol4_live.py`). Both fuzz targets that run the rules do it for the draft, too. A network half of v0.28.1 and half of this version passed the contract and delegation scripts.
 - Measured: with 10, 20 and 30 validators each sends 1.4, 5.8 and 11 MB for each block, nearly all of it votes that the others have already (docs/BENCHMARKS.md). Until nodes pass on only what is missing, about 10 validators are the sensible limit.
-- **Checks:** CHECKS29
+- **Checks:** all 72 of `tests/run-all.sh`, 18 of them on networks of protocol 4, passed at the first run. 305 unit tests. Of 20 bugs planted in the new rules the tests found 16 at first; with two more tests
+  of the leader order and one of the lowest fee they find all of them, and two planted after that (`src/turns.rs`, `src/protocol4_tests.rs`).
 
 ## v0.28.1 — a quiet chain answers at once, also when a validator is off (no protocol change)
 
