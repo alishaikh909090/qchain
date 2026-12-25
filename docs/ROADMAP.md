@@ -10,7 +10,7 @@ before it has passed its tests. What is done is in RELEASE_NOTES.md; nothing bel
 | 3 | Slow lines: blocks as lists, transactions fetched once | no | Done, v0.23.0; second test between two homes passed (v0.24.0) and found F58 (clocks), fixed in v0.24.1 |
 | 4 | Storage Phase 3 (STORAGE.md): backup and restore (3a), checking old blocks while the node runs (3b), archive role (3c) | no | 3a and 3b done, v0.24.0; 3c open |
 | 5 | **Contracts, part A** (below) | no | Token standard, and tokens in wallet and explorer: done, v0.25.0. Multisig, time lock and shared wallets: done, v0.26.0. Escrow, exchange and collections: done, v0.27.0. Tools for authors: done, v0.28.0. Source check and security guide: done, v0.28.0 |
-| 6 | **Contracts, part B, and the other rule changes: protocol 4** (below) | **yes** | Open; read prices proposed in PROPOSAL_READ_GAS.md |
+| 6 | **Contracts, part B, and the other rule changes: protocol 4** (below) | **yes** | Open. Twelve decisions with recommendations: PROPOSAL_PROTOCOL4.md |
 | 7 | Public testnet with independent operators (TESTNET_PLAN.md) | starts on protocol 4 | Open |
 | 8 | Outside audit, then a decision about a mainnet | – | Open |
 
@@ -38,7 +38,7 @@ explorer view; examples `counter`, `token`, `piggybank`, `dripper`, `standard_to
 
 ## Contracts, part B: rules, so only for a new chain (protocol 4)
 
-Decided and tested together, once, before the public testnet's first block, so that there is one new chain and not several.
+Decided and tested together, once, before the public testnet's first block, so that there is one new chain and not several. The choices and recommendations: PROPOSAL_PROTOCOL4.md.
 
 1. **Read prices** by the byte (AUDIT_PREP O26), and calls about twice as expensive (O11), measured again on several machines.
 2. **What a contract can ask for:** the block's time, and checking an ML-DSA signature. Both need a design first: time is chosen by

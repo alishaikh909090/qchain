@@ -22,6 +22,9 @@ later. No migration is needed from v0.21 or later.
 - `qchain deploy`, `qchain upgrade` and the wallet buy enough gas for the size of the file. The exchange needs 2.03 million, and the old default was 2 million.
 - Tests: `tests/about_ui.py` in a browser, with a contract whose words try to be HTML; `tests/template.sh`; `tests/source_check.sh`; `contracts_describe_themselves_correctly` asks every reading method of five
   contracts and compares the answer with the description; 100,000 files damaged at random.
+- **Checks:** all 53 of `tests/run-all.sh`, all passed in the end. `web` had failed once: `tests/explorer_ui.py` asked for a page's heading before the page was there. It now waits for the heading; what it
+  checks is the same, and it passed 4 of 4 times afterwards.
+- docs/PROPOSAL_PROTOCOL4.md lists twelve decisions about new rules, with recommendations. Nothing of it is implemented.
 
 ## v0.27.0 — dealing with strangers: escrow, exchange, and things that exist once (no protocol change)
 
@@ -43,6 +46,8 @@ later. No migration is needed from v0.21 or later.
   time all were found by it; one of them only after a test had been made stricter. Three new modes in the fuzz target `contract_exec` (1,444 executions in 8 minutes, 0 crashes).
   Three new sections in `testnet-contracts.sh`.
 - The other seven example contracts are byte for byte the same.
+- **Checks:** all 50 of `tests/run-all.sh` except `unit-debug`, which was not run on this version. 48 passed in the end; `state-low` failed, for a reason that is in older versions too and is fixed
+  in v0.28.0 (F60).
 
 ## v0.26.0 — shared wallets and time locks (no protocol change)
 
