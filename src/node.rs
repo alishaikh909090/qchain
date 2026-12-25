@@ -3358,6 +3358,17 @@ impl Node {
                     "height": self.chain.height(),
                 }))
             }
+            ApiReq::PublicKey(a) => match self.chain.state.acct(&a).pk {
+                Some(pk) => ok_json(serde_json::json!({
+                    "address": hex::encode(a),
+                    "scheme": "ML-DSA-65",
+                    "public_key": hex::encode(pk),
+                })),
+                None => err(
+                    404,
+                    "the chain does not know a public key for this address (it comes with the first transaction sent; contracts have none)",
+                ),
+            },
             ApiReq::Receipt(id) => match self.store.receipt(&id) {
                 Some((h, r)) => ok_json(crate::api::receipt_json(&r, h)),
                 None if self.mempool_ids.contains_key(&id) => {

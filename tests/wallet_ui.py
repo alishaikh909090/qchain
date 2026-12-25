@@ -42,6 +42,7 @@ with sync_playwright() as pw:
     import cv2, numpy as np, zxingcpp  # not OpenCV's own reader: it finds nothing in about 5% of good codes
     im=cv2.resize(cv2.imdecode(np.frombuffer(p.locator("#qr svg").screenshot(),np.uint8),1),None,fx=3,fy=3,interpolation=cv2.INTER_NEAREST); t=[r.text for r in zxingcpp.read_barcodes(im)]; assert t==[me], t; print("QR code reads back as the address")
     p.click("#addr-copy button"); assert p.evaluate("navigator.clipboard.readText()")==me
+    assert not p.locator("#pk").is_visible(); p.click("#pk-box summary"); K=p.inner_text("#pk"); p.click("#pk-copy button"); assert p.evaluate("navigator.clipboard.readText()")==K==api(f"account/{me}/public-key")["public_key"] and len(K)==3904; s("key"); p.set_viewport_size({"width":390,"height":844}); assert p.evaluate("document.documentElement.scrollWidth")==390; s("key-m"); p.set_viewport_size({"width":1280,"height":900}); print("public key: the wallet's is the chain's")
     p.click("[data-t=contract]"); p.wait_for_timeout(200); s("contract")
     p.click("[data-t=safety]"); p.click("#b-phrase"); p.wait_for_selector("#pd[open]"); p.fill("#pd-pw","nope"); p.keyboard.press("Enter"); waitf(p,"document.getElementById('m-act').textContent.includes('not the password')")
     p.click("#b-phrase"); p.fill("#pd-pw","correct horse"); p.click("#pd-yes"); p.wait_for_selector("#phrase:not(.hide)"); assert p.locator("#phrase span").all_inner_texts()==words; s("safety")

@@ -6,7 +6,7 @@ against the node's API.
 usage: API=http://127.0.0.1:8080 [SHOTS=<folder>] python3 tests/explorer_ui.py
 needs a running node with --role rpc whose chain has payments, a contract call and a block with more than 60 transactions
 among its first 60 blocks; python playwright, google-chrome."""
-import json,os,urllib.request
+import json,os,urllib.error,urllib.request
 from playwright.sync_api import sync_playwright
 A=os.environ.get("API","http://127.0.0.1:8080"); S=os.environ.get("SHOTS"); api=lambda p: json.load(urllib.request.urlopen(A+"/api/"+p))
 C=api("status")["coin"]
@@ -55,6 +55,23 @@ with sync_playwright() as pw:
     p.click(".flow .end:last-child a"); until(p,"location.hash.startsWith('#/address/') && !!document.querySelector('#stage .worth')"); a=pay["kind"]["to"]; x=api("account/"+a); assert p.url.endswith(a)
     want=x["balance"]+x["stake"]+sum(d["amount"] for d in x["delegations"])+sum(u["amount"] for u in x["unbonding"]); got=float(p.inner_text(".worth").split()[0].replace(",",""))*C; assert abs(got-want)<=5000*C,(got,want)
     p.go_back(); until(p,"document.querySelector('#stage h1')?.textContent==='Payment'")
+    # the public key: the address is its fingerprint, the page shows and copies all of it, and says so where there is none
+    import hashlib
+    def status(path):
+        try: return urllib.request.urlopen(A+"/api/"+path).status
+        except urllib.error.HTTPError as e: return e.code
+    f=pay["from"]; k=api(f"account/{f}/public-key"); K=k["public_key"]; assert k["scheme"]=="ML-DSA-65" and len(K)==3904 and hashlib.sha3_256(b"\1"+bytes.fromhex(K)).hexdigest()==f
+    p.context.grant_permissions(["clipboard-read","clipboard-write"]); p.goto(A+"/#/address/"+f); until(p,"!!document.querySelector('.pk')"); assert not p.locator(".pk>.mono").is_visible() and K[:32] in p.inner_text(".pk summary")
+    p.click(".pk summary"); assert p.inner_text(".pk>.mono")==K; p.click(".pk ~ .copy"); until(p,"[...document.querySelectorAll('.pk ~ .copy')].some(b=>b.textContent==='Copied')"); assert p.evaluate("navigator.clipboard.readText()")==K
+    if S: p.locator(".pk").scroll_into_view_if_needed(); p.screenshot(path=f"{S}/x-key.png")
+    first=next(t for t in api(f"account/{f}/txs")[::-1] if t["from"]==f) if api("account/"+f)["nonce"]<100 else next(t for h in range(1,60) for t in api(f"block/{h}")["transactions"] if t["from"]==f and t["nonce"]==0)
+    assert api("tx/"+first["id"])["carries_pubkey"]; p.goto(A+"/#/tx/"+first["id"]); until(p,"document.getElementById('page').innerText.includes('first transaction, so') && !!document.querySelector('.pk')"); assert K[:32] in p.inner_text(".pk summary")
+    if S: p.wait_for_timeout(900); p.locator(".pk").scroll_into_view_if_needed(); p.screenshot(path=f"{S}/x-key-tx.png")
+    m=page(390,844); m.goto(A+"/#/address/"+f); until(m,"!!document.querySelector('.pk')"); m.click(".pk summary"); assert m.inner_text(".pk>.mono")==K and m.evaluate("document.documentElement.scrollWidth<=innerWidth"); m.context.close()
+    nobody="12"*32; assert status(f"account/{nobody}/public-key")==404 and status("account/12/public-key")==400 and status(f"account/{call['kind']['to']}/public-key")==404
+    p.goto(A+"/#/address/"+nobody); until(p,"document.body.innerText.includes('Not known yet')"); assert p.locator(".pk").count()==0
+    p.goto(A+"/#/address/"+call["kind"]["to"]); until(p,"document.body.innerText.includes('None. Only the contract')"); assert p.locator(".pk").count()==0; print("public key ok")
+    p.goto(A+"/#/tx/"+pay["id"]); until(p,"document.querySelector('#stage h1')?.textContent==='Payment'")
     # search
     p.keyboard.press("/"); p.keyboard.type(str(big)); p.keyboard.press("Enter"); until(p,f"location.hash==='#/block/{big}'"); p.fill("#q",a); p.keyboard.press("Enter"); until(p,f"location.hash==='#/address/{a}'")
     p.fill("#q","<img src=x onerror=BAD=1>"); p.keyboard.press("Enter"); until(p,"!!document.getElementById('none')"); assert "<img" in p.inner_text("#none")

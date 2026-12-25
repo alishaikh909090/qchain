@@ -1,5 +1,16 @@
 # Release notes
 
+## v0.31.0 — the pages show public keys (no rule changed)
+
+Not audited. **Nothing changes in the rules**, in what nodes send each other or in what they store; it runs together with v0.19.2 and later as before.
+
+- **Explorer:** the page of an address, and that of its first transaction, show its public key: the beginning, all 3,904 characters on a click, and a button that copies it. Before, they only said that the chain knows it.
+- **Wallet:** "Receive" has your own public key under the address, with a button that copies it.
+- `GET /api/account/<address>/public-key` gives it to programs: `scheme`, `public_key` in hex. 404 as long as the address has not sent anything, and for contracts, which have none. The address is SHA3-256 of the byte 01 and the key, so anybody can check the answer.
+- Public keys were always public: they are in the blocks. Showing one gives nothing away, and ML-DSA-65 is made so that it stays that way with a quantum computer.
+- **Checks:** 21 of the checks of `tests/run-all.sh`, those that run the program's pages, state and networks: unit tests (322), all page tests on protocol 3 and the explorer and wallet on protocol 5, both test networks, roles, `--low-memory`, and a network half of v0.29.0
+  and half of this version for ten minutes. The rest was last run on v0.30.0; no rule, message or stored byte has changed since.
+
 ## v0.30.1 — the tests also pass on computers with many cores (the program is that of v0.30.0)
 
 Not audited. **Only tests changed**: the program does what v0.30.0 does, everything below about v0.30.0 holds, and the two run together.

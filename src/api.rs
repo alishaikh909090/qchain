@@ -10,6 +10,7 @@
 //!   GET  /api/account/<hex>   balance, nonce, stake
 //!   GET  /api/account/<hex>/tokens           tokens the address has or had, asked of their contracts
 //!   GET  /api/account/<hex>/token-transfers  movements of tokens from and to the address, newest first
+//!   GET  /api/account/<hex>/public-key         its ML-DSA-65 public key in hex; 404 until its first transaction is in a block
 //!   GET  /api/account/<hex>/contract-payments  coins that contracts sent from and to the address, newest first
 //!   GET  /api/token/<hex>[?holder=<hex>]     one token: name, symbol, decimals, supply, who can make more
 //!   GET  /api/token/<hex>/transfers          movements of the token, newest first
@@ -79,6 +80,8 @@ pub enum ApiReq {
     Block(u64),
     Validators,
     Account(Address),
+    /// the public key of an address
+    PublicKey(Address),
     /// transactions involving an address (sent or received), newest first
     AccountTxs(Address),
     /// most recent transactions on the chain
@@ -327,6 +330,9 @@ fn route(
         (Get, ["api", "validators"]) => Ok(ApiReq::Validators),
         (Get, ["api", "account", a]) => parse_addr(a)
             .map(ApiReq::Account)
+            .ok_or_else(|| err(400, "bad address (64 hex chars)")),
+        (Get, ["api", "account", a, "public-key"]) => parse_addr(a)
+            .map(ApiReq::PublicKey)
             .ok_or_else(|| err(400, "bad address (64 hex chars)")),
         (Get, ["api", "account", a, "txs"]) => parse_addr(a)
             .map(ApiReq::AccountTxs)

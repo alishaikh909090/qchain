@@ -81,6 +81,9 @@ function txTable(list, me, inBlock) {
   }).join('')}</tbody></table></div>`;
 }
 const pager = (l) => `<div class="pager">${l.map(([text, href]) => `<a class="btn small" ${href ? `href="${href}"` : 'aria-disabled="true"'}>${text}</a>`).join('')}</div>`;
+/** A public key is 3,904 characters long: its beginning, the rest on a click. */
+const keyOf = (a) => api(`/api/account/${encodeURIComponent(a)}/public-key`).then((r) => r.public_key).catch(() => null);
+const keyRow = (k) => `<details class="pk"><summary><span class="mono">${esc(k.slice(0, 32))}…</span> <span class="more">all ${fmt(k.length)} characters</span></summary><div class="mono">${esc(k)}</div></details><span class="muted">ML-DSA-65, ${fmt(k.length / 2)} bytes. The address is its fingerprint.</span>${copyBtn(k, 'Copy public key')}`;
 const kv = (rows) => `<dl class="kv">${rows.filter(Boolean).map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>`;
 
 /** A long list: the first 50, and the rest when asked for. */
@@ -177,7 +180,7 @@ const pages = {
   async tx(q, id) {
     const t = await api('/api/tx/' + encodeURIComponent(id));
     const mv = movesOf(t.receipt);
-    const [known, called] = await Promise.all([tokensIn(mv), t.kind.type === 'call' ? api('/api/contract/' + t.kind.to).catch(() => null) : null]);
+    const [known, called, key] = await Promise.all([tokensIn(mv), t.kind.type === 'call' ? api('/api/contract/' + t.kind.to).catch(() => null) : null, t.carries_pubkey && keyOf(t.from)]);
     // a plain transfer of tokens is shown like a payment: who, how much, to whom
     const pay = t.kind.type === 'call' && t.kind.method === 'transfer' && !t.kind.amount && mv.length === 1 && mv[0].from === t.from && mv[0].token === t.kind.to && known[mv[0].token] ? mv[0] : null;
     const k = pay ? {type: 'transfer', to: pay.to} : t.kind, amt = amountOf(k), to = toOf(k), tok = pay && known[pay.token];
@@ -200,15 +203,15 @@ const pages = {
       ['Fee', coins(t.fee)],
       ['Number of the sender\'s transaction', fmt(t.nonce)],
       t.bytes && ['Size', `${fmt(t.bytes)} bytes`],
-      t.carries_pubkey && ['Public key', 'This is the sender\'s first transaction, so it carries the public key.']])}</section>`};
+      t.carries_pubkey && ['Public key', `<div>This is the sender's first transaction, so it carries the public key.</div>${key ? keyRow(key) : ''}`]])}</section>`};
   },
 
   async address(q, a) {
     a = String(a).toLowerCase();
     const at = encodeURIComponent(a), or = (path) => api(path).catch(() => null);
     // all at once: on a slow line each round trip is seen
-    const [acc, txs, con, ask, held, mv, its, paid] = await Promise.all([api('/api/account/' + at), api('/api/account/' + at + '/txs'), or('/api/contract/' + at),
-      or('/api/token/' + at), or('/api/account/' + at + '/tokens'), or('/api/account/' + at + '/token-transfers'), or('/api/token/' + at + '/transfers'), or('/api/account/' + at + '/contract-payments')]);
+    const [acc, txs, con, ask, held, mv, its, paid, key] = await Promise.all([api('/api/account/' + at), api('/api/account/' + at + '/txs'), or('/api/contract/' + at),
+      or('/api/token/' + at), or('/api/account/' + at + '/tokens'), or('/api/account/' + at + '/token-transfers'), or('/api/token/' + at + '/transfers'), or('/api/account/' + at + '/contract-payments'), keyOf(a)]);
     const safe = con && MULTISIG.includes(con.code_hash) && await api('/api/view', {method: 'POST', body: JSON.stringify({contract: a, method: 'owners_of'})}).then((r) => (r.ok ? r.return : null)).catch(() => null);
     const tok = con && ask && (ask.token.standard || (ask.token.name && ask.token.supply)) ? ask.token : null, own = tok && its;
     const given = acc.delegations.reduce((x, d) => x + d.amount, 0), back = acc.unbonding.reduce((x, u) => x + u.amount, 0);
@@ -231,7 +234,7 @@ const pages = {
       ${txs.length ? longList(txs, a) : ''}</section>
     <section class="panel"><header><h2>Details</h2></header>${kv([
       !con && ['Transactions sent', `${fmt(acc.nonce)}${acc.pending ? ` <span class="tag wait">${acc.pending} waiting</span>` : ''}`],
-      ['Public key', con ? 'None. Only the contract\'s own code can move its coins.' : acc.has_pubkey ? 'Known to the chain (ML-DSA-65)' : 'Not known yet. It comes with the first transaction sent.']])}</section>`, wire: con && (() => wireContract(con))};
+      ['Public key', con ? 'None. Only the contract\'s own code can move its coins.' : key ? keyRow(key) : acc.has_pubkey ? 'Known to the chain (ML-DSA-65). Load the page again to see it.' : 'Not known yet. It comes with the first transaction sent.']])}</section>`, wire: con && (() => wireContract(con))};
   },
 
   async faucet() {

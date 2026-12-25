@@ -241,6 +241,7 @@ dialog form{display:grid;gap:18px;padding:26px}
 
       <div class="stack hide" id="t-receive" role="tabpanel" aria-labelledby="tab-receive">
         <div class="qr"><div id="qr"></div><div class="stack" style="padding:0"><p>Whoever pays you needs this address. It is safe to show to anybody.</p><div class="mono break" id="addr"></div><div class="btns" id="addr-copy"></div></div></div>
+        <details id="pk-box"><summary>Your public key</summary><div><p>Nobody needs it to pay you: that takes only the address, which is a fingerprint of this key. The network gets the key with your first transaction and checks your signatures with it. It is long, 1,952 bytes, because it is made to withstand quantum computers. It is safe to show to anybody, unlike your 24 words.</p><div class="btns" id="pk-copy"></div><div class="mono break small" id="pk"></div></div></details>
       </div>
 
       <div class="stack hide" id="t-shared" role="tabpanel" aria-labelledby="tab-shared">
