@@ -652,7 +652,7 @@ fn storing_takes_a_deposit() {
     assert!(r.ok, "{}", r.error);
     let free = |n: &Net| [0, 1, 2].map(|u| n.c.state.acct(&n.addr(u)).balance);
     // what one call changes in the coins that each of the three can spend, its fee left out
-    let mut go = |n: &mut Net, u: usize, method: &str, input: &[u8], ok: bool| {
+    let go = |n: &mut Net, u: usize, method: &str, input: &[u8], ok: bool| {
         let had = free(n);
         let trial = ViewSnapshot::of(&n.c.state, n.c.height())
             .trial(&c, method, input.to_vec(), n.addr(u), 0)
@@ -720,7 +720,7 @@ fn no_deposit_no_storage() {
         },
         LEAST,
     );
-    n.run_none(t);
+    assert!(n.block(&[t]).is_empty());
     let r = n.call(1, &c, "put", &put(1, 16_000), 0);
     // two fees are left besides it
     assert!(r.ok, "{}", r.error);

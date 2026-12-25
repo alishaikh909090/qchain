@@ -86,6 +86,9 @@ impl Told {
         let t = self.0.entry(i).or_insert((now, 0));
         *t = (now, t.1 + 1);
     }
+    pub fn never(&self, i: &Item) -> bool {
+        !self.0.contains_key(i)
+    }
     /// The peer lacks this: send it (again) now?
     pub fn due(&self, i: &Item, now: Instant) -> bool {
         self.0.get(i).is_none_or(|(at, n)| {

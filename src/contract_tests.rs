@@ -134,11 +134,6 @@ impl Net {
         assert!(d.is_empty(), "dropped: {d:?}");
         self.receipt(&tx)
     }
-    /// `run` for a transaction that is no contract's.
-    pub(super) fn run_none(&mut self, tx: Tx) {
-        let d = self.block(std::slice::from_ref(&tx));
-        assert!(d.is_empty(), "dropped: {d:?}");
-    }
     pub(super) fn deploy(&mut self, u: usize, code: &[u8], input: &[u8]) -> (Address, Receipt) {
         self.deploy_with(u, code, input, GAS)
     }
