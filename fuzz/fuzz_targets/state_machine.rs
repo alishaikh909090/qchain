@@ -13,7 +13,7 @@ use qchain::chain::{
 use qchain::codec::to_vec;
 use qchain::consensus::VoteKind;
 use qchain::crypto::{Keypair, SCHEME_MLDSA65};
-use qchain::rules::COIN;
+use qchain::rules::{COIN, DAY};
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
@@ -90,6 +90,9 @@ fn check(s: &State, genesis_supply: u64) {
     }
     for u in &s.unbonding {
         assert!(u.amount > 0, "zero-amount unbonding entry");
+        if s.protocol >= 5 {
+            assert!(u.release > s.v5.time && u.release <= s.v5.time + 7 * DAY, "held too long or not given back");
+        }
     }
     for k in s.v2.deleg_index.keys() {
         assert!(s.delegations.contains_key(k), "reward record for a delegation that is gone");
@@ -136,11 +139,17 @@ fuzz_target!(|data: &[u8]| {
             let mut t = s.clone();
             let voters = s.active_set();
             time += (mask as u64 * p as u64) * 7; // up to seven and a half minutes; 0 if either is 0
+            if four && p > 240 {
+                time += (p as u64 - 240) * 12 * 3_600_000; // up to a week
+            }
             if begin_block(&mut t, height, &last_commit, &voters, &proposer, time).is_ok() {
                 s = t;
                 if four {
                     // never more than for the time that went by, and turns for exactly those who were active
                     assert!(s.minted <= (time - start) * 30_000, "paid for time that has not gone by");
+                    let m = &s.v5.marks;
+                    assert!(m.windows(2).all(|w| w[0].0 < w[1].0 && w[0].1 + 3_600_000 <= w[1].1), "marks out of order");
+                    assert!(m.len() < 2 || m[1].1 + 7 * DAY > time, "a mark nobody needs");
                     assert!(s.v5.gap <= 60_000 && s.v5.time == time);
                     assert!(s.v5.turns.iter().map(|x| x.0).eq(active.iter().map(|x| x.0)));
                     let total: i128 = active.iter().map(|x| x.1 as i128).sum();
