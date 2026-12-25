@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # A network with people, payments, tokens and contracts for the page tests, then the tests named (from this folder):
 #   bash tests/web_net.sh explorer_ui.py wallet_ui.py       keep it running to look at it: KEEP=1 (http://127.0.0.1:8590)
+# under the draft of protocol 4: QCHAIN_NEW_CHAIN_PROTOCOL=4
 # other ports, to run beside another one: HTTP=8591 P=969 (the nodes then listen on 9690 to 9693)
 set -u
 cd "$(dirname "$0")/.."; B=${B:-$PWD/target/release/qchain}; D=$(mktemp -d /tmp/qchain-web-XXXX); BAD=0; HTTP=${HTTP:-8590}; P=${P:-959}

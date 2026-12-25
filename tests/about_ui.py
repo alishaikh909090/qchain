@@ -8,6 +8,7 @@ import json,os,subprocess,time,urllib.request
 from playwright.sync_api import sync_playwright
 A=os.environ.get("API","http://127.0.0.1:8590"); S=os.environ.get("SHOTS"); D=os.environ["DIR"]; B=os.environ["B"]; NODE=os.environ.get("NODE","127.0.0.1:9590")
 def api(p,body=None): return json.load(urllib.request.urlopen(urllib.request.Request(A+"/api/"+p,data=body and json.dumps(body).encode())))
+C=api("status")["coin"] # units in a coin: 1, from protocol 4 on 1,000,000
 T=lambda n: open(f"{D}/contracts/{n}").read().strip()
 def cli(*a):
     r=subprocess.run([B,a[0],"--dir",D,"--node",NODE,*a[1:]],capture_output=True,text=True); assert "SUCCEEDED" in r.stdout,r.stdout+r.stderr; return r.stdout
@@ -20,7 +21,7 @@ cli("deploy","--from","alice","--wasm",W+"collection.wasm","--arg","u64:9","--ar
 cli("deploy","--from","alice","--wasm",W+"exchange.wasm","--arg","hex:"+Z,"--arg","hex:"+RUPI,"--arg","str:LP Rupi Pool","--name","pool")
 POOL,ESC,BIRDS=map(T,("pool","escrow","birds"))
 cli("call","--from","alice","--contract","rupi","--method","approve","--arg","hex:"+POOL,"--arg","u64:0","--arg","u64:500000")
-cli("call","--from","alice","--contract","pool","--method","add","--amount","10000","--arg","u64:10000","--arg","u64:500000","--arg","u64:0","--arg",f"u64:{FAR}")
+cli("call","--from","alice","--contract","pool","--method","add","--amount","10000","--arg",f"u64:{10000*C}","--arg","u64:500000","--arg","u64:0","--arg",f"u64:{FAR}")
 # a contract whose words try to be HTML: the counter with another description
 EVIL="<img src=x onerror=BAD=1>"; about=f"qchain-about 1\n{EVIL}\nread count() -> n u64: {EVIL}\nwrite increment() -> n u64: {EVIL}\nread nothing_there()\n".encode()
 def leb(n): return bytes([n&127|128,n>>7]) if n>127 else bytes([n])
@@ -44,11 +45,11 @@ with sync_playwright() as pw:
     assert "What it can do" in card and "nobody has checked" not in card and "The same code as the example exchange in qchain v" in card and "A pool of two sides where anybody can change one into the other" in card,card[:900]
     assert not x.query_selector("#cv") and not x.query_selector(meth("init"))
     x.click(meth("pool")+" summary"); until(x,f"document.querySelector('{meth('pool')} .answer').textContent.includes('Has a')"); t=x.inner_text(meth("pool")+" .answer")
-    assert "nobody (all zeros)" in t and "10,000" in t and "500,000" in t and x.query_selector(f'{meth("pool")} .answer a[href="#/address/{RUPI}"]'),t
+    assert "nobody (all zeros)" in t and f"{10000*C:,}" in t and "500,000" in t and x.query_selector(f'{meth("pool")} .answer a[href="#/address/{RUPI}"]'),t
     x.click(meth("quote")+" summary"); f=x.query_selector_all(meth("quote")+" input"); assert len(f)==2
     f[0].fill("0"); f[1].fill("ten"); x.click(meth("quote")+" button"); until(x,f"document.querySelector('{meth('quote')} .answer').textContent.includes('Amount: write a whole number')"); assert x.evaluate("document.activeElement.id")==f[1].get_attribute("id")
     f[1].fill("18446744073709551616"); x.click(meth("quote")+" button"); x.wait_for_timeout(200); assert "write a whole number" in x.inner_text(meth("quote")+" .answer")
-    f[1].fill("1,000"); x.click(meth("quote")+" button"); want=n1(view(POOL,"quote",u(0,1000))); until(x,f"document.querySelector('{meth('quote')} .answer').textContent.includes('{want:,}')"); shot(x,"explorer-pool")
+    f[1].fill(f"{1000*C:,}"); x.click(meth("quote")+" button"); want=n1(view(POOL,"quote",u(0,1000*C))); until(x,f"document.querySelector('{meth('quote')} .answer').textContent.includes('{want:,}')"); shot(x,"explorer-pool")
     f[0].fill("7"); x.click(meth("quote")+" button"); until(x,f"document.querySelector('{meth('quote')} .answer').textContent.includes('the side must be 0 or 1')")
     # a contract without a description is asked as before; one with HTML in it shows the letters
     x.goto(A+"/#/address/"+T("qtk")); x.wait_for_selector("#cv-m"); assert "What it can do" not in x.inner_text("#main")
@@ -66,14 +67,14 @@ with sync_playwright() as pw:
     def fill(*v):
         for i,s in enumerate(v): p.fill(f"#cf-{i}",s)
     fill("0","1000","","99999999"); p.click("#b-call"); until(p,"document.getElementById('m-act').textContent.includes('Least: write a whole number')"); assert p.evaluate("document.activeElement.id")=="cf-2" and not p.evaluate("document.getElementById('cf').open")
-    want=n1(view(POOL,"quote",u(0,1000))); fill("0","1000",str(want),"99999999"); p.fill("#c-amt","1000"); shot(p,"wallet-swap")
+    want=n1(view(POOL,"quote",u(0,1000*C))); fill("0",str(1000*C),str(want),"99999999"); p.fill("#c-amt","1000"); shot(p,"wallet-swap")
     p.click("#b-call"); p.wait_for_selector("#cf[open]"); r=p.inner_text("#cf"); assert "Call swap?" in r and "Side" in r and f"{want:,}" in r and "99,999,999" in r and "1,000" in r,r; shot(p,"wallet-review"); p.click("#cf-yes")
     until(p,"document.getElementById('m-act').textContent.includes('succeeded')",60); assert f"Out: {want:,}" in msg(),msg(); assert n1(view(RUPI,"balance_of",me))==want
     # reading: the button for it, nothing to sign
-    p.select_option("#c-pick","pool"); assert p.is_hidden("#b-call") and p.is_hidden("#c-coins"); p.click("#b-view"); until(p,"document.getElementById('m-act').textContent.includes('Has a: 11,000')"); assert "Shares" in msg()
+    p.select_option("#c-pick","pool"); assert p.is_hidden("#b-call") and p.is_hidden("#c-coins"); p.click("#b-view"); until(p,"document.getElementById('m-act').textContent.includes('Has a: "+f"{11000*C:,}"+"')"); assert "Shares" in msg()
     # an escrow, with an address, a hash and a try before
     p.fill("#c-addr",ESC); until(p,"document.getElementById('c-pick')&&!!document.querySelector('#c-pick option[value=dispute]')"); p.select_option("#c-pick","open")
-    bob,carol=(api("contract/"+T(c))["deployer"] for c in ("ctr","copy")); fill(Z,"50",bob,carol[:-1],"7"*64,"99999999","100"); p.fill("#c-amt","50"); p.click("#b-call"); until(p,"document.getElementById('m-act').textContent.includes('Arbiter: it needs 64 characters')")
+    bob,carol=(api("contract/"+T(c))["deployer"] for c in ("ctr","copy")); fill(Z,str(50*C),bob,carol[:-1],"7"*64,"99999999","100"); p.fill("#c-amt","50"); p.click("#b-call"); until(p,"document.getElementById('m-act').textContent.includes('Arbiter: it needs 64 characters')")
     p.fill("#cf-3",carol); assert p.is_hidden("#b-view")
     p.click("#b-call"); p.wait_for_selector("#cf[open]"); r=p.inner_text("#cf"); assert bob in r and carol in r and "nobody (all zeros)" in r,r; p.click("#cf-yes"); until(p,"document.getElementById('m-act').textContent.includes('succeeded')",60); assert "Id: 0" in msg(),msg()
     p.select_option("#c-pick","deals_of"); fill(me,"0"); p.click("#b-view"); until(p,"document.getElementById('m-act').textContent.includes('Count: 1')")

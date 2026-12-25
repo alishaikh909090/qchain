@@ -1,5 +1,29 @@
 # Release notes
 
+## v0.29.0 — the rules of protocol 4 as a draft, and a trial run of calls (today's chains unchanged)
+
+Not audited. **Nothing changes for chains of protocols 1 to 3**: same rules, gas, encoding and messages, nodes run in one network with v0.19.2 and later, and no migration is needed from v0.21 or later. New chains are protocol 3
+unless asked otherwise.
+
+- **Protocol 4, a draft** (`qchain init --protocol 4`; rules in docs/PROTOCOL_SPEC.md §17, reasons and what is still open in docs/PROPOSAL_PROTOCOL4.md). Its rules can still change, and a chain made with it may then stop working with newer versions.
+  - A coin has six decimals. Commands, explorer and wallet show and read them (`--amount 2.5`); contracts and the API count millionths.
+  - The lowest fee, 0.1 coin, is a rule for blocks and not only what nodes ask for. A million gas costs a coin as before, parts of a million parts of a coin.
+  - The reward is 30 coins for each second instead of 1,000 for each block, so that a busy chain does not make up to 30 times as many coins as a quiet one (O28). A leader is paid for the time between the two blocks before its own, because it
+    could otherwise set its clock ahead and take the reward of the next ones, too.
+  - Reading storage costs 12,000 gas and 2 for each stored byte. A block full of reads of 16 kB values from disk took 4.0 s and takes 0.2 s (O26). Calls cost twice as much (O11).
+  - Contracts can ask for the time, and hear why another contract they called failed.
+  - Leaders follow in a fixed order by stake.
+- **F62: under protocols 1 to 3 a leader can choose who leads next, itself included, whatever its stake.** Found while the reward was designed. The hash of a block chooses the next leader, and the maker of the block can try hashes. In a test a validator with a tenth of the
+  stake leads 60 of 60 blocks. It cannot make a wrong block or take coins, but it can collect every reward and fee and keep transactions out. It cannot be fixed without new rules; the draft has it fixed.
+- **A trial run of a call**, on every chain: `POST /api/try` says what a call would do now, why it would fail and how much gas it uses; nothing is kept and nobody signs. The wallet tries each call before it asks for a signature, warns if it would fail, and buys
+  a quarter more gas than the trial used. The gas field of the Contracts tab can stay empty.
+- `qchain send`, `stake`, `delegate` and the others say so when an amount has more decimals than the chain knows; `--arg coins:2.5` writes an amount of coins for a contract. `QCHAIN_NEW_CHAIN_PROTOCOL` makes `init` use another protocol, for the test scripts.
+- SDK: `time()` and `call_error()`. `qchain::local::Local::with_protocol(4)`. The example contracts are the same files, byte for byte, and run on both protocols.
+- Tests: every contract test runs under both protocols; ten more for the draft (`src/protocol4_tests.rs`), and its rules a second time in JavaScript (`wallet-src/vectors_check.mjs`) and a third time in Python against a running network
+  (`tests/protocol4_live.py`). Both fuzz targets that run the rules do it for the draft, too. A network half of v0.28.1 and half of this version passed the contract and delegation scripts.
+- Measured: with 10, 20 and 30 validators each sends 1.4, 5.8 and 11 MB for each block, nearly all of it votes that the others have already (docs/BENCHMARKS.md). Until nodes pass on only what is missing, about 10 validators are the sensible limit.
+- **Checks:** CHECKS29
+
 ## v0.28.1 — a quiet chain answers at once, also when a validator is off (no protocol change)
 
 Not audited. Consensus rules, gas, block encoding and wire messages are unchanged. Nodes run in one network with v0.19.2 and later, and no migration is needed from v0.21 or later.

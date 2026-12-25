@@ -7,7 +7,7 @@ You need: 1-3 small Linux VPS (1 vCPU / 1 GB is plenty, about $5/month each), a 
     # on the server
     curl https://sh.rustup.rs -sSf | sh && source ~/.cargo/env
     git clone https://github.com/alishaikh909090/qchain && cd qchain && cargo build --release
-    ./target/release/qchain --version      # now 0.28.1; which versions work together: "Versions" below
+    ./target/release/qchain --version      # now 0.29.0; which versions work together: "Versions" below
     sudo cp target/release/qchain /usr/local/bin/
 
     # create the network ONCE (on your own machine is safer; keep keys/ private)

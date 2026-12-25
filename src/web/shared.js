@@ -34,7 +34,7 @@ function readProposal(a, id, h, owners) {
 /** What a proposal would do, in words. `sure` is false when this page cannot tell. */
 async function describe(p) {
   const w = p.what;
-  if (p.kind === 0) Object.assign(p, {sure: true, title: plural(le(w.slice(64, 80)), 'coin'), to: w.slice(0, 64), coins: Number(le(w.slice(64, 80)))});
+  if (p.kind === 0) Object.assign(p, {sure: true, title: inCoins(le(w.slice(64, 80))), to: w.slice(0, 64), coins: Number(le(w.slice(64, 80)))});
   else if (p.kind === 2) { p.sure = true; p.owners = cut64(w.slice(16)); p.need = Number(le(w.slice(0, 16))); p.title = 'New owners'; }
   else {
     const n = 96 + 2 * Number(le(w.slice(80, 96))), rest = w.slice(n);
@@ -52,7 +52,7 @@ function proposalCard(p, g) {
   const me = keys.address, mine = p.yes.includes(me), enough = p.yes.length >= g.need, left = g.need - p.yes.length;
   const doing = p.kind === 2 ? 'Change the owners' : p.kind === 1 && !p.token ? 'Make the call' : 'Pay now';
   const body = p.kind === 2 ? `<div>${plural(p.need, 'owner')} of these ${p.owners.length} must agree from then on:</div><div class="owns">${p.owners.map((a) => ownerRow(a)).join('')}</div>`
-    : p.kind === 1 && !p.token ? `<div class="note bad">This page cannot say what this does. Agree only if you know it.</div><dl class="sum"><dt>Contract</dt><dd class="mono">${esc(p.contract)}</dd><dt>Method</dt><dd class="mono">${esc(p.method)}</dd><dt>Coins along</dt><dd>${fmt(p.coins)}</dd>${p.input ? `<dt>Input</dt><dd class="mono">${esc(p.input)}</dd>` : ''}</dl>`
+    : p.kind === 1 && !p.token ? `<div class="note bad">This page cannot say what this does. Agree only if you know it.</div><dl class="sum"><dt>Contract</dt><dd class="mono">${esc(p.contract)}</dd><dt>Method</dt><dd class="mono">${esc(p.method)}</dd><dt>Coins along</dt><dd>${money(p.coins)}</dd>${p.input ? `<dt>Input</dt><dd class="mono">${esc(p.input)}</dd>` : ''}</dl>`
       : `<div class="to">to ${mark(p.to, 26)}<span class="mono break">${esc(p.to)}</span></div>`;
   return `<div class="prop" data-p="${p.id}"><div class="top-line"><b>${esc(p.title)}</b><span class="muted">asked by ${esc(you(p.by) === 'You' ? 'you' : you(p.by))}</span></div>${body}
     ${p.token ? `<div class="muted small">Token contract <span class="mono">${esc(short(p.contract, 8, 6))}</span></div>` : ''}
@@ -74,7 +74,7 @@ function drawGroup() {
   if (!g) return;
   const k = kept(), known = (a) => k[a] === 1 || tokens.some((x) => x.address === a && trusted(x, k)), toks = g.tokens.filter((t) => t.standard && known(t.address)), others = g.tokens.length - toks.length;
   put('g-head', `${mark(g.address, 74, true)}<div class="grow"><h2>${esc(l[group])}</h2><div class="mono break small">${esc(g.address)}</div><div>${copyBtn(g.address, 'Copy address')}${copyBtn(`${location.origin}/wallet#shared-${g.address}`, 'Copy link for the other owners')}<a class="copy" href="/#/address/${esc(g.address)}">What it did so far</a></div></div>`);
-  put('g-worth', `<div class="bal2">${fmt(g.coins)} <small>${g.coins === 1 ? 'coin' : 'coins'}</small></div>${toks.map((t) => `<div>${units(t.balance, t.decimals)} ${esc(tokenName(t))} <span class="mono muted small">${esc(short(t.address, 6, 4))}</span></div>`).join('')}${others ? `<div class="muted small">${plural(others, 'other token')}. Add one you know under Tokens to use it here.</div>` : ''}`);
+  put('g-worth', `<div class="bal2">${money(g.coins)} <small>${coinWord(g.coins)}</small></div>${toks.map((t) => `<div>${units(t.balance, t.decimals)} ${esc(tokenName(t))} <span class="mono muted small">${esc(short(t.address, 6, 4))}</span></div>`).join('')}${others ? `<div class="muted small">${plural(others, 'other token')}. Add one you know under Tokens to use it here.</div>` : ''}`);
   put('g-own', `<div>${g.owners.length === 1 ? 'One owner:' : `${g.need} of ${g.owners.length} owners must agree:`}</div><div class="owns">${g.owners.map((a) => ownerRow(a)).join('')}</div>${g.owners.includes(keys.address) ? '' : '<div class="note bad">You are not an owner of it (any more). You can look, but not agree.</div>'}`);
   put('g-open', g.list.length ? g.list.map((p) => proposalCard(p, g)).join('') + (g.more > 0 ? `<div class="muted">and ${fmt(g.more)} older ones</div>` : '') : '<div class="muted">Nothing is waiting for a decision.</div>');
   $('g-act').classList.toggle('hide', !g.owners.includes(keys.address));
@@ -117,7 +117,7 @@ $('b-g-make').onclick = act(async () => {
   const need = Number($('g-need').value), code = new Uint8Array(await (await fetch(MULTISIG_FILE)).arrayBuffer());
   if (!MULTISIG.includes(Q.sha3(toHex(code)))) throw new Error('This node gave another contract than the one this page knows. Nothing was made.');
   const gas = 2e6, x = await send({type: 'deploy', code, input: Q.encodeArgs(['u64:' + need, ...all.map((a) => 'addr:' + a)]), gas, admin: null}, 'Make this shared wallet?',
-    [['Must agree', `${need} of ${all.length}`, true], ...all.map((a, i) => [i ? 'Owner' : 'Owner (you)', party(a)])], {fee: Q.gasFee(gas), warn: risk(need, all.length), yes: 'Make it', to: 'none'});
+    [['Must agree', `${need} of ${all.length}`, true], ...all.map((a, i) => [i ? 'Owner' : 'Owner (you)', party(a)])], {fee: gasFee(gas), warn: risk(need, all.length), yes: 'Make it', to: 'none'});
   if (!x) return;
   const a = Q.contractAddress(me, x.nonce); x.to = a;
   if (await outcome(x, () => `"${name}" is ready. Send its link to the other owners: they add it here too.`, 'The shared wallet was not made')) { keepShared(a, name); group = a; $('g-name').value = $('g-others').value = ''; $('g-make').open = false; await loadGroup(); $('g-one').scrollIntoView({block: 'nearest'}); }
@@ -134,7 +134,7 @@ $('b-g-in').onclick = () => { const a = group; tab('send'); $('s-to').value = a;
 
 /* ---------- asking, agreeing, carrying out ---------- */
 async function callGroup(method, args, gas, title, rows, opts, good) {
-  const a = group, x = await send({type: 'call', contract: a, method, input: Q.encodeArgs(args), amount: 0, gas}, title, [...rows, ['Shared wallet', `${esc(shared()[a])}<br>${party(a, true)}`]], {fee: Q.gasFee(gas), to: a, ...opts});
+  const a = group, x = await send({type: 'call', contract: a, method, input: Q.encodeArgs(args), amount: 0, gas: MONEY.decimals ? 2 * gas : gas}, title, [...rows, ['Shared wallet', `${esc(shared()[a])}<br>${party(a, true)}`]], {fee: gasFee(gas), to: a, ...opts});
   if (x) $('m-act').scrollIntoView({block: 'nearest', behavior: 'smooth'}); // it stands below the cards
   const ok = x && await outcome(x, good, 'It was not done'); await loadGroup();
   if (x) $('m-act').scrollIntoView({block: 'nearest'});
@@ -147,8 +147,8 @@ $('b-g-pay').onclick = act(async () => {
   const to = clean('g-to'), t = groupToken(), g = groupData;
   if (!isAddr(to)) throw wrong('g-to', 'The address needs 64 characters, 0 to 9 and a to f.');
   if (to === g.address) throw wrong('g-to', 'That is the shared wallet itself.');
-  const n = t ? tokenAmount(t, 'g-amt') : whole('g-amt'), text = t ? `${units(n, t.decimals)} ${tokenName(t)}` : plural(n, 'coin'), have = t ? BigInt(t.balance) : BigInt(g.coins);
-  if (BigInt(n) > have) throw wrong('g-amt', `It has only ${t ? `${units(t.balance, t.decimals)} ${tokenName(t)}` : plural(g.coins, 'coin')}.`);
+  const n = t ? tokenAmount(t, 'g-amt') : whole('g-amt'), text = t ? `${units(n, t.decimals)} ${tokenName(t)}` : inCoins(n), have = t ? BigInt(t.balance) : BigInt(g.coins);
+  if (BigInt(n) > have) throw wrong('g-amt', `It has only ${t ? `${units(t.balance, t.decimals)} ${tokenName(t)}` : inCoins(g.coins)}.`);
   if (t && to === t.address) throw wrong('g-to', 'This is the address of the token itself. Tokens sent there would be lost.');
   const known = await isKnown(to), args = t ? ['addr:' + t.address, 'u64:0', 'u64:8', 'str:transfer', 'addr:' + to, 'u64:' + n] : ['addr:' + to, 'u64:' + n];
   if (await callGroup(t ? 'propose_call' : 'propose_pay', args, 1e6, `Ask to pay ${text}?`, [['Amount', esc(text), true], ['To', party(to)], t && ['Token contract', party(t.address, true)]],
@@ -170,7 +170,7 @@ $('g-open').onclick = act2(async (e) => {
   const p = groupData.list.find((x) => String(x.id) === b.closest('[data-p]').dataset.p), what = b.dataset.do; if (!p) return;
   const rows = p.kind === 2 ? [['Must agree', `${p.need} of ${p.owners.length}`, true], ...p.owners.map((a) => ['Owner', party(a)])]
     : p.to ? [['Amount', esc(p.title), true], ['To', party(p.to)], p.token && ['Token contract', party(p.contract, true)]]
-      : [['Contract', party(p.contract, true)], ['Method', `<span class="mono">${esc(p.method)}</span>`], p.coins && ['Coins along', fmt(p.coins), true], p.input && ['Input', `<span class="mono">${esc(p.input)}</span>`]];
+      : [['Contract', party(p.contract, true)], ['Method', `<span class="mono">${esc(p.method)}</span>`], p.coins && ['Coins along', money(p.coins), true], p.input && ['Input', `<span class="mono">${esc(p.input)}</span>`]];
   const doubt = p.sure ? '' : 'This page cannot say what this does. A call can move everything the shared wallet has.';
   if (what === 'approve') await callGroup('approve', ['u64:' + p.id, 'hex:' + p.digest], 1e6, 'Do you agree?', rows, {warn: doubt, yes: 'I agree'}, () => p.yes.length + 1 >= groupData.need ? 'You agreed. Enough owners have, so it can be carried out.' : 'You agreed.');
   else if (what === 'revoke') await callGroup('revoke', ['u64:' + p.id], 1e6, 'Take back your yes?', rows, {warn: p.yes.length === 1 ? 'Nobody else has agreed, so this removes it.' : '', yes: 'Take it back'}, () => 'You took it back.');

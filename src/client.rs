@@ -3,14 +3,27 @@
 use crate::chain::*;
 use crate::consensus::VoteKind;
 use crate::crypto::*;
-use crate::node::{load_genesis, load_seed};
+use crate::node::{load_genesis, load_genesis_protocol, load_seed};
 use crate::p2p::{self, Msg, Reader, Writer};
+use crate::rules::{Rules, rules};
 use rand_core::{OsRng, RngCore};
 use std::collections::HashMap;
 use std::fs;
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+
+/// The numbers of the chain whose genesis.bin is in `dir`.
+fn rules_of(dir: &Path) -> &'static Rules {
+    rules(load_genesis_protocol(dir).1)
+}
+/// An amount of coins from the command line, in the chain's units.
+fn units(r: &Rules, coins: &str) -> u64 {
+    r.parse(coins).unwrap_or_else(|e| {
+        eprintln!("{e}");
+        std::process::exit(2)
+    })
+}
 
 pub struct Conn {
     r: Reader,
@@ -134,6 +147,7 @@ pub fn init(
     encrypt: bool,
     protocol: u32,
 ) {
+    let coin = rules(protocol).coin;
     fs::create_dir_all(dir.join("keys")).unwrap();
     let pass = encrypt.then(new_passphrase);
     let seed = |name: &str| {
@@ -148,7 +162,7 @@ pub fn init(
     // genesis validators: either public keys supplied by their operators (private keys never meet), or generated here
     let vals: Vec<(Vec<u8>, u64)> = if pubkeys.is_empty() {
         (0..validators)
-            .map(|i| (seed(&format!("val{i}")).pk, 100_000))
+            .map(|i| (seed(&format!("val{i}")).pk, 100_000 * coin))
             .collect()
     } else {
         let mut v: Vec<(Vec<u8>, u64)> = vec![];
@@ -175,7 +189,7 @@ pub fn init(
                 hex::encode(address_of(&pk)),
                 f.display()
             );
-            v.push((pk, 100_000));
+            v.push((pk, 100_000 * coin));
         }
         v
     };
@@ -183,7 +197,7 @@ pub fn init(
     let mut alloc = vec![];
     for w in wallets {
         let k = seed(w);
-        alloc.push((k.address(), 1_000_000));
+        alloc.push((k.address(), 1_000_000 * coin));
         println!(
             "wallet {:<8} {}  balance 1000000",
             w,
@@ -333,8 +347,9 @@ pub fn status(dir: &Path, node: &str) {
     } = c.ask(Msg::GetStatus, |m| matches!(m, Msg::Status { .. }))
     {
         println!(
-            "{node}  height={height} tip={} round={round} mempool={mempool} peers={peers} validators={active} stake={power}",
-            short(&tip)
+            "{node}  height={height} tip={} round={round} mempool={mempool} peers={peers} validators={active} stake={}",
+            short(&tip),
+            rules_of(dir).show(power)
         );
     }
 }
@@ -346,7 +361,8 @@ pub fn balance(dir: &Path, node: &str, who: &str) {
     let (acct, h) = c.account(a);
     println!(
         "{who:<8} balance={:<9} nonce={}  (node {node} @ height {h})",
-        acct.balance, acct.nonce
+        rules_of(dir).show(acct.balance),
+        acct.nonce
     );
 }
 
@@ -410,13 +426,13 @@ fn submit_tx(
     None
 }
 
-/// Contract input from `--arg` values, concatenated: `u64:N` (8 bytes little-endian),
-/// `addr:<64 hex | wallet name>` (32 bytes), `str:TEXT` (UTF-8) or `hex:BYTES`.
+/// Contract input from `--arg` values, concatenated: `u64:N` (8 bytes little-endian), `coins:N` (an amount of the chain's coins, as
+/// contracts count it: also 8 bytes), `addr:<64 hex | wallet name>` (32 bytes), `str:TEXT` (UTF-8) or `hex:BYTES`.
 pub fn encode_args(dir: &Path, args: &[String]) -> Vec<u8> {
     let mut out = vec![];
     for a in args {
         let Some((kind, v)) = a.split_once(':') else {
-            eprintln!("bad --arg {a:?}: use u64:N, addr:X, str:TEXT or hex:BYTES");
+            eprintln!("bad --arg {a:?}: use u64:N, coins:N, addr:X, str:TEXT or hex:BYTES");
             std::process::exit(2);
         };
         match kind {
@@ -428,11 +444,12 @@ pub fn encode_args(dir: &Path, args: &[String]) -> Vec<u8> {
                     })
                     .to_le_bytes(),
             ),
+            "coins" => out.extend(units(rules_of(dir), v).to_le_bytes()),
             "addr" => out.extend(resolve(dir, v)),
             "str" => out.extend(v.as_bytes()),
             "hex" => out.extend(hex_arg(v)),
             _ => {
-                eprintln!("bad --arg {a:?}: use u64:N, addr:X, str:TEXT or hex:BYTES");
+                eprintln!("bad --arg {a:?}: use u64:N, coins:N, addr:X, str:TEXT or hex:BYTES");
                 std::process::exit(2);
             }
         }
@@ -557,7 +574,7 @@ pub fn deploy(
             gas,
             admin,
         },
-        crate::vm::gas_fee(gas),
+        rules_of(dir).gas_fee(gas),
         &format!("deploy {} from {from}", wasm.display()),
     ) else {
         std::process::exit(1)
@@ -585,9 +602,11 @@ pub fn call(
     contract: &str,
     method: &str,
     args: &[String],
-    amount: u64,
-    gas: u64,
+    amount: &str,
+    gas: Option<u64>,
 ) {
+    let gas = gas.unwrap_or(rules_of(dir).usual_gas);
+    let amount = units(rules_of(dir), amount);
     let addr = resolve_contract(dir, contract);
     let input = encode_args(dir, args);
     let Some((id, mut c)) = submit_tx(
@@ -601,7 +620,7 @@ pub fn call(
             amount,
             gas,
         },
-        crate::vm::gas_fee(gas),
+        rules_of(dir).gas_fee(gas),
         &format!("call {contract}.{method} from {from}"),
     ) else {
         std::process::exit(1)
@@ -634,7 +653,7 @@ pub fn upgrade(
             input: encode_args(dir, args),
             gas,
         },
-        crate::vm::gas_fee(gas),
+        rules_of(dir).gas_fee(gas),
         &format!("upgrade {contract} to {} from {from}", wasm.display()),
     ) else {
         std::process::exit(1)
@@ -660,7 +679,7 @@ pub fn set_admin(dir: &Path, node: &str, from: &str, contract: &str, admin: &str
             contract: addr,
             admin: new,
         },
-        1,
+        rules_of(dir).relay_fee,
         &label,
     ) {
         std::process::exit(1);
@@ -728,7 +747,9 @@ pub fn about(wasm: &Path) {
     }
 }
 
-pub fn send(dir: &Path, node: &str, from: &str, to: &str, amount: u64, fee: u64) {
+pub fn send(dir: &Path, node: &str, from: &str, to: &str, coins: &str, fee: Option<&str>) {
+    let r = rules_of(dir);
+    let (amount, fee) = (units(r, coins), fee.map_or(r.relay_fee, |f| units(r, f)));
     let to_a = resolve(dir, to);
     submit(
         dir,
@@ -736,29 +757,33 @@ pub fn send(dir: &Path, node: &str, from: &str, to: &str, amount: u64, fee: u64)
         from,
         TxKind::Transfer { to: to_a, amount },
         fee,
-        &format!("send {amount} {from} -> {to}"),
+        &format!("send {coins} {from} -> {to}"),
     );
 }
 
-pub fn stake(dir: &Path, node: &str, from: &str, amount: u64) {
+pub fn stake(dir: &Path, node: &str, from: &str, coins: &str) {
+    let r = rules_of(dir);
+    let amount = units(r, coins);
     submit(
         dir,
         node,
         from,
         TxKind::Stake { amount },
-        1,
-        &format!("stake {amount} by {from}"),
+        r.relay_fee,
+        &format!("stake {coins} by {from}"),
     );
 }
 
-pub fn unstake(dir: &Path, node: &str, from: &str, amount: u64) {
+pub fn unstake(dir: &Path, node: &str, from: &str, coins: &str) {
+    let r = rules_of(dir);
+    let amount = units(r, coins);
     if submit(
         dir,
         node,
         from,
         TxKind::Unstake { amount },
-        1,
-        &format!("unstake {amount} by {from}"),
+        r.relay_fee,
+        &format!("unstake {coins} by {from}"),
     ) {
         println!(
             "  coins locked (still slashable) for {UNBOND_BLOCKS} blocks, then returned automatically"
@@ -766,7 +791,9 @@ pub fn unstake(dir: &Path, node: &str, from: &str, amount: u64) {
     }
 }
 
-pub fn delegate(dir: &Path, node: &str, from: &str, validator: &str, amount: u64) {
+pub fn delegate(dir: &Path, node: &str, from: &str, validator: &str, coins: &str) {
+    let r = rules_of(dir);
+    let amount = units(r, coins);
     let v = resolve(dir, validator);
     submit(
         dir,
@@ -776,24 +803,27 @@ pub fn delegate(dir: &Path, node: &str, from: &str, validator: &str, amount: u64
             validator: v,
             amount,
         },
-        1,
-        &format!("delegate {amount} {from} -> validator {validator}"),
+        r.relay_fee,
+        &format!("delegate {coins} {from} -> validator {validator}"),
     );
 }
 
 pub fn claim(dir: &Path, node: &str, from: &str, validator: &str) {
+    let r = rules_of(dir);
     let v = resolve(dir, validator);
     submit(
         dir,
         node,
         from,
         TxKind::ClaimRewards { validator: v },
-        1,
+        r.relay_fee,
         &format!("claim rewards of {from}'s delegation to {validator}"),
     );
 }
 
-pub fn undelegate(dir: &Path, node: &str, from: &str, validator: &str, amount: u64) {
+pub fn undelegate(dir: &Path, node: &str, from: &str, validator: &str, coins: &str) {
+    let r = rules_of(dir);
+    let amount = units(r, coins);
     let v = resolve(dir, validator);
     if submit(
         dir,
@@ -803,8 +833,8 @@ pub fn undelegate(dir: &Path, node: &str, from: &str, validator: &str, amount: u
             validator: v,
             amount,
         },
-        1,
-        &format!("undelegate {amount} {from} from {validator}"),
+        r.relay_fee,
+        &format!("undelegate {coins} {from} from {validator}"),
     ) {
         println!(
             "  coins locked (still slashable) for {UNBOND_BLOCKS} blocks, then returned automatically"
@@ -813,12 +843,13 @@ pub fn undelegate(dir: &Path, node: &str, from: &str, validator: &str, amount: u
 }
 
 pub fn commission(dir: &Path, node: &str, from: &str, bps: u64) {
+    let r = rules_of(dir);
     submit(
         dir,
         node,
         from,
         TxKind::SetCommission { bps },
-        1,
+        r.relay_fee,
         &format!(
             "{from} sets commission to {}% (an increase applies after {COMMISSION_DELAY} blocks; a decrease at once)",
             bps as f64 / 100.0
@@ -828,6 +859,7 @@ pub fn commission(dir: &Path, node: &str, from: &str, bps: u64) {
 
 pub fn validators(dir: &Path, node: &str) {
     let g = load_genesis(dir);
+    let r = rules_of(dir);
     let nm = names(dir);
     let mut c = Conn::reach(node, &Keypair::generate(), g.chain_id);
     if let Msg::Validators {
@@ -841,7 +873,7 @@ pub fn validators(dir: &Path, node: &str) {
     } = c.ask(Msg::GetValidators, |m| matches!(m, Msg::Validators { .. }))
     {
         let active: std::collections::HashSet<Address> =
-            crate::chain::select_active(list.iter().map(|(a, v)| (a, v)))
+            crate::chain::select_active(list.iter().map(|(a, v)| (a, v)), r)
                 .into_iter()
                 .map(|(a, _)| a)
                 .collect();
@@ -850,7 +882,10 @@ pub fn validators(dir: &Path, node: &str) {
             .filter(|(a, _)| active.contains(a))
             .map(|(_, v)| v.stake)
             .sum();
-        println!("validators @ height {height}  (quorum = >2/3 of {total} active stake)");
+        println!(
+            "validators @ height {height}  (quorum = >2/3 of {} active stake)",
+            r.show(total)
+        );
         for (a, v) in &list {
             let pct = if active.contains(a) && total > 0 {
                 format!("{:.1}%", v.stake as f64 * 100.0 / total as f64)
@@ -865,8 +900,9 @@ pub fn validators(dir: &Path, node: &str) {
                 .unwrap_or_default();
             let del = if v.delegated > 0 || !rising.is_empty() {
                 format!(
-                    "own={own} delegated={} comm={}%{rising}",
-                    v.delegated,
+                    "own={} delegated={} comm={}%{rising}",
+                    r.show(own),
+                    r.show(v.delegated),
                     v.commission_bps as f64 / 100.0
                 )
             } else {
@@ -874,28 +910,33 @@ pub fn validators(dir: &Path, node: &str) {
             };
             println!(
                 "  {n:<6} stake={:<7} power={:<6} missed={:<2} {:<22} {del}",
-                v.stake,
+                r.show(v.stake),
                 pct,
                 v.missed,
-                v.status()
+                v.status(r)
             );
         }
         for (val, del, amt) in &delegations {
             println!(
-                "  delegation: {} -> {} : {amt}",
+                "  delegation: {} -> {} : {}",
                 nm.get(del).cloned().unwrap_or_else(|| short(del)),
-                nm.get(val).cloned().unwrap_or_else(|| short(val))
+                nm.get(val).cloned().unwrap_or_else(|| short(val)),
+                r.show(*amt)
             );
         }
         for u in &unbonding {
             println!(
                 "  unbonding: {} {} -> released at #{}",
                 nm.get(&u.owner).cloned().unwrap_or_else(|| short(&u.owner)),
-                u.amount,
+                r.show(u.amount),
                 u.release
             );
         }
-        println!("  minted (block rewards)={minted}  burned (slashing)={burned}");
+        println!(
+            "  minted (block rewards)={}  burned (slashing)={}",
+            r.show(minted),
+            r.show(burned)
+        );
     }
 }
 
@@ -928,7 +969,8 @@ pub fn equivocate(dir: &Path, node: &str, key: &str) {
 /// The blocks need not be valid: the node checks the leader signature and detects the conflict
 /// before executing anything, and the two signatures alone are slashable evidence.
 pub fn equivocate_proposal(dir: &Path, node: &str, key: &str) {
-    let g = load_genesis(dir);
+    let (g, protocol) = load_genesis_protocol(dir);
+    let r = rules(protocol);
     let k = wallet(dir, key);
     let mut c = Conn::reach(node, &Keypair::generate(), g.chain_id);
     let (height, tip, active) =
@@ -938,18 +980,24 @@ pub fn equivocate_proposal(dir: &Path, node: &str, key: &str) {
             } => (
                 height,
                 tip,
-                crate::chain::select_active(list.iter().map(|(a, v)| (a, v))),
+                crate::chain::select_active(list.iter().map(|(a, v)| (a, v)), r),
             ),
             _ => unreachable!(),
         };
     let h = height + 1;
-    let Some(round) = (1..200u32).find(|r| pick_proposer(&active, &tip, h, *r) == k.address())
-    else {
+    let rounds: Vec<u32> = if protocol >= 4 {
+        // whose turn it is stands in the state, which a client does not have: one of these rounds is ours, and proposals for the others are ignored
+        (1..=active.len() as u32).collect()
+    } else {
+        let ours = |r: &u32| pick_proposer(&active, &tip, h, *r) == k.address();
+        (1..200u32).find(ours).into_iter().collect()
+    };
+    if rounds.is_empty() {
         println!("{key} is not a leader of any of the next 200 rounds at height {h}");
         return;
-    };
-    println!("{key} is the leader of height {h} round {round}: signing two different proposals");
-    for t in [1u64, 2] {
+    }
+    println!("{key} is the leader of height {h} round {rounds:?}: signing two different proposals");
+    for (round, t) in rounds.iter().flat_map(|r| [(*r, 1u64), (*r, 2)]) {
         let header = Header {
             chain_id: g.chain_id,
             height: h,
@@ -996,7 +1044,14 @@ pub fn attack(dir: &Path, node: &str) {
     );
 
     // 1. steal: tx claiming to be from alice, signed by eve
-    let mut t = Tx::new(&eve, eve.address(), 500_000, 1, a0.nonce, g.chain_id);
+    let mut t = Tx::new(
+        &eve,
+        eve.address(),
+        a0.balance / 2,
+        rules_of(dir).relay_fee,
+        a0.nonce,
+        g.chain_id,
+    );
     t.body.from = alice.address();
     t.pk = Some(alice.pk.clone());
     println!(
@@ -1040,7 +1095,7 @@ pub fn attack(dir: &Path, node: &str) {
         };
         forged.votes = vals
             .iter()
-            .filter(|(_, v)| v.eligible())
+            .filter(|(_, v)| v.eligible(rules_of(dir)))
             .map(|(a, _)| Vote {
                 validator: *a,
                 round: 0,
@@ -1090,8 +1145,8 @@ pub fn attack(dir: &Path, node: &str) {
     let (a1, _) = c.account(alice.address());
     println!(
         "  alice balance before={} after={}  ->  {}",
-        a0.balance,
-        a1.balance,
+        rules_of(dir).show(a0.balance),
+        rules_of(dir).show(a1.balance),
         if a0.balance == a1.balance {
             "UNTOUCHED"
         } else {
@@ -1473,6 +1528,7 @@ pub fn bench(
 ) {
     let per_sender = per_sender.clamp(1, 64);
     let g = load_genesis(dir);
+    let fee = rules_of(dir).relay_fee;
     let t0 = Instant::now();
     let keys: Vec<Keypair> = (1..=senders)
         .map(|i| wallet(dir, &format!("{prefix}{i}")))
@@ -1500,7 +1556,7 @@ pub fn bench(
                                             to,
                                             amount: 1 + j as u64,
                                         },
-                                        1,
+                                        fee,
                                         start_nonce[i] + j as u64,
                                         g.chain_id,
                                     )
@@ -1529,7 +1585,7 @@ pub fn bench(
 }
 
 /// Load test from a single funded wallet: make enough fresh wallets (in memory only) for `total`
-/// transfers, fund them from `from`, then stream `total` 1-coin transfers between them through the
+/// transfers, fund them from `from`, then stream `total` smallest transfers between them through the
 /// normal mempool, blocks and BFT finality, and report the throughput. Nothing is faked or skipped.
 pub fn loadtest(dir: &Path, node: &str, from: &str, total: usize, conns: usize) {
     const PER: usize = 64; // the node keeps at most 64 pending transactions per sender
@@ -1541,14 +1597,17 @@ pub fn loadtest(dir: &Path, node: &str, from: &str, total: usize, conns: usize) 
     let funder = wallet(dir, from);
     let keys: Vec<Keypair> = (0..senders).map(|_| Keypair::generate()).collect();
     let addrs: Vec<Address> = keys.iter().map(|k| k.address()).collect();
-    let each = (per as u64) * 2 + 10; // per transfers of 1 coin + fee 1, with room to spare
+    let r = rules_of(dir);
+    let fee = r.relay_fee;
+    let each = (per as u64) * (1 + fee) + 10 * fee; // so many transfers of 1 unit and their fees, with room to spare
     let mut c = Conn::reach(node, &Keypair::generate(), chain_id);
     let (fa, _) = c.account(funder.address());
-    let need = each * senders as u64 + senders as u64;
+    let need = (each + fee) * senders as u64;
     if fa.balance < need {
         eprintln!(
-            "{from} has {} coins; {need} are needed for {total} transfers",
-            fa.balance
+            "{from} has {} coins; {} are needed for {total} transfers",
+            r.show(fa.balance),
+            r.show(need)
         );
         std::process::exit(2);
     }
@@ -1561,7 +1620,7 @@ pub fn loadtest(dir: &Path, node: &str, from: &str, total: usize, conns: usize) 
     let mut known_pk = fa.pk.is_some();
     for chunk in addrs.chunks(60) {
         for to in chunk {
-            let mut tx = Tx::new(&funder, *to, each, 1, nonce, chain_id);
+            let mut tx = Tx::new(&funder, *to, each, fee, nonce, chain_id);
             if known_pk {
                 tx = tx.without_pk();
             }
@@ -1589,7 +1648,7 @@ pub fn loadtest(dir: &Path, node: &str, from: &str, total: usize, conns: usize) 
         }
     }
     println!("funded {senders} wallets in {:?}", t0.elapsed());
-    // sign every transfer up front, on every core: sender i pays 1 coin to sender i+1
+    // sign every transfer up front, on every core: sender i pays 1 unit to sender i+1
     let t1 = Instant::now();
     let workers = std::thread::available_parallelism().map_or(2, |n| n.get());
     let mut signed: Vec<(usize, Vec<Tx>)> = std::thread::scope(|sc| {
@@ -1604,7 +1663,7 @@ pub fn loadtest(dir: &Path, node: &str, from: &str, total: usize, conns: usize) 
                             let v: Vec<Tx> = (0..per)
                                 // every one carries the public key: the node only accepts one without it
                                 // after the chain has stored the key, which is not yet the case here
-                                .map(|j| Tx::new(&keys[i], to, 1, 1, j as u64, chain_id))
+                                .map(|j| Tx::new(&keys[i], to, 1, fee, j as u64, chain_id))
                                 .collect();
                             (i, v)
                         })

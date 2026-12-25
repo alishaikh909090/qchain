@@ -1,4 +1,4 @@
-# qchain: post-quantum proof-of-stake L1 prototype (v0.28.1)
+# qchain: post-quantum proof-of-stake L1 prototype (v0.29.0)
 
 > Research prototype. **Not audited, not production-ready.** Read `docs/SECURITY.md` for assumptions and known limitations before relying on anything here.
 
@@ -15,13 +15,18 @@ Docs: [`docs/WHITEPAPER.md`](docs/WHITEPAPER.md) (design) · [`docs/ARCHITECTURE
 | Consensus | Tendermint-style BFT (propose / prevote / precommit, locking, rounds); >2/3 of staked coins = final | no reorgs; halts instead of forking while <1/3 of stake is faulty. Tested by simulation + live multi-process runs, not audited |
 | Sybil resistance | Proof-of-stake, stake-weighted voting and leader choice | attacking costs real coins |
 
+## Protocol 4 (a draft)
+The rules planned for the public testnet run since v0.29.0 on chains made with `qchain init --protocol 4`: six decimals, a lowest fee, a reward that counts time instead of blocks, leaders in a fixed order by stake, the time for contracts, dearer reads. They can still change, and such a chain may then stop working; new chains are protocol 3 unless asked otherwise. Rules: `docs/PROTOCOL_SPEC.md` §17. Why: `docs/PROPOSAL_PROTOCOL4.md`.
+
+**Known weakness of protocols 1 to 3:** a validator can make itself the next leader again and again, whatever its stake (`docs/AUDIT_PREP.md` F62). It cannot make a wrong block or take coins. Fixed only in the draft.
+
 ## Smart contracts (protocol 3, the rules of every new chain)
 Programs that live on the chain, written in Rust and compiled to WebAssembly. Every validator runs them
 in the same metered interpreter, so their results are final like any transfer.
 - Write: `contracts/` has the SDK and examples (a counter and an upgrade of it, a token, a piggy bank that holds real coins, a token faucet that calls the token, a multisig wallet, a time lock, an escrow, an exchange, a collection of things that exist once); tokens and collections follow written standards, `contracts/TOKEN_STANDARD.md` and `contracts/NFT_STANDARD.md`; guide in `contracts/README.md`; a project to copy, with tests that need no network, in `contracts/template`
 - Contracts call contracts: the callee sees the caller as sender, a failed callee is undone on its own, no re-entrancy, at most 8 deep
 - Upgrades: immutable by default; a contract deployed with an admin can get new code (same address, storage and coins, optional `migrate`), and the admin role can be handed over or given up for good (`qchain upgrade`, `qchain set-admin`)
-- Use: `qchain deploy`, `qchain call`, `qchain view` (free read), the wallet's Contracts tab, or the HTTP API (`/api/contract`, `/api/receipt`, `/api/view`); the explorer shows each contract's code, storage and calls. A contract that describes itself (`contracts/ABOUT.md`) gets a form for each method, and its transactions are shown by name
+- Use: `qchain deploy`, `qchain call`, `qchain view` (free read), the wallet's Contracts tab, or the HTTP API (`/api/contract`, `/api/receipt`, `/api/view`, and `/api/try`, a free trial of a call); the explorer shows each contract's code, storage and calls. A contract that describes itself (`contracts/ABOUT.md`) gets a form for each method, and its transactions are shown by name
 - Tokens (QTS-1) are in the wallet like coins: balances, sending, history. Anyone can make a token with any name, so those somebody sends you are kept apart until you take them
 - Shared wallets (the contract `multisig`) are a tab of the wallet: make one for up to 16 owners, ask, agree, pay. The page hashes what it shows and approves only that
 - Gas: fee ≥ 1 coin per 1,000,000 gas, at most 20 M per transaction and 100 M per block; a failing call pays its fee and changes nothing else
@@ -55,7 +60,7 @@ Closes the long-range attack: old validators who unstaked could secretly sign a 
 - **Live on public Bitcoin testnet4 (Dec 14, 2026):** block 30 of the qchain anchor-demo network (`dd2df45d…b082d1`) is in transaction [`fff94e32…348c`](https://blockstream.info/testnet4/tx/fff94e32222ce79e5a11000527d91dc59c736aed320c4b8d1eb4775d82c0348c), Bitcoin testnet4 block 166456. `./anchor-replay.sh` replays that qchain network in a fresh node and checks the transaction and its SPV proof against it (proof and headers in `docs/anchor-testnet4/`): MATCH, 12 confirmations.
 - **Implemented:** payload, parser, content verification, SPV confirmation proofs, checkpoint enforcement, one checkpoint published on testnet4. **Not done yet:** mainnet, automatic publication. SPV proves work, not that the headers are on Bitcoin's best chain; on test networks it proves the format only. `./testnet-anchor.sh` runs the whole workflow offline, with the proof built by an independent Python encoder (`tools/regtest_proof.py`).
 
-## Staking economics (constants in chain.rs)
+## Staking economics (protocol 3; constants in chain.rs, those of the draft in rules.rs)
 - MIN_STAKE 10,000 to be an active validator; anyone can `stake` to join; at most 100 are active (MAX_ACTIVE_VALIDATORS: the ones with the most stake)
 - Minimum delegation 1,000 (MIN_DELEGATION)
 - Minimum relay fee 1 per transaction (mempool policy; evidence and unjail are free)
@@ -120,6 +125,9 @@ Pages, documents, fuzzing
     bash tests/web_net.sh shared_ui.py  # a shared wallet used by three people, and a node that lies to one of them
     bash tests/web_net.sh about_ui.py   # contracts that describe themselves, as forms in both pages, and one whose words try to be HTML
     bash tests/template.sh              # the project for contract authors builds and passes its tests from an empty folder
+    python3 tests/protocol4_live.py     # the draft of protocol 4 on a live network: every leader and every new coin recomputed in Python
+    python3 tests/validators_bench.py   # bytes and processor time for each validator with 4 to 30 of them
+    QCHAIN_NEW_CHAIN_PROTOCOL=4 ./testnet.sh   # any of the scripts above on a chain of the draft
     bash tests/restart_idle.sh          # payments on a quiet chain after restarts and with the leader off; 40 kills around proposals
     bash tests/source_check.sh          # is a contract on the chain made from this source? contracts/source-check.sh
     OLD=<v0.24.1 binary> bash tests/token_index.sh   # the token index on a chain made by an older version

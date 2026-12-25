@@ -9,6 +9,7 @@ import json,os,subprocess,time,urllib.request
 from playwright.sync_api import sync_playwright
 A=os.environ.get("API","http://127.0.0.1:8590"); S=os.environ.get("SHOTS"); D=os.environ["DIR"]; B=os.environ["B"]; NODE=os.environ.get("NODE","127.0.0.1:9590")
 def api(p,body=None): return json.load(urllib.request.urlopen(urllib.request.Request(A+"/api/"+p,data=body and json.dumps(body).encode())))
+ST=api("status"); C=ST["coin"]
 T=lambda n: open(f"{D}/contracts/{n}").read().strip()
 RUPI,COPY,OLD,CTR,EVIL=map(T,("rupi","copy","qtk","ctr","evil"))
 def held(t,a): return int.from_bytes(bytes.fromhex(api("view",{"contract":t,"method":"balance_of","input":a})["return"]),"little")
@@ -43,8 +44,8 @@ with sync_playwright() as pw:
     def review(to,amt):
         p.fill("#s-to",to); p.fill("#s-amt",amt); p.click("#b-send"); p.wait_for_selector("#cf[open]"); return p.inner_text("#cf")
     r=review(CTR,"1"); assert "This address is a contract" in r,r; p.click("#cf button[value=no]")
-    r=review(to,"1,2.50"); assert "Send 12.5 RUPI?" in r and "two tokens called RUPI" in r and "Nobody has used" in r and RUPI in r and to in r and "1 coin" in r,r; s("review")
-    c0=api("account/"+me)["balance"]; p.click("#cf-yes"); until(p,"document.getElementById('m-act').className.includes('ok')"); assert "You sent 12.5 RUPI. Final in block" in msg(),msg(); assert (held(RUPI,to),held(RUPI,me))==(1250,48775) and api("account/"+me)["balance"]==c0-1; print("sent:",msg().replace("\n"," "))
+    r=review(to,"1,2.50"); assert "Send 12.5 RUPI?" in r and "two tokens called RUPI" in r and "Nobody has used" in r and RUPI in r and to in r and (" coins" if C>1 else "1 coin") in r,r; s("review")
+    c0=api("account/"+me)["balance"]; p.click("#cf-yes"); until(p,"document.getElementById('m-act').className.includes('ok')"); assert "You sent 12.5 RUPI. Final in block" in msg(),msg(); assert (held(RUPI,to),held(RUPI,me))==(1250,48775) and (api("account/"+me)["balance"]==c0-1 if C==1 else C/5<c0-api("account/"+me)["balance"]<C); print("sent:",msg().replace("\n"," "))
     until(p,f"document.querySelector(\"[data-tok='{RUPI}'] .amt\").textContent==='487.75'"); until(p,"document.getElementById('hist').textContent.includes('−12.5 RUPI')"); h=p.inner_text("#hist"); assert "Called transfer" not in h and "+500.25 RUPI" in h; s("sent")
     p.click("[data-what='']"); assert p.inner_text("#s-unit")=="How many coins?" and p.input_value("#s-amt")==""
     assert p.locator("#s-known button").count()==1; print("an address paid in tokens is offered again")

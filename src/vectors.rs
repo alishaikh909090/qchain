@@ -62,6 +62,20 @@ fn compute(tx_sig: &[u8], vote_sig: &[u8]) -> Value {
     let c1 = Chain::from_genesis_protocol(&g, 1);
     let c2 = Chain::from_genesis_protocol(&g, 2);
     let c3 = Chain::from_genesis_protocol(&g, 3);
+    // protocol 4 counts millionths, so its genesis has a million times the numbers; then twelve blocks without transactions
+    let mut g4 = genesis();
+    g4.validators.iter_mut().for_each(|v| v.1 *= 1_000_000);
+    g4.alloc.iter_mut().for_each(|a| a.1 *= 1_000_000);
+    let mut c4 = Chain::from_genesis_protocol(&g4, 4);
+    let root4 = state_root(&c4.state);
+    let mut run4 = vec![];
+    let mut time = 1_800_000_000_000u64;
+    for height in 1..=12u64 {
+        let leader = c4.proposer_for(height, 0);
+        time += height * height * 1_000; // the last ones are more than a minute apart
+        begin_block(&mut c4.state, height, &[], &[], &leader, time).unwrap();
+        run4.push(json!([time, h(&leader)]));
+    }
     let deploy = TxKind::Deploy {
         code: b"\0asm\x01\0\0\0".to_vec(),
         input: b"hi".to_vec(),
@@ -145,6 +159,17 @@ fn compute(tx_sig: &[u8], vote_sig: &[u8]) -> Value {
                 "genesis_bin_sha3": h(&sha3(&genesis_to_bytes(&g, 3))),
                 "state_root": h(&state_root(&c3.state)),
                 "genesis_block_hash": h(&c3.tip().header.hash()),
+            },
+            "protocol_4": {
+                "about": "a draft: these values can still change. Every stake and amount above times 1,000,000, then twelve blocks without transactions and without last_commit: [time in ms, leader of round 0]",
+                "genesis_bin_sha3": h(&sha3(&genesis_to_bytes(&g4, 4))),
+                "state_root": h(&root4),
+                "genesis_block_hash": h(&c4.tip().header.hash()),
+                "blocks": run4,
+                "minted": c4.state.minted,
+                "gap": c4.state.v4.gap,
+                "turns": c4.state.v4.turns.iter().map(|(a, n)| json!([h(a), n.to_string()])).collect::<Vec<_>>(),
+                "state_root_after": h(&state_root(&c4.state)),
             },
         },
         "merkle_tree": {

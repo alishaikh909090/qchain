@@ -38,7 +38,7 @@ struct T {
 impl T {
     /// engine for validator `me` among `vals`; leader of round r is looked up, not chosen
     fn new(me: usize, vals: Vec<(Address, u64)>, prev: Hash) -> T {
-        let (e, a) = Engine::new(Some(addr(me)), 1, vals, prev);
+        let (e, a) = Engine::after(Some(addr(me)), 1, vals, prev);
         T {
             e,
             me: addr(me),
@@ -277,7 +277,7 @@ fn quorum_is_strictly_more_than_two_thirds() {
     // 3 validators of equal power: 2/3 is NOT enough (need all 3); 4: need 3
     let vals = equal(3);
     let prev = [7u8; 32];
-    let (mut e, _) = Engine::new(None, 1, vals, prev);
+    let (mut e, _) = Engine::after(None, 1, vals, prev);
     let a = hh("A", 0, 0);
     e.add_block(a, true);
     e.on_vote(VoteKind::Precommit, 0, addr(0), Some(a));
@@ -292,7 +292,7 @@ fn weighted_quorum_uses_stake_not_head_count() {
     // powers 10,10,10,60 (total 90): the big validator alone is exactly 2/3 = NOT enough;
     // big + one small is 70/90
     let vals = vec![(addr(0), 10), (addr(1), 10), (addr(2), 10), (addr(3), 60)];
-    let (mut e, _) = Engine::new(None, 1, vals, [1; 32]);
+    let (mut e, _) = Engine::after(None, 1, vals, [1; 32]);
     let a = hh("A", 0, 0);
     e.add_block(a, true);
     e.on_vote(VoteKind::Precommit, 0, addr(3), Some(a));
@@ -301,7 +301,7 @@ fn weighted_quorum_uses_stake_not_head_count() {
     assert_eq!(e.decided().map(|d| d.1), Some(a));
     // three small validators (30/90) are nowhere near a quorum
     let vals = vec![(addr(0), 10), (addr(1), 10), (addr(2), 10), (addr(3), 60)];
-    let (mut e, _) = Engine::new(None, 1, vals, [1; 32]);
+    let (mut e, _) = Engine::after(None, 1, vals, [1; 32]);
     e.add_block(a, true);
     for i in 0..3 {
         e.on_vote(VoteKind::Precommit, 0, addr(i), Some(a));
@@ -366,7 +366,7 @@ fn future_vote_memory_is_bounded() {
 fn leader_proposes_once_per_round_and_reuses_valid_block() {
     let vals = equal(4);
     let prev = prev_with_leader(&vals, 0);
-    let (mut e, a) = Engine::new(Some(addr(0)), 1, vals, prev);
+    let (mut e, a) = Engine::after(Some(addr(0)), 1, vals, prev);
     assert!(a.contains(&Action::Propose {
         round: 0,
         reuse: None
@@ -423,7 +423,7 @@ fn restart_keeps_lock_and_signed_votes() {
         }
         p
     };
-    let (e, _) = Engine::restore(Some(addr(0)), vals, prev, snap);
+    let (e, _) = Engine::restore_after(Some(addr(0)), vals, prev, snap);
     let mut t2 = T {
         e,
         me: addr(0),
@@ -446,13 +446,13 @@ fn restart_keeps_lock_and_signed_votes() {
 fn restarted_leader_does_not_propose_twice_in_a_round() {
     let vals = equal(4);
     let prev = prev_with_leader(&vals, 0);
-    let (e, a) = Engine::new(Some(addr(0)), 1, vals.clone(), prev);
+    let (e, a) = Engine::after(Some(addr(0)), 1, vals.clone(), prev);
     assert!(
         a.iter()
             .any(|x| matches!(x, Action::Propose { round: 0, .. }))
     );
     let snap = e.snapshot();
-    let (_, a2) = Engine::restore(Some(addr(0)), vals, prev, snap);
+    let (_, a2) = Engine::restore_after(Some(addr(0)), vals, prev, snap);
     assert!(!a2.iter().any(|x| matches!(x, Action::Propose { .. })));
 }
 
@@ -466,8 +466,9 @@ fn restarted_leader_that_only_waited_still_proposes() {
             .filter(|x| matches!(x, Action::Propose { .. }))
             .count()
     };
-    let restore = |e: &Engine| Engine::restore(Some(addr(0)), vals.clone(), prev, e.snapshot());
-    let (mut e, _) = Engine::new(Some(addr(0)), 1, vals.clone(), prev);
+    let restore =
+        |e: &Engine| Engine::restore_after(Some(addr(0)), vals.clone(), prev, e.snapshot());
+    let (mut e, _) = Engine::after(Some(addr(0)), 1, vals.clone(), prev);
     e.wait_to_propose(3); // not the round we are in: means nothing
     assert_eq!(turns(&restore(&e).1), 0);
     e.wait_to_propose(0);
@@ -486,9 +487,9 @@ fn restarted_leader_that_only_waited_still_proposes() {
     assert_eq!(e.step(), Step::Prevote);
     assert_eq!(turns(&restore(&e).1), 0);
     // who is not the leader gets no turn by a restart
-    let (mut f, _) = Engine::new(Some(addr(1)), 1, vals.clone(), prev);
+    let (mut f, _) = Engine::after(Some(addr(1)), 1, vals.clone(), prev);
     f.wait_to_propose(0);
-    let (_, a) = Engine::restore(Some(addr(1)), vals.clone(), prev, f.snapshot());
+    let (_, a) = Engine::restore_after(Some(addr(1)), vals.clone(), prev, f.snapshot());
     assert_eq!(turns(&a), 0);
 }
 
@@ -614,7 +615,7 @@ impl Sim {
                 s.nodes.push(None);
                 continue;
             }
-            let (e, acts) = Engine::new(Some(vals[i].0), 1, vals.clone(), prev);
+            let (e, acts) = Engine::after(Some(vals[i].0), 1, vals.clone(), prev);
             let saved = e.snapshot();
             s.nodes.push(Some(Honest {
                 addr: vals[i].0,
@@ -926,7 +927,7 @@ impl Sim {
         let prev = self.prev;
         let n = self.nodes[i].as_mut().unwrap();
         n.life += 1;
-        let (mut e, mut acts) = Engine::restore(Some(n.addr), vals, prev, n.saved.clone());
+        let (mut e, mut acts) = Engine::restore_after(Some(n.addr), vals, prev, n.saved.clone());
         for (h, v) in n.known.clone() {
             acts.extend(e.add_block(h, v));
         }

@@ -8,13 +8,14 @@ import hashlib,json,os,subprocess,urllib.request
 from playwright.sync_api import sync_playwright
 A=os.environ.get("API","http://127.0.0.1:8590"); S=os.environ.get("SHOTS"); D=os.environ["DIR"]; B=os.environ["B"]; NODE=os.environ.get("NODE","127.0.0.1:9590"); T=["--dir",D,"--node",NODE]
 def api(p,body=None): return json.load(urllib.request.urlopen(urllib.request.Request(A+"/api/"+p,data=body and json.dumps(body).encode())))
+C=api("status")["coin"]
 def cli(*a):
     r=subprocess.run([B,*a],capture_output=True,text=True); assert r.returncode==0 and "FAILED" not in r.stdout and "rejected" not in r.stdout,r.stdout+r.stderr
 W=lambda n: next(l.split()[2] for l in open(D+"/init.txt") if l.startswith("wallet "+n))
 N=lambda n: open(f"{D}/contracts/{n}").read().strip()
 RUPI,CTR,TRAP,OLD=map(N,("rupi","ctr","trap","qtk")); DAVE=W("dave")
 view=lambda c,m,i="": bytes.fromhex(api("view",{"contract":c,"method":m,"input":i})["return"])
-coins=lambda a: api("account/"+a)["balance"]
+def coins(a): n=api("account/"+a)["balance"]/C; return int(n) if n==int(n) else n
 rupi=lambda a: int.from_bytes(view(RUPI,"balance_of",a),"little")
 with sync_playwright() as pw:
     br=pw.chromium.launch(executable_path="/usr/bin/google-chrome",args=["--no-sandbox"]); errs=[]
@@ -66,7 +67,7 @@ with sync_playwright() as pw:
     until(c,card+"===1"); assert "12.5 RUPI" in c.inner_text("#g-open"); go(c,"[data-do=approve]","12.5 RUPI",RUPI); until(c,"!!document.querySelector('[data-do=execute]')"); m=go(c,"[data-do=execute]","12.5 RUPI"); assert "Paid 12.5 RUPI" in m,m; assert (rupi(DAVE)-r0,rupi(G))==(1250,8750); print("paid 12.5 tokens")
     # what a shared wallet pays is in the receiver's list, with its name
     a.select_option("#g-what",""); a.fill("#g-to",PB); a.fill("#g-amt","33"); go(a,"#b-g-pay","33 coins",PB); until(c,card+"===1"); go(c,"[data-do=approve]","33 coins"); until(c,"!!document.querySelector('[data-do=execute]')"); go(c,"[data-do=execute]","33 coins")
-    until(b,"document.getElementById('hist').textContent.includes('+33')"); t=b.inner_text("#hist"); assert "from Family" in t.split("+33")[0],t; x=api("account/"+PB+"/contract-payments"); assert x["from_block"]==1 and [(p["from"],p["to"],p["amount"]) for p in x["payments"]]==[(G,PB,33)]; assert api("tx/"+x["payments"][0]["tx"])["receipt"]["sent"]==[{"from":G,"to":PB,"amount":33}]; print("the receiver sees it")
+    until(b,"document.getElementById('hist').textContent.includes('+33')"); t=b.inner_text("#hist"); assert "from Family" in t.split("+33")[0],t; x=api("account/"+PB+"/contract-payments"); assert x["from_block"]==1 and [(p["from"],p["to"],p["amount"]) for p in x["payments"]]==[(G,PB,33*C)]; assert api("tx/"+x["payments"][0]["tx"])["receipt"]["sent"]==[{"from":G,"to":PB,"amount":33*C}]; print("the receiver sees it")
     # a yes taken back
     a.select_option("#g-what",""); a.fill("#g-to",DAVE); a.fill("#g-amt","7"); go(a,"#b-g-pay","7 coins"); until(a,card+"===1"); go(a,"[data-do=revoke]","removes it"); until(a,card+"===0")
     # a node that lies to ben: it shows another receiver than the chain has

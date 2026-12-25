@@ -1,6 +1,6 @@
 # Proposal: a gas price for reading state (protocol 4)
 
-Status: **proposal, nothing of it is implemented.** Gas prices are consensus rules, so this needs a new protocol
+Status: **in the draft of protocol 4 since v0.29.0** (PROTOCOL_SPEC §17.6), measured there: BENCHMARKS.md. What follows is the proposal as it was. Gas prices are consensus rules, so this needs a new protocol
 version, and that means a new chain. Chains of protocols 1 to 3 keep their rules. It answers AUDIT_PREP O26.
 
 ## The problem

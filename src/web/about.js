@@ -2,7 +2,7 @@
 // wallet. All of it is the contract's own claim, so every name and text is escaped, and pages say whose words they are.
 const About = (() => {
   const SIZE = {u8: 1, u64: 8, coins: 8, block: 8, address: 32, hash: 32};
-  const HINT = {u8: 'a number up to 255', u64: 'a whole number', coins: 'a whole number of coins', block: 'the number of a block', address: '64 characters', hash: '64 characters', text: 'text', bytes: 'hex'};
+  const HINT = {u8: 'a number up to 255', u64: 'a whole number', get coins() { return MONEY.decimals ? 'a number of coins' : 'a whole number of coins'; }, block: 'the number of a block', address: '64 characters', hash: '64 characters', text: 'text', bytes: 'hex'};
   const plain = (name) => { const s = name.replace(/_/g, ' '); return s[0].toUpperCase() + s.slice(1); };
   const hexOf = (b) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
   const le = (n, bytes) => Array.from({length: bytes}, (_, i) => Number(n >> BigInt(8 * i) & 255n).toString(16).padStart(2, '0')).join('');
@@ -20,7 +20,7 @@ const About = (() => {
       if (!/^[0-9a-f]{64}$/.test(h)) throw bad('it needs 64 characters, 0 to 9 and a to f.');
       return h;
     }
-    const d = s.replace(/[, ]/g, '');
+    const d = f.type === 'coins' ? String(unitsOf(s) ?? '') : s.replace(/[, ]/g, '');
     if (!/^[0-9]{1,20}$/.test(d) || BigInt(d) >= 1n << BigInt(8 * SIZE[f.type])) throw bad(`write ${HINT[f.type]}.`);
     return le(BigInt(d), SIZE[f.type]);
   }
@@ -54,7 +54,7 @@ const About = (() => {
     if (v.type === 'hash' || v.type === 'bytes') return v.value ? `<span class="mono break">${esc(v.value)}</span>` : '<span class="muted">nothing</span>';
     if (v.type === 'text') return v.value ? `“${esc(v.value.replace(HIDDEN, '\ufffd'))}”` : '<span class="muted">nothing</span>';
     if (v.type === 'block' && block && v.value !== '0') return block(v.value);
-    return units(v.value, 0) + (v.type === 'coins' ? (v.value === '1' ? ' coin' : ' coins') : '');
+    return v.type === 'coins' ? inCoins(v.value) : units(v.value, 0);
   }
   /** Rows [name, html], values of the same name together. Null if the bytes do not fit. */
   function rows(fields, hex, how) {

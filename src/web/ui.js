@@ -8,6 +8,21 @@ const units = (n, decimals) => {
   const s = String(n).padStart((decimals || 0) + 1, '0'), at = s.length - (decimals || 0), rest = s.slice(at).replace(/0+$/, '');
   return s.slice(0, at).replace(/\B(?=(\d{3})+$)/g, ',') + (rest ? '.' + rest : '');
 };
+/** How this chain counts: `coin` units are one coin (up to protocol 3 a unit is a coin). The API speaks in units, people in coins. */
+const MONEY = {coin: 1, decimals: 0, min_fee: 1, gas_per_unit: 1000000};
+const setMoney = (status) => { for (const k in MONEY) if (status[k] !== undefined) MONEY[k] = status[k]; };
+const money = (n) => units(n, MONEY.decimals);
+const coinWord = (n) => Number(n) === MONEY.coin ? 'coin' : 'coins';
+const inCoins = (n) => `${money(n)} ${coinWord(n)}`;
+/** What somebody typed, in units; null if it is no amount. Nothing is rounded. */
+function unitsOf(text) {
+  const m = /^(\d*)(?:\.(\d*))?$/.exec(text.replace(/[, ]/g, '')), rest = m && (m[2] || '').replace(/0+$/, '');
+  if (!m || !(m[1] || m[2]) || rest.length > MONEY.decimals) return null;
+  const n = Number((m[1] || '0') + rest.padEnd(MONEY.decimals, '0'));
+  return Number.isSafeInteger(n) ? n : null;
+}
+/** What `gas` costs. */
+const gasFee = (gas) => Math.max(MONEY.min_fee, Math.ceil(gas / MONEY.gas_per_unit));
 /** What to call a token. Anyone can give a contract any name, so its address always stands near it. */
 const tokenName = (t) => (t && (t.symbol || t.name)) || 'Unnamed token';
 const NOBODY = '0'.repeat(64);

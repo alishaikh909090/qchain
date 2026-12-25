@@ -1,4 +1,4 @@
-# Benchmarks (v0.19.2 – v0.28.1)
+# Benchmarks (v0.19.2 – v0.29.0)
 
 Every number here was measured and the raw output is kept next to this file. None of it is a claim about
 a network of separate machines: **all four validators and the load client ran on one 2-vCPU machine**, so
@@ -743,6 +743,42 @@ machine. Synthetic accounts, uniformly random. The node does not use this code y
 - Not measured: a node's memory with this storage (the figure of the 10M run includes the load's larger
   cache); reopening after a kill; other disks; Windows. A first 10M run with a 256 MiB load cache was
   stopped by its 90-minute limit before any block was timed.
+
+## The draft of protocol 4 (v0.29.0)
+
+Cloud workspace, 2 cores. Not measured on the laptop yet (`windows/gas-benchmark.bat` measures both protocols).
+
+**A block with nothing but reads of storage**, 100 M gas, state on disk as with `--low-memory`, file in the page cache (`full_block_of_reads`). Each reads as many random entries as its gas buys and asks to see one byte of each:
+
+| Entries | Protocol 3: in memory / from disk / again | Protocol 4: in memory / from disk / again |
+|---|---|---|
+| 1,000,000 of 32 bytes | 0.29 s / **2.9 s** / 1.2 s | 0.16 s / **0.46 s** / 0.05 s |
+| 20,000 of 16 kB | 0.10 s / **4.0 s** / 3.9 s | 0.01 s / **0.21 s** / 0.18 s |
+
+A leader has 3 s for its proposal, so under protocol 3 such blocks can cost validators with their state on disk their rounds, and under protocol 4 not on this machine.
+
+**Time for each unit of gas** (`gas_benchmark`, two runs):
+
+| Slowest cases | Protocol 3 | Protocol 4 |
+|---|---|---|
+| a loop of `call_indirect` | 1.69 ns | 1.24 ns |
+| a loop of `call` | 1.41 to 1.44 ns | 1.10 ns |
+| `memory.copy` of 64 kB | 1.35 to 1.37 ns | 1.33 ns |
+| a contract compiled for the first time | 1.22 ns | 0.62 ns |
+| **the slowest full block** | 0.17 s | 0.13 s |
+
+**More validators** (`tests/validators_bench.py`, a minute each, empty blocks, everybody connected to everybody; protocols 3 and 4 give the same within a few percent). All of them ran on these two cores, so the time for a block shows the machine, and
+bytes and processor time are what each validator would need on its own:
+
+| Validators | Sent by each, for each block | At a block a second | On a quiet chain (30 s) | Processor time of each, for each block | A block | Seconds for a block here |
+|---|---|---|---|---|---|---|
+| 4 | 0.17 MB | 1.4 Mbit/s | 0.5 GB a day | 8 ms | 27 kB | 1.0 |
+| 10 | 1.4 MB | 11 Mbit/s | 4 GB a day | 28 ms | 67 kB | 1.1 |
+| 20 | 5.8 MB | 46 Mbit/s | 17 GB a day | 81 ms | 134 kB | 1.6 to 1.7 |
+| 30 | 11 MB | 88 Mbit/s | 32 GB a day | 138 ms | 201 kB | 2.7 |
+
+What grows is the passing on of votes: each node sends every vote once to every peer, whether the peer has it or not. Sending only its own two votes to 29 peers would be 0.2 MB. That is how nodes talk and no rule, so
+it can be changed on running chains (AUDIT_PREP O17).
 
 ## Earlier measurements (other machines)
 

@@ -7,7 +7,7 @@ WebAssembly, deployed with one transaction and called with others. Testnet softw
 ## What a contract can do
 
 - keep key-value storage (keys up to 128 bytes, values up to 16 KiB);
-- see who called it, the coins sent with the call, its own balance and the block height;
+- see who called it, the coins sent with the call, its own balance and the block height (on a chain of protocol 4 also the time);
 - pay out its own coins (`transfer`);
 - return bytes to the caller and record events in the transaction's receipt;
 - stop with an error (`abort`), which undoes everything the call did.
@@ -47,6 +47,26 @@ Roughly: one WebAssembly instruction is one unit of gas (calls 3, indirect calls
 deploy costs 100,000 plus 100 per byte of code; a storage write costs 20,000 plus 100 per byte of key
 and value. All costs are in `src/vm.rs`. The example counter's `increment` uses about 65,000 gas, a token
 transfer about 160,000. Small contracts are cheaper to call.
+
+**What a call would cost** can be asked for free: `POST /api/try` with `{"contract", "method", "input": "<hex>", "caller", "amount"}` runs the call on a copy of the state and answers whether it
+works, why not, and how much gas it used. Nothing is kept, and it promises nothing about later. The wallet does it before every call.
+
+## The draft of protocol 4
+
+`qchain init --protocol 4` makes a chain with the rules that are planned for the public testnet (docs/PROTOCOL_SPEC.md §17). They can still change. The contracts here run on both, from the same
+files. What is different for a contract:
+
+| | Protocol 3 | Protocol 4 (draft) |
+|---|---|---|
+| Coins in `value()`, `balance()`, `transfer`, arguments | whole coins | millionths of a coin (`--arg coins:2.5` on the command line writes them) |
+| `qchain_sdk::time()` | no; a contract that uses it cannot be deployed | seconds since 1970, chosen by the block's maker within about 15 s |
+| After a failed `call` | only that it failed | `qchain_sdk::call_error()` says why, in the other contract's words |
+| Reading storage | 2,000, and 1 for each byte copied | 12,000, and 2 for each byte stored |
+| Calling a contract | 16 for each byte of its code | 32 |
+| `call` / `call_indirect` inside a contract | 3 / 6 | 6 / 12 |
+| A token transfer | about 200,000 gas for 1 coin | about 410,000 gas; the wallet pays about 0.5 coins, since parts of a million cost parts of a coin |
+
+`qchain::local::Local::with_protocol(4)` is the same for tests without a network; `wait(seconds)` lets time go by.
 
 ## Writing one
 

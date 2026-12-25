@@ -14,6 +14,8 @@
 //!   GET  /api/token/<hex>[?holder=<hex>]     one token: name, symbol, decimals, supply, who can make more
 //!   GET  /api/token/<hex>/transfers          movements of the token, newest first
 //!   GET  /api/genesis         genesis.bin (for new nodes joining)
+//!   POST /api/view            body: {contract, method, input?, caller?}: ask a contract, free
+//!   POST /api/try             the same and {amount?}: what a call would do now, and how much gas it uses; nothing is kept
 //!   POST /api/faucet          body: hex address -> test coins (rate-limited)
 //!   POST /api/tx              body: hex of a signed transaction (what the browser wallet sends)
 //!   GET  /wallet              the browser wallet
@@ -114,6 +116,8 @@ pub enum ApiReq {
         method: String,
         input: Vec<u8>,
         caller: Address,
+        /// Some: a trial of a call that sends so many units along (`POST /api/try`)
+        trial: Option<u64>,
     },
 }
 
@@ -372,11 +376,11 @@ fn route(
         (Get, ["api", "contract", a]) => parse_addr(a)
             .map(ApiReq::Contract)
             .ok_or_else(|| err(400, "bad address (64 hex chars)")),
-        (Post, ["api", "view"]) => {
+        (Post, ["api", what @ ("view" | "try")]) => {
             let v: serde_json::Value = serde_json::from_str(&body).map_err(|_| {
                 err(
                     400,
-                    "body must be JSON: {contract, method, input?, caller?}",
+                    "body must be JSON: {contract, method, input?, caller?}, for a trial also {amount?}",
                 )
             })?;
             let field = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("");
@@ -391,11 +395,16 @@ fn route(
             } else {
                 parse_addr(field("caller")).ok_or_else(|| err(400, "bad caller address"))?
             };
+            let amount = match v.get("amount") {
+                None => 0,
+                Some(a) => (a.as_u64()).ok_or_else(|| err(400, "amount must be a number"))?,
+            };
             Ok(ApiReq::View {
                 contract,
                 method: field("method").to_string(),
                 input,
                 caller,
+                trial: (*what == "try").then_some(amount),
             })
         }
         (Post, ["api", "faucet"]) => {

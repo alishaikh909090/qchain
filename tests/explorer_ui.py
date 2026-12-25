@@ -9,11 +9,12 @@ among its first 60 blocks; python playwright, google-chrome."""
 import json,os,urllib.request
 from playwright.sync_api import sync_playwright
 A=os.environ.get("API","http://127.0.0.1:8080"); S=os.environ.get("SHOTS"); api=lambda p: json.load(urllib.request.urlopen(A+"/api/"+p))
+C=api("status")["coin"]
 kinds={}; big=None; hostile=[]
 for h in range(1,min(60,api("status")["height"])+1):
     b=api(f"block/{h}"); big=h if b["txs"]>60 else big
     for t in b["transactions"]:
-        if t["kind"]["type"]=="transfer" and t["kind"]["amount"]<100 and "transfer" in kinds: continue
+        if t["kind"]["type"]=="transfer" and t["kind"]["amount"]<100*C and "transfer" in kinds: continue
         kinds[t["kind"]["type"]]=t
         if "<" in str(t["kind"].get("method","")): hostile.append(t)
 assert big and {"transfer","call","deploy"}<=set(kinds),(big,list(kinds))
@@ -50,9 +51,9 @@ with sync_playwright() as pw:
     # a long list shows its beginning first
     p.goto(A+f"/#/block/{big}"); p.wait_for_timeout(600); assert p.locator("#page tbody tr").count()==50; p.click("#all"); assert p.locator("#page tbody tr").count()==api(f"block/{big}")["txs"]
     # a payment says what the node says; its stone leads to the address, and back
-    p.goto(A+"/#/tx/"+pay["id"]); p.wait_for_timeout(700); assert p.inner_text(".flow .mid b")==f"{pay['kind']['amount']:,}" and p.locator(".steps .y").count()==3
+    p.goto(A+"/#/tx/"+pay["id"]); p.wait_for_timeout(700); assert p.inner_text(".flow .mid b")==f"{pay['kind']['amount']//C:,}" and p.locator(".steps .y").count()==3
     p.click(".flow .end:last-child a"); until(p,"location.hash.startsWith('#/address/') && !!document.querySelector('#stage .worth')"); a=pay["kind"]["to"]; x=api("account/"+a); assert p.url.endswith(a)
-    want=x["balance"]+x["stake"]+sum(d["amount"] for d in x["delegations"])+sum(u["amount"] for u in x["unbonding"]); got=int(p.inner_text(".worth").split()[0].replace(",","")); assert abs(got-want)<=5000,(got,want)
+    want=x["balance"]+x["stake"]+sum(d["amount"] for d in x["delegations"])+sum(u["amount"] for u in x["unbonding"]); got=float(p.inner_text(".worth").split()[0].replace(",",""))*C; assert abs(got-want)<=5000*C,(got,want)
     p.go_back(); until(p,"document.querySelector('#stage h1')?.textContent==='Payment'")
     # search
     p.keyboard.press("/"); p.keyboard.type(str(big)); p.keyboard.press("Enter"); until(p,f"location.hash==='#/block/{big}'"); p.fill("#q",a); p.keyboard.press("Enter"); until(p,f"location.hash==='#/address/{a}'")

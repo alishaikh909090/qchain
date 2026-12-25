@@ -17,7 +17,9 @@ const isContract = (k) => ['deploy', 'call', 'upgrade', 'set_admin'].includes(k.
 const who = (a, sq) => `<span class="who">${mark(a, 24, sq)}${link(a)}</span>`;
 const blk = (h) => `<a href="#/block/${h}">${fmt(h)}</a>`;
 const txl = (id, n = 10, m = 6) => `<a class="mono" href="#/tx/${esc(id)}" title="${esc(id)}">${esc(short(id, n, m))}</a>`;
-const coins = (n) => `${fmt(n)} <span class="muted">${Number(n) === 1 ? 'coin' : 'coins'}</span>`;
+const coins = (n) => `${money(n)} <span class="muted">${coinWord(n)}</span>`;
+/** For totals, where parts of a coin say nothing. */
+const whole = (n) => fmt(Math.floor(n / MONEY.coin));
 const seconds = (ms) => ms ? (ms / 1000).toFixed(1) + ' s' : '–';
 const FINAL = '<span class="tag final" title="Signed by validators with more than two thirds of the stake. It cannot be reversed.">Final</span>';
 
@@ -25,7 +27,7 @@ const FINAL = '<span class="tag final" title="Signed by validators with more tha
 async function refreshTop() {
   try {
     const [s, blocks] = await Promise.all([api('/api/status'), api('/api/blocks?limit=26')]);
-    status = s; tip = blocks[0];
+    status = s; tip = blocks[0]; setMoney(s);
     $('net').textContent = 'testnet ' + s.chain_id;
     $('nav-faucet').hidden = !s.faucet;
     if (!tip) return;
@@ -61,7 +63,7 @@ function txRows(txs, me) {
     return `<div data-k="${esc(t.id)}">
     <span class="pair">${mark(t.from, 30)}${to ? mark(to, 30, isContract(t.kind)) : ''}</span>
     <div class="grow"><div><a href="#/tx/${esc(t.id)}">${esc(typeName(t.kind))}</a></div><div class="sub">${link(t.from, 6, 4)}${to ? ' to ' + link(to, 6, 4) : ''}</div></div>
-    <div class="amt">${amt !== null ? `<b>${sign(t, me)}${fmt(amt)}</b>` : ''}<div class="sub">${esc(ago(t.time))}</div></div></div>`;
+    <div class="amt">${amt !== null ? `<b>${sign(t, me)}${money(amt)}</b>` : ''}<div class="sub">${esc(ago(t.time))}</div></div></div>`;
   }).join('');
 }
 /** − for what an address paid, + for what it got */
@@ -75,7 +77,7 @@ function txTable(list, me, inBlock) {
     const amt = amountOf(t.kind), to = toOf(t.kind), here = '<span class="muted">this address</span>';
     return `<tr data-k="${esc(t.id)}"><td>${txl(t.id, 8, 4)}</td><td>${esc(typeName(t.kind))}</td><td>${t.from === me ? here : who(t.from)}</td>
       <td>${to ? (to === me ? here : who(to, isContract(t.kind))) : '<span class="muted">–</span>'}</td>
-      <td class="num">${amt !== null ? sign(t, me) + fmt(amt) : '–'}</td>${inBlock ? '' : `<td class="num opt">${blk(t.height)}</td><td class="num muted opt">${esc(ago(t.time))}</td>`}</tr>`;
+      <td class="num">${amt !== null ? sign(t, me) + money(amt) : '–'}</td>${inBlock ? '' : `<td class="num opt">${blk(t.height)}</td><td class="num muted opt">${esc(ago(t.time))}</td>`}</tr>`;
   }).join('')}</tbody></table></div>`;
 }
 const pager = (l) => `<div class="pager">${l.map(([text, href]) => `<a class="btn small" ${href ? `href="${href}"` : 'aria-disabled="true"'}>${text}</a>`).join('')}</div>`;
@@ -102,8 +104,8 @@ const pages = {
       <div><dt>Time per block</dt><dd>${seconds(s.avg_block_ms)}<small>middle of the last 100</small></dd></div>
       <div><dt>Transactions</dt><dd>${fmt(s.total_txs)}<small>${fmt(s.mempool)} waiting now</small></dd></div>
       <div><dt>Validators</dt><dd>${fmt(s.validators)}<small>${v.validators.length} ever registered</small></dd></div>
-      <div><dt>Coins staked</dt><dd>${fmt(s.total_stake)}<small>${s.supply ? (100 * s.total_stake / s.supply).toFixed(1) : 0}% of all coins</small></dd></div>
-      <div><dt>All coins</dt><dd>${fmt(s.supply)}<small>${fmt(s.minted)} earned by validators</small></dd></div>
+      <div><dt>Coins staked</dt><dd>${whole(s.total_stake)}<small>${s.supply ? (100 * s.total_stake / s.supply).toFixed(1) : 0}% of all coins</small></dd></div>
+      <div><dt>All coins</dt><dd>${whole(s.supply)}<small>${whole(s.minted)} earned by validators</small></dd></div>
     </dl>
     <div class="two">
       <section class="panel"><header><h2>Transactions</h2><a href="#/txs">See all</a></header><div class="rows">${txRows(txs)}</div></section>
@@ -134,21 +136,21 @@ const pages = {
     const list = v.validators.slice().sort((a, b) => b.stake - a.stake || (a.address < b.address ? -1 : 1));
     const turns = recent.filter((b) => b.height).reverse();
     const share = list.filter((x) => x.power_pct > 0);
-    return {stage: `<div class="stage"><div class="grow"><h1>Validators</h1><p>They take turns proposing blocks. A block is final when validators with more than two thirds of the ${fmt(v.total_stake)} staked coins have signed it.</p></div>
+    return {stage: `<div class="stage"><div class="grow"><h1>Validators</h1><p>They take turns proposing blocks. A block is final when validators with more than two thirds of the ${money(v.total_stake)} staked coins have signed it.</p></div>
       ${share.length ? `<div class="votes"><div class="shares">${share.map((x) => `<a href="#/address/${esc(x.address)}" style="flex:${x.power_pct} 1 0" title="${esc(names[x.address] || x.address)}: ${x.power_pct.toFixed(1)}% of the votes"${x.power_pct < 7 ? ' class="thin"' : ''}>${mark(x.address, 28)}<span>${esc(names[x.address] || short(x.address))}</span></a>`).join('')}</div><div class="need">needed for a final block</div></div>` : ''}</div>`,
     html: `<section class="panel"><div class="scroll"><table>
       <thead><tr><th scope="col">Validator</th><th scope="col">State</th><th scope="col">Share of votes</th><th scope="col" class="num">Staked</th><th scope="col" class="num opt">From others</th><th scope="col" class="num opt">Commission</th><th scope="col" class="opt">Whose turn it was, last ${turns.length} blocks</th><th scope="col" class="num">Missed</th></tr></thead>
       <tbody>${list.map((x) => `<tr><td>${who(x.address)}</td><td>${stateTag(x.status)}</td>
         <td><span class="who"><span class="meter"><i style="width:${Math.min(100, x.power_pct).toFixed(1)}%"></i></span>${x.power_pct.toFixed(1)}%</span></td>
-        <td class="num">${fmt(x.stake)}</td><td class="num opt">${x.delegated ? fmt(x.delegated) : '–'}</td><td class="num opt">${(x.commission_bps / 100).toFixed(0)}%</td>
+        <td class="num">${money(x.stake)}</td><td class="num opt">${x.delegated ? money(x.delegated) : '–'}</td><td class="num opt">${(x.commission_bps / 100).toFixed(0)}%</td>
         <td class="opt"><span class="turns" title="Proposed ${fmt(x.proposed_recent || 0)} of the last ${fmt(v.recent_window || 0)} blocks">${turns.map((b) => `<i${b.proposer === x.address ? ' class="y"' : ''}></i>`).join('')}</span></td><td class="num">${fmt(x.missed)}</td></tr>`).join('')}</tbody>
     </table></div></section>
     ${v.delegations && v.delegations.length ? `<section class="panel"><header><h2>Delegations</h2></header><div class="scroll"><table>
       <thead><tr><th scope="col">From</th><th scope="col">To validator</th><th scope="col" class="num">Coins</th></tr></thead>
-      <tbody>${v.delegations.map((d) => `<tr><td>${who(d.delegator)}</td><td>${who(d.validator)}</td><td class="num">${fmt(d.amount)}</td></tr>`).join('')}</tbody></table></div></section>` : ''}
+      <tbody>${v.delegations.map((d) => `<tr><td>${who(d.delegator)}</td><td>${who(d.validator)}</td><td class="num">${money(d.amount)}</td></tr>`).join('')}</tbody></table></div></section>` : ''}
     ${v.unbonding && v.unbonding.length ? `<section class="panel"><header><h2>Coins on their way back</h2></header><div class="scroll"><table>
       <thead><tr><th scope="col">Owner</th><th scope="col" class="num">Coins</th><th scope="col" class="num">Free at block</th></tr></thead>
-      <tbody>${v.unbonding.map((u) => `<tr><td>${who(u.owner)}</td><td class="num">${fmt(u.amount)}</td><td class="num">${blk(u.release)}</td></tr>`).join('')}</tbody></table></div></section>` : ''}`};
+      <tbody>${v.unbonding.map((u) => `<tr><td>${who(u.owner)}</td><td class="num">${money(u.amount)}</td><td class="num">${blk(u.release)}</td></tr>`).join('')}</tbody></table></div></section>` : ''}`};
   },
 
   async block(q, h) {
@@ -182,7 +184,7 @@ const pages = {
     const side = (label, a, sq) => `<div class="end">${mark(a, 132, sq)}<div><span>${label}</span>${link(a, 10, 8)}</div></div>`;
     const label = k.type === 'delegate' || k.type === 'undelegate' || k.type === 'claim_rewards' ? 'Validator' : k.offender ? 'Offender' : isContract(k) ? 'Contract' : 'To';
     return {stage: `<div class="stage"><div class="grow"><h1>${pay ? 'Token payment' : esc(typeName(k))}</h1><p class="full mono">${esc(t.id)}${copyBtn(t.id)}</p></div>
-      <div class="flow">${side('From', t.from)}<div class="mid"><b>${pay ? units(pay.amount, tok.decimals) : amt !== null ? fmt(amt) : esc(k.type === 'call' ? k.method : TYPES[k.type] || k.type)}</b><span class="muted">${pay ? `<a href="#/address/${esc(pay.token)}">${esc(tokenName(tok))}</a>` : amt !== null ? (Number(amt) === 1 ? 'coin' : 'coins') : 'no coins moved'}</span><div class="arrow"></div></div>${to ? side(label, to, isContract(k)) : '<div class="end muted">no other address</div>'}</div>
+      <div class="flow">${side('From', t.from)}<div class="mid"><b>${pay ? units(pay.amount, tok.decimals) : amt !== null ? money(amt) : esc(k.type === 'call' ? k.method : TYPES[k.type] || k.type)}</b><span class="muted">${pay ? `<a href="#/address/${esc(pay.token)}">${esc(tokenName(tok))}</a>` : amt !== null ? coinWord(amt) : 'no coins moved'}</span><div class="arrow"></div></div>${to ? side(label, to, isContract(k)) : '<div class="end muted">no other address</div>'}</div>
       <ul class="steps">
         <li class="y"><b>Signed</b>ML-DSA-65, ${fmt(t.sig_bytes)} bytes</li>
         ${t.pending ? '<li><b>Waiting</b>for the next block</li><li><b>Not final yet</b></li>'
@@ -214,8 +216,8 @@ const pages = {
     const all = acc.balance + acc.stake + given + back;
     const parts = [['Free to spend', acc.balance, 'var(--go)'], ['Own stake', acc.stake, '#1fa396'], ['Delegated', given, '#5aa9e6'], ['On their way back', back, '#a88bd8']].filter((x) => x[1]);
     return {stage: `<div class="stage">${mark(a, 196, !!con)}<div class="grow"><h1>${names[a] ? esc(names[a]) : tok ? esc(tokenName(tok)) : safe ? 'Shared wallet' : con ? 'Contract' : 'Address'} ${isVal ? stateTag(acc.validator_status) : ''}</h1><p class="full mono">${esc(a)}${copyBtn(a)}</p>
-      ${tok ? `<p>${tok.symbol && tok.name ? esc(tok.name) + '. ' : ''}A token. Anyone can give a token any name: what counts is the address above.</p>` : con && !all ? '<p>It holds no coins.</p>' : `<div class="worth">${fmt(all)} <span class="muted">${all === 1 ? 'coin' : 'coins'}</span></div>`}</div></div>`,
-    html: `${parts.length > 1 ? `<section class="panel"><header><h2>Where the coins are</h2></header><div class="what" aria-hidden="true">${parts.map(([, x, c]) => `<i style="flex:${x} 1 0;background:${c}"></i>`).join('')}</div><div class="parts">${parts.map(([k, x, c]) => `<div style="--c:${c}"><span>${k}</span><b>${fmt(x)}</b></div>`).join('')}</div>
+      ${tok ? `<p>${tok.symbol && tok.name ? esc(tok.name) + '. ' : ''}A token. Anyone can give a token any name: what counts is the address above.</p>` : con && !all ? '<p>It holds no coins.</p>' : `<div class="worth">${money(all)} <span class="muted">${coinWord(all)}</span></div>`}</div></div>`,
+    html: `${parts.length > 1 ? `<section class="panel"><header><h2>Where the coins are</h2></header><div class="what" aria-hidden="true">${parts.map(([, x, c]) => `<i style="flex:${x} 1 0;background:${c}"></i>`).join('')}</div><div class="parts">${parts.map(([k, x, c]) => `<div style="--c:${c}"><span>${k}</span><b>${money(x)}</b></div>`).join('')}</div>
       ${acc.delegations.length || acc.unbonding.length ? kv([
         acc.delegations.length && ['Delegated', acc.delegations.map((d) => `<div>${coins(d.amount)} to ${who(d.validator)}</div>`).join('')],
         acc.unbonding.length && ['On their way back', acc.unbonding.map((u) => `<div>${coins(u.amount)}, free at block ${blk(u.release)}</div>`).join('')]]) : ''}</section>` : ''}
@@ -234,7 +236,7 @@ const pages = {
 
   async faucet() {
     if (!status || !status.faucet) return {stage: head('Free test coins', 'This node gives none.'), html: ''};
-    return {stage: head('Free test coins', `${fmt(status.faucet.amount)} coins for trying things out. They have no value. No address yet? <a href="/wallet">Make one in the wallet</a>: the key is made in your browser and stays there.`), html: `<section class="panel"><form class="ask" id="fa" style="grid-template-columns:1fr auto;border-top:0"><input id="fa-a" name="address" placeholder="Your address, 64 characters" spellcheck="false" autocomplete="off" aria-label="Your address"><button class="btn go">Send me ${fmt(status.faucet.amount)} coins</button></form><div class="answer" id="fa-out" role="status"></div></section>`};
+    return {stage: head('Free test coins', `${money(status.faucet.amount)} coins for trying things out. They have no value. No address yet? <a href="/wallet">Make one in the wallet</a>: the key is made in your browser and stays there.`), html: `<section class="panel"><form class="ask" id="fa" style="grid-template-columns:1fr auto;border-top:0"><input id="fa-a" name="address" placeholder="Your address, 64 characters" spellcheck="false" autocomplete="off" aria-label="Your address"><button class="btn go">Send me ${money(status.faucet.amount)} coins</button></form><div class="answer" id="fa-out" role="status"></div></section>`};
   },
 };
 
@@ -249,7 +251,7 @@ async function tokensIn(list) {
 const tokenLink = (a, t) => `<a href="#/address/${esc(a)}" title="${esc(a)}">${esc(t && (t.symbol || t.name) ? tokenName(t) : short(a, 6, 4))}</a>`;
 function moveTable(list, known, me) {
   const end = (a, none) => a === NOBODY ? `<span class="muted">${none}</span>` : a === me ? '<span class="muted">this address</span>' : who(a);
-  const much = (m) => { if (!m.token) return `${me ? (m.from === me ? '−' : '+') : ''}${fmt(m.amount)}`; const t = known[m.token]; return `${me && m.from !== m.to ? (m.from === me ? '−' : '+') : ''}${units(m.amount, t && t.decimals)} ${tokenLink(m.token, t)}`; };
+  const much = (m) => { if (!m.token) return `${me ? (m.from === me ? '−' : '+') : ''}${money(m.amount)}`; const t = known[m.token]; return `${me && m.from !== m.to ? (m.from === me ? '−' : '+') : ''}${units(m.amount, t && t.decimals)} ${tokenLink(m.token, t)}`; };
   const from = 'newly made', to = 'destroyed', when = list[0].time !== undefined;
   if (phone.matches) return `<div class="rows">${list.map((m) => `<div><span class="pair">${mark(m.from === NOBODY ? m.token : m.from, 30, m.from === NOBODY)}${m.to === NOBODY ? '' : mark(m.to, 30)}</span><div class="grow"><div>${much(m)}</div><div class="sub">${m.from === NOBODY ? from : link(m.from, 6, 4)} to ${m.to === NOBODY ? to : link(m.to, 6, 4)}</div></div>${when ? `<div class="amt"><div class="sub"><a href="#/tx/${esc(m.tx)}">${esc(ago(m.time))}</a></div></div>` : ''}</div>`).join('')}</div>`;
   return `<div class="scroll"><table><thead><tr>${when ? '<th scope="col">Transaction</th>' : ''}<th scope="col">From</th><th scope="col">To</th><th scope="col" class="num">${list[0].token ? 'Tokens' : 'Coins'}</th>${when ? '<th scope="col" class="num opt">Block</th><th scope="col" class="num opt">When</th>' : ''}</tr></thead>
@@ -353,6 +355,8 @@ async function route() {
   const asked = $('q').value; // what is typed from here on belongs to the visitor, not to the page that is being fetched
   let got;
   try {
+    if (!status) await refreshTop(); // it says how many units a coin has: without it every amount would be wrong
+    if (!status) throw new Error('This node does not answer');
     got = page ? await page(new URLSearchParams(qs || ''), parts[1]) : {stage: head('There is no such page', '<a href="#/">Go to the start</a>'), html: ''};
   } catch (e) {
     got = {stage: head('Not found', `${esc(sentence(e.message))} <a href="#/">Go to the start</a>`), html: ''};

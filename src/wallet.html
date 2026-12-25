@@ -278,13 +278,13 @@ dialog form{display:grid;gap:18px;padding:26px}
       <div class="stack hide" id="t-deleg" role="tabpanel" aria-labelledby="tab-deleg">
         <p>Lend coins to a validator and get a share of what it earns. You need no server. If the validator cheats, you lose a part with it, so choose one you trust.</p>
         <fieldset class="vals"><legend>Which validator?</legend><div id="d-val" style="display:grid;gap:8px"></div></fieldset>
-        <label>How many coins?<input id="d-amt" name="d-amt" inputmode="numeric" autocomplete="off" placeholder="0"><span class="hint">At least 1,000 for each validator.</span></label>
+        <label>How many coins?<input id="d-amt" name="d-amt" inputmode="decimal" autocomplete="off" placeholder="0"><span class="hint">At least 1,000 for each validator.</span></label>
         <div class="btns"><button class="btn go" id="b-deleg">Delegate</button><button class="btn" id="b-undeleg">Take back</button><button class="btn" id="b-claim">Collect earnings</button></div>
       </div>
 
       <div class="stack hide" id="t-stake" role="tabpanel" aria-labelledby="tab-stake">
         <p>For people who run a qchain node all day with this wallet's key. The coins stand as a deposit: cheating costs all of it. Coins you take out stay locked for 20 blocks.</p>
-        <label>How many coins?<input id="k-amt" name="k-amt" inputmode="numeric" autocomplete="off" placeholder="0"><span class="hint">A validator needs at least 10,000 to take part.</span></label>
+        <label>How many coins?<input id="k-amt" name="k-amt" inputmode="decimal" autocomplete="off" placeholder="0"><span class="hint">A validator needs at least 10,000 to take part.</span></label>
         <div class="btns"><button class="btn go" id="b-stake">Stake</button><button class="btn" id="b-unstake">Take out</button></div>
       </div>
 
@@ -294,7 +294,7 @@ dialog form{display:grid;gap:18px;padding:26px}
         <details id="c-hand" open><summary>By hand</summary><div>
         <label>Method<input id="c-meth" name="c-meth" class="mono" spellcheck="false" autocomplete="off" placeholder="transfer, balance_of, count"></label>
         <label>Values, one on each line<textarea id="c-args" class="mono" rows="2" spellcheck="false" placeholder="addr:0123…&#10;u64:250"></textarea><span class="hint">Write <span class="mono">u64:</span> before a number, <span class="mono">addr:</span> before an address, <span class="mono">str:</span> before text, <span class="mono">hex:</span> before raw bytes.</span></label></div></details>
-        <div class="cols"><label id="c-coins">Coins to send along<input id="c-amt" name="c-amt" inputmode="numeric" autocomplete="off" placeholder="0"></label><label>Gas<input id="c-gas" name="c-gas" inputmode="numeric" autocomplete="off" value="2000000"><span class="hint">1 coin buys 1,000,000.</span></label></div>
+        <div class="cols"><label id="c-coins">Coins to send along<input id="c-amt" name="c-amt" inputmode="decimal" autocomplete="off" placeholder="0"></label><label>Gas<input id="c-gas" name="c-gas" inputmode="numeric" autocomplete="off" placeholder="found out by a trial"><span class="hint">Leave it empty: the node tries the call first, and a quarter more is bought than it used. 1 coin buys 1,000,000.</span></label></div>
         <div class="btns"><button class="btn go" id="b-call">Call</button><button class="btn" id="b-view">Only read, free</button></div>
         <details><summary>Put a new contract on the chain</summary><div>
           <label>WebAssembly file<input id="c-wasm" name="c-wasm" type="file" accept=".wasm"><span class="hint">The values above go to its <span class="mono">init</span>.</span></label>

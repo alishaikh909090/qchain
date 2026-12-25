@@ -10,6 +10,7 @@
 
 use crate::consensus::VoteKind;
 use crate::crypto::*;
+use crate::rules::{Rules, rules};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -33,9 +34,11 @@ pub const DOWNTIME_WINDOW: u32 = 100;
 pub const DOWNTIME_MAX_MISSED: u32 = 50;
 /// Fixed-point scale of the protocol-2 reward index (coins per bonded coin, times 2^64).
 pub const REWARD_SCALE_BITS: u32 = 64;
-/// Newest protocol; `init` creates networks with it. Protocol 1 = the rules up to v0.16,
-/// 2 = v0.17 (reward index, downtime window), 3 = v0.18 (smart contracts, src/vm.rs).
-pub const LATEST_PROTOCOL: u32 = 3;
+/// Protocol 1 = the rules up to v0.16, 2 = v0.17 (reward index, downtime window), 3 = v0.18 (smart
+/// contracts, src/vm.rs), 4 = the draft of v0.29 (src/rules.rs).
+pub const LATEST_PROTOCOL: u32 = 4;
+/// What `init` creates networks with. Protocol 4 is a draft: its rules can change until it is this one.
+pub const DEFAULT_PROTOCOL: u32 = 3;
 pub const REPORTER_REWARD_PCT: u64 = 10;
 /// Upper bound for the initial supply: keeps all u64 sums (and 3x/2x quorum products) far from overflow.
 pub const MAX_GENESIS_SUPPLY: u64 = 1 << 60;
@@ -438,18 +441,18 @@ pub struct ValInfo {
 impl ValInfo {
     /// Meets the requirements to validate (not slashed or jailed, enough total and own stake).
     /// Whether it IS active also depends on rank: see `select_active` and MAX_ACTIVE_VALIDATORS.
-    pub fn eligible(&self) -> bool {
+    pub fn eligible(&self, r: &Rules) -> bool {
         !self.tombstoned
             && !self.jailed
-            && self.stake >= MIN_STAKE
-            && self.stake - self.delegated >= MIN_SELF_STAKE
+            && self.stake >= r.min_stake
+            && self.stake - self.delegated >= r.min_self_stake
     }
-    pub fn status(&self) -> &'static str {
+    pub fn status(&self, r: &Rules) -> &'static str {
         if self.tombstoned {
             "SLASHED (tombstoned)"
         } else if self.jailed {
             "JAILED"
-        } else if self.stake < MIN_STAKE || self.stake - self.delegated < MIN_SELF_STAKE {
+        } else if self.stake < r.min_stake || self.stake - self.delegated < r.min_self_stake {
             "inactive (stake < min)"
         } else {
             "active"
@@ -489,7 +492,7 @@ impl crate::smt::Leaf for SignWindow {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct State {
     pub accounts: Accounts,
     pub validators: Validators,
@@ -499,12 +502,82 @@ pub struct State {
     pub minted: u64,
     pub burned: u64,
     /// Rule set: 1 = the original rules (chains made up to v0.16), 2 = v0.17 rules, 3 = contracts
-    /// (v0.18 and later). Fixed at genesis.
+    /// (v0.18 and later), 4 = the draft (v0.29). Fixed at genesis.
     pub protocol: u32,
     /// Protocol-2 state; empty under protocol 1.
     pub v2: StateV2,
     /// Protocol-3 state (contracts); empty under protocols 1 and 2.
     pub v3: StateV3,
+    /// Protocol-4 state; empty, and not encoded, under protocols 1 to 3.
+    pub v4: StateV4,
+}
+
+/// Protocol-4 additions to the state.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct StateV4 {
+    /// The newest block's time (ms, 0 after genesis).
+    pub time: u64,
+    /// How much time (ms) the next block's reward pays for.
+    pub gap: u64,
+    /// Whose turn it is.
+    pub turns: crate::turns::Turns,
+}
+
+// The fields in order, as `derive` would do it; `v4` only where it exists, so that an older chain's state is encoded as it always was.
+impl Serialize for State {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeTuple;
+        let mut t = s.serialize_tuple(if self.protocol >= 4 { 10 } else { 9 })?;
+        t.serialize_element(&self.accounts)?;
+        t.serialize_element(&self.validators)?;
+        t.serialize_element(&self.unbonding)?;
+        t.serialize_element(&self.delegations)?;
+        t.serialize_element(&self.minted)?;
+        t.serialize_element(&self.burned)?;
+        t.serialize_element(&self.protocol)?;
+        t.serialize_element(&self.v2)?;
+        t.serialize_element(&self.v3)?;
+        if self.protocol >= 4 {
+            t.serialize_element(&self.v4)?;
+        }
+        t.end()
+    }
+}
+impl<'de> Deserialize<'de> for State {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<State, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = State;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a state")
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut s: A) -> Result<State, A::Error> {
+                fn get<'de, A: serde::de::SeqAccess<'de>, T: Deserialize<'de>>(
+                    s: &mut A,
+                ) -> Result<T, A::Error> {
+                    let missing = || serde::de::Error::custom("the state ends too early");
+                    s.next_element()?.ok_or_else(missing)
+                }
+                let mut r = State {
+                    accounts: get(&mut s)?,
+                    validators: get(&mut s)?,
+                    unbonding: get(&mut s)?,
+                    delegations: get(&mut s)?,
+                    minted: get(&mut s)?,
+                    burned: get(&mut s)?,
+                    protocol: get(&mut s)?,
+                    v2: get(&mut s)?,
+                    v3: get(&mut s)?,
+                    v4: StateV4::default(),
+                };
+                if r.protocol >= 4 {
+                    r.v4 = get(&mut s)?;
+                }
+                Ok(r)
+            }
+        }
+        d.deserialize_tuple(10, V)
+    }
 }
 
 /// Protocol-3 additions to the state. Contract balances live in `accounts` like any other.
@@ -586,6 +659,18 @@ impl State {
     pub fn v2(&self) -> bool {
         self.protocol >= 2
     }
+    pub fn rules(&self) -> &'static Rules {
+        rules(self.protocol)
+    }
+    /// Leader of round 0 of the next block (protocol 4: `turns`). `prev`: hash of the newest block.
+    fn first_leader(&self, prev: &Hash, height: u64) -> Address {
+        let active = self.active_set();
+        if self.protocol >= 4 {
+            crate::turns::next(&active, &self.v4.turns).1
+        } else {
+            pick_proposer(&active, prev, height, 0)
+        }
+    }
     /// Protocol 2: rewards a delegation has earned and not yet been paid.
     pub fn pending_reward(&self, validator: &Address, delegator: &Address) -> u64 {
         let key = (*validator, *delegator);
@@ -631,7 +716,7 @@ impl State {
     }
     /// The active validators, in address order (the order leader selection walks).
     pub fn active_set(&self) -> Vec<(Address, u64)> {
-        select_active(self.validators.iter())
+        select_active(self.validators.iter(), self.rules())
     }
     pub fn is_active(&self, a: &Address) -> bool {
         self.active_set().iter().any(|(x, _)| x == a)
@@ -657,9 +742,10 @@ impl State {
 /// returned in address order. Below the cap this is simply every eligible validator.
 pub fn select_active<'a>(
     vals: impl Iterator<Item = (&'a Address, &'a ValInfo)>,
+    r: &Rules,
 ) -> Vec<(Address, u64)> {
     let mut v: Vec<(Address, u64)> = vals
-        .filter(|(_, v)| v.eligible())
+        .filter(|(_, v)| v.eligible(r))
         .map(|(a, v)| (*a, v.stake))
         .collect();
     if v.len() > MAX_ACTIVE_VALIDATORS {
@@ -751,9 +837,9 @@ pub(crate) fn root_v3(trees: &[Hash; 9], rest: &[u8]) -> Hash {
     sha3(&m)
 }
 
-/// The part of a protocol 3 state that is not in its trees, encoded as the state root hashes it.
+/// The part of a protocol 3 or 4 state that is not in its trees, encoded as the state root hashes it.
 pub(crate) fn rest_v3(s: &State) -> Vec<u8> {
-    crate::codec::to_vec(&(
+    let mut b = crate::codec::to_vec(&(
         &s.unbonding,
         s.minted,
         s.burned,
@@ -761,7 +847,45 @@ pub(crate) fn rest_v3(s: &State) -> Vec<u8> {
         s.protocol,
         &s.v3.receipts,
     ))
-    .unwrap()
+    .unwrap();
+    if s.protocol >= 4 {
+        b.extend(crate::codec::to_vec(&s.v4).unwrap()); // one after the other is how a longer tuple is encoded
+    }
+    b
+}
+/// The other way round: a state with nothing but that part.
+pub(crate) fn rest_from_bytes(b: &[u8]) -> Option<State> {
+    type Rest = (Vec<Unbond>, u64, u64, u64, u32, Vec<crate::vm::Receipt>);
+    let (r, v4) = match crate::codec::from_slice::<Rest>(b) {
+        Ok(r) => (r, None),
+        Err(_) => {
+            type R4 = (
+                Vec<Unbond>,
+                u64,
+                u64,
+                u64,
+                u32,
+                Vec<crate::vm::Receipt>,
+                StateV4,
+            );
+            let (a, b, c, d, e, f, v4) = crate::codec::from_slice::<R4>(b).ok()?;
+            ((a, b, c, d, e, f), Some(v4))
+        }
+    };
+    if (r.4 >= 4) != v4.is_some() {
+        return None;
+    }
+    let mut s = State {
+        unbonding: r.0,
+        minted: r.1,
+        burned: r.2,
+        protocol: r.4,
+        v4: v4.unwrap_or_default(),
+        ..Default::default()
+    };
+    s.v2.reward_pool = r.3;
+    s.v3.receipts = r.5;
+    Some(s)
 }
 
 pub fn tx_root(txs: &[Tx]) -> Hash {
@@ -964,6 +1088,15 @@ pub(crate) fn good_signatures(s: &State, txs: &[Tx]) -> Vec<bool> {
     good.into_iter().map(AtomicBool::into_inner).collect()
 }
 
+/// What a chain needs from its validators costs nothing: the proof that one of them cheated, and coming back from jail. They are only valid while
+/// there is something to punish or to end, so nobody can fill blocks with them.
+pub fn free_of_charge(k: &TxKind) -> bool {
+    matches!(
+        k,
+        TxKind::Evidence(_) | TxKind::ProposalEvidence(_) | TxKind::Unjail
+    )
+}
+
 fn apply_tx_impl(
     s: &mut State,
     tx: &Tx,
@@ -992,6 +1125,9 @@ fn apply_tx_impl(
             expected: acct.nonce,
             got: tx.body.nonce,
         });
+    }
+    if tx.body.fee < s.rules().min_fee && !free_of_charge(&tx.body.kind) {
+        return Err(Reject::FeeTooLow);
     }
     let cost = tx.body.cost().ok_or(Reject::Overflow)?;
     if acct.balance < cost {
@@ -1113,6 +1249,7 @@ fn apply_general(
             if *validator == from {
                 return Err(Reject::SelfDelegation);
             }
+            let least = t.rules().min_delegation;
             t.settle(validator, &from)?; // protocol 2: pay what the old amount earned first
             let v = t
                 .validators
@@ -1121,7 +1258,7 @@ fn apply_general(
             if v.tombstoned {
                 return Err(Reject::Tombstoned);
             }
-            if *amount < MIN_DELEGATION {
+            if *amount < least {
                 return Err(Reject::DelegationTooSmall);
             }
             v.stake = v.stake.checked_add(*amount).ok_or(Reject::Overflow)?;
@@ -1346,7 +1483,7 @@ fn apply_contract_tx(
     if gas > vm::MAX_TX_GAS {
         return Err(Reject::GasLimit);
     }
-    if tx.body.fee < vm::gas_fee(gas) {
+    if tx.body.fee < s.rules().gas_fee(gas) {
         return Err(Reject::FeeTooLow);
     }
     // the proposer's credit is the only step below that could fail: check it before changing anything
@@ -1379,7 +1516,7 @@ fn apply_contract_tx(
         std::mem::take(&mut s.v3.contracts),
         std::mem::take(&mut s.v3.code),
         std::mem::take(&mut s.v3.storage),
-        height,
+        vm::At::new(s, height),
         false,
     );
     // for a deploy: (address, code hash, whether the code is new)
@@ -1595,7 +1732,7 @@ pub fn view_call(
 #[derive(Clone)]
 pub struct ViewSnapshot {
     pub protocol: u32,
-    pub height: u64,
+    at: crate::vm::At,
     accounts: Accounts,
     contracts: crate::vm::Contracts,
     code: crate::vm::Code,
@@ -1606,7 +1743,7 @@ impl ViewSnapshot {
     pub fn of(s: &State, height: u64) -> ViewSnapshot {
         ViewSnapshot {
             protocol: s.protocol,
-            height,
+            at: crate::vm::At::new(s, height),
             accounts: s.accounts.clone(),
             contracts: s.v3.contracts.clone(),
             code: s.v3.code.clone(),
@@ -1614,6 +1751,9 @@ impl ViewSnapshot {
         }
     }
 
+    pub fn height(&self) -> u64 {
+        self.at.height
+    }
     pub fn contract(&self, a: &Address) -> Option<crate::vm::ContractInfo> {
         self.contracts.get(a).cloned()
     }
@@ -1633,6 +1773,23 @@ impl ViewSnapshot {
         self.call_with(contract, method, input, caller, crate::vm::VIEW_GAS)
     }
 
+    /// What would happen if `caller` sent this call now, with `amount` units along: whether it works, why not, and how much gas it uses. Nothing is
+    /// kept, nothing is paid and nobody signs. No promise: the call is executed later, on what the chain is then.
+    pub fn trial(
+        self,
+        contract: &Address,
+        method: &str,
+        input: Vec<u8>,
+        caller: Address,
+        amount: u64,
+    ) -> Result<crate::vm::Frame, &'static str> {
+        if self.accounts.get(&caller).map_or(0, |a| a.balance) < amount {
+            return Err("the caller has fewer coins than the call sends");
+        }
+        let gas = crate::vm::TRIAL_GAS;
+        self.run(contract, method, input, caller, gas, Some(amount))
+    }
+
     /// `call` with an amount of gas of the node's choice.
     pub fn call_with(
         self,
@@ -1641,6 +1798,19 @@ impl ViewSnapshot {
         input: Vec<u8>,
         caller: Address,
         gas: u64,
+    ) -> Result<crate::vm::Frame, &'static str> {
+        self.run(contract, method, input, caller, gas, None)
+    }
+
+    /// `sends`: the units that go along with a call that may change things; None: a view, which may not.
+    fn run(
+        self,
+        contract: &Address,
+        method: &str,
+        input: Vec<u8>,
+        caller: Address,
+        gas: u64,
+        sends: Option<u64>,
     ) -> Result<crate::vm::Frame, &'static str> {
         use crate::vm;
         if self.protocol < 3 {
@@ -1655,15 +1825,28 @@ impl ViewSnapshot {
         if input.len() > vm::MAX_INPUT_BYTES {
             return Err("input too long");
         }
+        let mut at = self.at;
+        at.height += sends.is_some() as u64; // a transaction gets into the next block at the earliest
         let world = vm::World::new(
             self.accounts,
             self.contracts,
             self.code,
             self.storage,
-            self.height,
-            true,
+            at,
+            sends.is_none(),
         );
-        Ok(vm::run(world, *contract, caller, 0, None, input, gas, Some(method)).1)
+        let value = sends.unwrap_or(0);
+        Ok(vm::run(
+            world,
+            *contract,
+            caller,
+            value,
+            None,
+            input,
+            gas,
+            Some(method),
+        )
+        .1)
     }
 }
 
@@ -1696,10 +1879,26 @@ pub fn begin_block(
     last_commit: &[Vote],
     voters: &[(Address, u64)],
     proposer: &Address,
+    time: u64,
 ) -> Result<(), Reject> {
+    let r = s.rules();
     // 0. receipts are per block
     s.v3.receipts.clear();
     s.v3.sent.0.clear();
+    // 0b. protocol 4: whose turn it was, from the validators as they were before this block; and what time it is. The reward
+    // is for the time between the two blocks before this one: this block's own time is its leader's to choose.
+    let mut reward = r.block_reward;
+    if s.protocol >= 4 {
+        s.v4.turns = crate::turns::next(&s.active_set(), &s.v4.turns).0;
+        reward = s.v4.gap * r.reward_per_ms;
+        // after the genesis there is no time to count from
+        let since = match s.v4.time {
+            0 => 0,
+            before => time.saturating_sub(before),
+        };
+        s.v4.gap = since.min(r.max_paid_ms);
+        s.v4.time = time;
+    }
     // 1. release matured unbonding
     let mut matured = vec![];
     s.unbonding.retain(|u| {
@@ -1792,7 +1991,7 @@ pub fn begin_block(
     if s.v2() && deleg > 0 && vstake > 0 {
         // protocol 2: O(1) per block: raise the validator's reward index; each delegation is paid
         // when it changes or claims (`settle`)
-        let pool = (BLOCK_REWARD as u128 * deleg as u128 / vstake as u128) as u64;
+        let pool = (reward as u128 * deleg as u128 / vstake as u128) as u64;
         let net = pool - (pool as u128 * comm as u128 / 10_000) as u64;
         let idx = s.v2.reward_index.entry(*proposer).or_default();
         *idx = idx
@@ -1801,7 +2000,7 @@ pub fn begin_block(
         s.v2.reward_pool = s.v2.reward_pool.checked_add(net).ok_or(Reject::Overflow)?;
         paid = net;
     } else if deleg > 0 && vstake > 0 {
-        let pool = (BLOCK_REWARD as u128 * deleg as u128 / vstake as u128) as u64;
+        let pool = (reward as u128 * deleg as u128 / vstake as u128) as u64;
         let net = pool - (pool as u128 * comm as u128 / 10_000) as u64;
         let dl: Vec<(Address, u64)> = s
             .delegations
@@ -1814,8 +2013,8 @@ pub fn begin_block(
             paid += share;
         }
     }
-    s.credit(*proposer, BLOCK_REWARD - paid)?; // validator: its own share + commission + rounding dust
-    s.minted = s.minted.checked_add(BLOCK_REWARD).ok_or(Reject::Overflow)?;
+    s.credit(*proposer, reward - paid)?; // validator: its own share + commission + rounding dust
+    s.minted = s.minted.checked_add(reward).ok_or(Reject::Overflow)?;
     Ok(())
 }
 
@@ -1906,12 +2105,8 @@ impl Chain {
 
     /// Leader for the NEXT height (height must be tip+1).
     pub fn proposer_for(&self, height: u64, round: u32) -> Address {
-        pick_proposer(
-            &self.state.active_set(),
-            &self.tip().header.hash(),
-            height,
-            round,
-        )
+        let first = (self.state).first_leader(&self.tip().header.hash(), height);
+        crate::turns::after(&self.state.active_set(), &first, round)
     }
 
     /// Does this vote set carry > 2/3 of active stake?
@@ -1944,8 +2139,15 @@ impl Chain {
             .into_iter()
             .filter(|v| self.prev_active.iter().any(|(a, _)| *a == v.validator))
             .collect();
-        begin_block(&mut s, height, &last_commit, &self.prev_active, &proposer)
-            .expect("begin_block");
+        begin_block(
+            &mut s,
+            height,
+            &last_commit,
+            &self.prev_active,
+            &proposer,
+            time,
+        )
+        .expect("begin_block");
         let mut txs = vec![];
         let mut dropped = vec![];
         // contract budget of this block; a sender whose transaction does not fit waits for the
@@ -2095,6 +2297,7 @@ impl Chain {
             &b.last_commit,
             &self.prev_active,
             &h.proposer,
+            h.time,
         )?;
         let good = good_signatures(&s, &b.txs);
         for (tx, good) in b.txs.iter().zip(good) {
