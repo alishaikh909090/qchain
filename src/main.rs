@@ -107,8 +107,8 @@ enum Cmd {
         /// write key files UNENCRYPTED (throwaway local test networks only)
         #[arg(long)]
         plaintext: bool,
-        /// rule set for the new chain: 3 (current: contracts), 2 (reward index, no contracts) or 1 (chains made up to v0.16)
-        #[arg(long, default_value_t = qchain::chain::LATEST_PROTOCOL)]
+        /// rule set for the new chain: 3 (contracts), 2 (reward index, no contracts), 1 (chains made up to v0.16) or 4 (DRAFT: its rules can still change, and a chain made with it may then stop working)
+        #[arg(long, default_value_t = qchain::chain::DEFAULT_PROTOCOL)]
         protocol: u32,
     },
     /// Run a validator node
@@ -231,10 +231,12 @@ enum Cmd {
         from: String,
         #[arg(long)]
         to: String,
+        /// in coins, with a point if there is a part ("2.5", from protocol 4 on)
         #[arg(long)]
-        amount: u64,
-        #[arg(long, default_value_t = 1)]
-        fee: u64,
+        amount: String,
+        /// in coins; without it, the least that nodes ask for
+        #[arg(long)]
+        fee: Option<String>,
     },
     /// Query a balance (wallet name or hex address)
     Balance {
@@ -268,7 +270,7 @@ enum Cmd {
         #[arg(long)]
         from: String,
         #[arg(long)]
-        amount: u64,
+        amount: String,
     },
     /// Start unbonding stake
     Unstake {
@@ -279,7 +281,7 @@ enum Cmd {
         #[arg(long)]
         from: String,
         #[arg(long)]
-        amount: u64,
+        amount: String,
     },
     /// Bond coins behind a validator (earn rewards, share its slashing risk)
     Delegate {
@@ -293,7 +295,7 @@ enum Cmd {
         #[arg(long)]
         validator: String,
         #[arg(long)]
-        amount: u64,
+        amount: String,
     },
     /// Start unbonding a delegation
     Undelegate {
@@ -306,7 +308,7 @@ enum Cmd {
         #[arg(long)]
         validator: String,
         #[arg(long)]
-        amount: u64,
+        amount: String,
     },
     /// Load test: fund fresh wallets from one wallet, then stream N transfers and time finality
     Loadtest {
@@ -348,7 +350,7 @@ enum Cmd {
         /// input for the contract's `init`: u64:N, addr:<hex|wallet>, str:TEXT or hex:BYTES (repeatable, concatenated)
         #[arg(long = "arg")]
         args: Vec<String>,
-        /// gas to buy (fee = gas / 1,000,000, rounded up); without it, enough for a file of this size
+        /// gas to buy (1,000,000 for a coin); without it, enough for a file of this size
         #[arg(long)]
         gas: Option<u64>,
         /// remember the address as <dir>/contracts/<NAME> (then use --contract NAME)
@@ -405,12 +407,12 @@ enum Cmd {
         contract: String,
         #[arg(long)]
         method: String,
-        /// u64:N, addr:<hex|wallet>, str:TEXT or hex:BYTES (repeatable, concatenated)
+        /// u64:N, coins:N, addr:<hex|wallet>, str:TEXT or hex:BYTES (repeatable, concatenated)
         #[arg(long = "arg")]
         args: Vec<String>,
         /// coins to send with the call
-        #[arg(long, default_value_t = 0)]
-        amount: u64,
+        #[arg(long, default_value = "0")]
+        amount: String,
         #[arg(long, default_value_t = 2_000_000)]
         gas: u64,
     },
@@ -549,6 +551,11 @@ fn main() {
                 eprintln!("--protocol must be 1 to {}", qchain::chain::LATEST_PROTOCOL);
                 std::process::exit(2)
             }
+            if protocol > qchain::chain::DEFAULT_PROTOCOL {
+                println!(
+                    "protocol {protocol} is a DRAFT: its rules can still change, and this chain may then stop working with newer versions"
+                );
+            }
             client::init(
                 &dir, validators, &wallets, chain_id, &pubkeys, !plaintext, protocol,
             )
@@ -665,7 +672,7 @@ fn main() {
             to,
             amount,
             fee,
-        } => client::send(&dir, &node, &from, &to, amount, fee),
+        } => client::send(&dir, &node, &from, &to, &amount, fee.as_deref()),
         Cmd::Balance { dir, node, who } => client::balance(&dir, &node, &who),
         Cmd::Status { dir, node } => client::status(&dir, &node),
         Cmd::Attack { dir, node } => client::attack(&dir, &node),
@@ -674,13 +681,13 @@ fn main() {
             node,
             from,
             amount,
-        } => client::stake(&dir, &node, &from, amount),
+        } => client::stake(&dir, &node, &from, &amount),
         Cmd::Unstake {
             dir,
             node,
             from,
             amount,
-        } => client::unstake(&dir, &node, &from, amount),
+        } => client::unstake(&dir, &node, &from, &amount),
         Cmd::Validators { dir, node } => client::validators(&dir, &node),
         Cmd::Equivocate {
             dir,
@@ -731,14 +738,14 @@ fn main() {
             from,
             validator,
             amount,
-        } => client::delegate(&dir, &node, &from, &validator, amount),
+        } => client::delegate(&dir, &node, &from, &validator, &amount),
         Cmd::Undelegate {
             dir,
             node,
             from,
             validator,
             amount,
-        } => client::undelegate(&dir, &node, &from, &validator, amount),
+        } => client::undelegate(&dir, &node, &from, &validator, &amount),
         Cmd::Commission {
             dir,
             node,
@@ -802,7 +809,7 @@ fn main() {
             args,
             amount,
             gas,
-        } => client::call(&dir, &node, &from, &contract, &method, &args, amount, gas),
+        } => client::call(&dir, &node, &from, &contract, &method, &args, &amount, gas),
         Cmd::View {
             dir,
             node,

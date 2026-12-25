@@ -9,9 +9,6 @@ const ESCROW: &[u8] = include_bytes!("../contracts/build/escrow.wasm");
 const COLLECTION: &[u8] = include_bytes!("../contracts/build/collection.wasm");
 const EXCHANGE: &[u8] = include_bytes!("../contracts/build/exchange.wasm");
 const COINS: Address = [0; 32];
-/// Every call here pays this.
-const FEE: u64 = 2;
-
 fn balances(n: &Net) -> Vec<u64> {
     (0..3).map(|i| n.balance(&n.addr(i))).collect()
 }
@@ -78,7 +75,7 @@ const NOT_YET: &str = "the seller has not accepted it";
 
 #[test]
 fn escrow_pays_the_seller_when_the_buyer_is_satisfied() {
-    let mut n = Net::new(3);
+    let mut n = Net::new(P);
     let e = escrow(&mut n);
     let (a, b, c) = (n.addr(0), n.addr(1), n.addr(2));
     let deadline = n.c.height() + 50;
@@ -145,7 +142,7 @@ fn escrow_pays_the_seller_when_the_buyer_is_satisfied() {
 
 #[test]
 fn escrow_gives_the_money_back() {
-    let mut n = Net::new(3);
+    let mut n = Net::new(P);
     let e = escrow(&mut n);
     let deadline = n.c.height() + 40;
     // the buyer changes their mind in time; the seller does not want the deal; the seller gives up later, also in a dispute
@@ -190,7 +187,7 @@ fn escrow_gives_the_money_back() {
 
 #[test]
 fn escrow_does_not_wait_for_ever() {
-    let mut n = Net::new(3);
+    let mut n = Net::new(P);
     let e = escrow(&mut n);
     // the buyer says nothing: in block `deadline`, not one earlier, it belongs to the seller, and it is too late to object
     let at = n.c.height() + 8;
@@ -239,7 +236,7 @@ fn escrow_does_not_wait_for_ever() {
 
 #[test]
 fn escrow_lets_the_arbiter_decide() {
-    let mut n = Net::new(3);
+    let mut n = Net::new(P);
     let e = escrow(&mut n);
     let tok = token(&mut n, 10_000);
     done(&mut n, 0, &tok, "approve", &args(&[&e], &[0, 9_000]));
@@ -294,7 +291,7 @@ fn escrow_lets_the_arbiter_decide() {
 
 #[test]
 fn escrow_refuses_what_makes_no_sense() {
-    let mut n = Net::new(3);
+    let mut n = Net::new(P);
     let e = escrow(&mut n);
     let (a, b, c, h) = (n.addr(0), n.addr(1), n.addr(2), n.c.height() + 1_000);
     let tok = token(&mut n, 100);
@@ -445,7 +442,7 @@ fn escrow_random_use_matches_the_model() {
         until: u64,
     }
     let mut d = Dice(20261225);
-    let mut n = Net::new(3);
+    let mut n = Net::new(P);
     let e = escrow(&mut n);
     let tok = token(&mut n, 3_000_000);
     let who: Vec<Address> = (0..3).map(|i| n.addr(i)).collect();
@@ -676,7 +673,7 @@ fn items(n: &Net, t: &Address, who: &Address) -> Vec<u64> {
 
 #[test]
 fn collection_items_exist_once() {
-    let mut n = Net::new(3);
+    let mut n = Net::new(P);
     let t = collection(&mut n, 3);
     let (a, b, c) = (n.addr(0), n.addr(1), n.addr(2));
     for (m, want) in [
@@ -753,7 +750,7 @@ fn collection_items_exist_once() {
 
 #[test]
 fn collection_permission_is_for_one_item_and_one_owner() {
-    let mut n = Net::new(3);
+    let mut n = Net::new(P);
     let t = collection(&mut n, 9);
     let (a, b, c) = (n.addr(0), n.addr(1), n.addr(2));
     for _ in 0..3 {
@@ -800,7 +797,7 @@ fn collection_permission_is_for_one_item_and_one_owner() {
 
 #[test]
 fn collection_refuses_what_makes_no_sense() {
-    let mut n = Net::new(3);
+    let mut n = Net::new(P);
     let a = n.addr(0);
     let sym = "symbol must be 1-10 of A-Z and 0-9";
     let name = "name must be 1-32 bytes of printable text";
@@ -855,7 +852,7 @@ fn collection_refuses_what_makes_no_sense() {
 #[test]
 fn collection_random_use_matches_the_model() {
     let mut d = Dice(777);
-    let mut n = Net::new(3);
+    let mut n = Net::new(P);
     let t = collection(&mut n, 100);
     let who: Vec<Address> = (0..3).map(|i| n.addr(i)).collect();
     let mut model: BTreeMap<u64, (usize, Option<usize>)> = BTreeMap::new();
@@ -1006,7 +1003,7 @@ fn tokens(n: &Net, t: &Address, u: usize) -> u64 {
 
 #[test]
 fn exchange_known_numbers() {
-    let mut n = Net::new(3);
+    let mut n = Net::new(P);
     let (p, q, x) = two_tokens(&mut n);
     let empty = n.view(&x, "quote", &args(&[], &[0, 5]));
     assert_eq!(empty.error, "abort: the pool is empty");
@@ -1087,7 +1084,7 @@ fn exchange_known_numbers() {
 
 #[test]
 fn exchange_with_coins() {
-    let mut n = Net::new(3);
+    let mut n = Net::new(P);
     let tok = token(&mut n, 1_000_000);
     for coins_first in [true, false] {
         let (a, b) = if coins_first {
@@ -1155,7 +1152,7 @@ fn exchange_with_coins() {
 
 #[test]
 fn exchange_refuses_what_makes_no_sense() {
-    let mut n = Net::new(3);
+    let mut n = Net::new(P);
     let (p, q, x) = two_tokens(&mut n);
     let init = |a: &Address, b: &Address, t: &str| [&args(&[a, b], &[])[..], t.as_bytes()].concat();
     let no = "this contract does not answer like a token";
@@ -1303,7 +1300,7 @@ fn exchange_refuses_what_makes_no_sense() {
 /// rounding. Here it costs the attacker far more than the victim.
 #[test]
 fn exchange_first_one_cannot_rob_the_second() {
-    let mut n = Net::new(3);
+    let mut n = Net::new(P);
     let (p, q, x) = two_tokens(&mut n);
     done(&mut n, 0, &x, "add", &args(&[], &[1_001, 1_001, 0, ANY]));
     assert_eq!(tokens(&n, &x, 0), 1);
@@ -1334,7 +1331,7 @@ fn exchange_first_one_cannot_rob_the_second() {
 /// The largest numbers there are: right or refused, never wrong.
 #[test]
 fn exchange_with_huge_numbers() {
-    let mut n = Net::new(3);
+    let mut n = Net::new(P);
     let (p, q) = (token(&mut n, u64::MAX), token(&mut n, u64::MAX));
     let x = market(&mut n, &p, &q);
     for t in [&p, &q] {
@@ -1383,7 +1380,7 @@ fn exchange_with_huge_numbers() {
 #[test]
 fn exchange_random_use_matches_the_model() {
     let mut d = Dice(31337);
-    let mut n = Net::new(3);
+    let mut n = Net::new(P);
     let (p, q, x) = two_tokens(&mut n);
     let mut have = [[0u64; 3]; 3]; // tokens p and q, shares; by person
     for (u, h) in have.iter_mut().enumerate() {
@@ -1519,7 +1516,7 @@ fn exchange_random_use_matches_the_model() {
 /// What it costs, so that people know how much gas to buy.
 #[test]
 fn what_the_market_contracts_cost() {
-    let mut n = Net::new(3);
+    let mut n = Net::new(P);
     let show = |what: &str, r: Receipt| {
         assert!(r.ok, "{what}: {}", r.error);
         println!("{what}: {} gas", r.gas_used);
@@ -1599,7 +1596,7 @@ fn contracts_describe_themselves_correctly() {
     ] {
         assert_eq!(about::check(code), Vec::<String>::new(), "{name}");
     }
-    let mut n = Net::new(3);
+    let mut n = Net::new(P);
     let (a, b, h) = (n.addr(0), n.addr(1), n.c.height() + 99);
     let tok = token(&mut n, 90_000);
     let e = escrow(&mut n);

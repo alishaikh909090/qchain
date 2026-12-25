@@ -26,6 +26,7 @@ use crate::here::{Here, Item, Told, VoteId};
 use crate::outbox::{Outbox, outbox};
 use crate::p2p::{self, Msg};
 use crate::relay::Relay;
+use crate::rules::Rules;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs::{self, File};
@@ -56,7 +57,6 @@ const MEMPOOL_MAX: usize = 10_000;
 /// Relay policy, not a consensus rule: the mempool only takes transactions paying at least this fee,
 /// so flooding the network costs coins. A block holding a lower-fee tx is still valid. Evidence and
 /// unjail are exempt: a reporter or a jailed validator must never be priced out of them.
-pub const MIN_RELAY_FEE: u64 = 1;
 
 /// A pending transaction that this node has for this long goes into its block when validators with 2/3 of the
 /// stake it is connected to have it; before, when all of them do.
@@ -103,13 +103,9 @@ fn choose(pool: &[(u64, Address, bool)], n: usize) -> Vec<usize> {
     out
 }
 
-/// Does this tx meet the relay fee policy?
-pub fn pays_relay_fee(tx: &Tx) -> bool {
-    tx.body.fee >= MIN_RELAY_FEE
-        || matches!(
-            tx.body.kind,
-            TxKind::Evidence(_) | TxKind::ProposalEvidence(_) | TxKind::Unjail
-        )
+/// Does this tx meet the relay fee policy? (Protocol 4 has a lowest fee as a rule; it is the same.)
+pub fn pays_relay_fee(tx: &Tx, r: &Rules) -> bool {
+    tx.body.fee >= r.relay_fee || free_of_charge(&tx.body.kind)
 }
 /// How far a proposal's header time may be ahead of this node's clock before it refuses to vote.
 pub(crate) const MAX_CLOCK_DRIFT_MS: u64 = 15_000;
@@ -517,7 +513,7 @@ fn token_reply(s: &ViewSnapshot, ask: TokenAsk) -> ApiReply {
             serde_json::json!({"transfers": rows, "tokens": known})
         }
     };
-    v["height"] = serde_json::json!(s.height);
+    v["height"] = serde_json::json!(s.height());
     ok_json(v)
 }
 
@@ -574,7 +570,7 @@ fn start_view_workers() -> SyncSender<Work> {
                         }
                         Err(_) => return,
                     };
-                    let height = j.snap.height;
+                    let height = j.snap.height();
                     let r = j.snap.call(&j.contract, &j.method, j.input, j.caller);
                     match j.reply {
                         ViewReply::Peer(p) => {
@@ -929,7 +925,11 @@ impl Node {
         let pending = self.pending(&who) as u64;
         let nonce = self.chain.state.acct(&who).nonce + pending;
         // faucet payouts pay the relay fee like anyone else; evidence and unjail are exempt
-        let fee = if kp_is_faucet { MIN_RELAY_FEE } else { 0 };
+        let fee = if kp_is_faucet {
+            self.chain.state.rules().relay_fee
+        } else {
+            0
+        };
         let mut tx = Tx::build(kp, kind, fee, nonce, self.chain.chain_id);
         if self.chain.state.acct(&who).pk.is_some() {
             tx = tx.without_pk();
@@ -1121,7 +1121,7 @@ impl Node {
         let h = self.next_height();
         let vals = self.chain.state.active_set();
         let me = self.active().then_some(self.me);
-        let prev = self.chain.tip().header.hash();
+        let first = self.chain.proposer_for(h, 0);
         self.set_pace();
         self.last_commit = Instant::now();
         self.timers.clear();
@@ -1155,7 +1155,7 @@ impl Node {
                 snap.step,
                 snap.locked.map(|l| (l.0, short(&l.1)))
             ));
-            let (e, mut acts) = Engine::restore(me, vals, prev, snap);
+            let (e, mut acts) = Engine::restore(me, vals, first, snap);
             self.eng = e;
             // The engine counts the votes we signed before the stop. The node must hold them too, or it
             // would neither send them again nor have them for the certificate. Each is signed again with the
@@ -1183,7 +1183,7 @@ impl Node {
             }
             acts
         } else {
-            let (e, acts) = Engine::new(me, h, vals, prev);
+            let (e, acts) = Engine::new(me, h, vals, first);
             self.eng = e;
             acts
         };
@@ -2371,7 +2371,7 @@ impl Node {
             Some("bad signature")
         } else if tx.body.nonce < acct.nonce {
             Some("stale nonce (replay)")
-        } else if !pays_relay_fee(&tx) {
+        } else if !pays_relay_fee(&tx, self.chain.state.rules()) {
             Some("fee below the minimum relay fee (1)")
         } else if tx.body.cost().is_none_or(|c| c > acct.balance) {
             Some("insufficient funds")
@@ -2832,6 +2832,7 @@ impl Node {
         match req {
             ApiReq::Status => {
                 let s = &self.chain.state;
+                let r = s.rules();
                 // typical block interval: the MEDIAN gap over the last 100 blocks, so a period when the
                 // network was down does not distort it (block 1's parent is genesis, not a wall clock)
                 let nb = self.chain.blocks.len();
@@ -2892,8 +2893,13 @@ impl Node {
                     "faucet": self.faucet.as_ref().map(|f| serde_json::json!({
                         "address": hex::encode(f.address()),
                         "balance": s.acct(&f.address()).balance,
-                        "amount": FAUCET_AMOUNT,
+                        "amount": FAUCET_AMOUNT * r.coin,
                     })),
+                    // every amount in this API counts units; a coin is `coin` of them
+                    "coin": r.coin,
+                    "decimals": r.decimals,
+                    "min_fee": r.relay_fee,
+                    "gas_per_unit": r.gas_per_unit,
                     "crypto": {"signatures": "ML-DSA-65 (FIPS 204)", "kem": "ML-KEM-768 (FIPS 203) + X25519", "hash": "SHA3-256"},
                 }))
             }
@@ -3008,7 +3014,7 @@ impl Node {
                             "pending_commission": v.pending_commission.map(|(b, at)| serde_json::json!({"bps": b, "from_height": at})),
                             "power_pct": if active.contains(a) && total > 0 { v.stake as f64 * 100.0 / total as f64 } else { 0.0 },
                             "missed": v.missed,
-                            "status": v.status(),
+                            "status": v.status(s.rules()),
                             "proposed_recent": recent.get(a).copied().unwrap_or(0),
                         })
                     })
@@ -3083,7 +3089,7 @@ impl Node {
                     "balance": acct.balance,
                     "nonce": acct.nonce,
                     "stake": v.map(|v| v.stake).unwrap_or(0),
-                    "validator_status": v.map(|v| v.status()),
+                    "validator_status": v.map(|v| v.status(s.rules())),
                     "has_pubkey": acct.pk.is_some(),
                     "pending": self.pending(&a),
                     "delegations": s.delegations.iter().filter(|((_, d), _)| *d == a).map(|((v, _), amt)| serde_json::json!({"validator": hex::encode(v), "amount": amt, "unclaimed_rewards": s.pending_reward(v, &a)})).collect::<Vec<_>>(),
@@ -3172,7 +3178,9 @@ impl Node {
                     );
                 }
                 let fa = self.faucet.as_ref().unwrap().address();
-                let each = FAUCET_AMOUNT + MIN_RELAY_FEE;
+                let r = self.chain.state.rules();
+                let amount = FAUCET_AMOUNT * r.coin;
+                let each = amount + r.relay_fee;
                 let pending: u64 = self.pending(&fa) as u64 * each;
                 if self.chain.state.acct(&fa).balance < each + pending {
                     return err(503, "faucet is empty");
@@ -3182,16 +3190,10 @@ impl Node {
                     .retain(|_, last| h < *last + FAUCET_COOLDOWN_BLOCKS);
                 self.faucet_given.insert(akey.clone(), h);
                 self.faucet_given.insert(ip, h);
-                let tx = self.submit_signed(
-                    true,
-                    TxKind::Transfer {
-                        to,
-                        amount: FAUCET_AMOUNT,
-                    },
-                );
+                let tx = self.submit_signed(true, TxKind::Transfer { to, amount });
                 self.log(format!("faucet: {FAUCET_AMOUNT} -> {}", short(&to)));
                 ok_json(
-                    serde_json::json!({"ok": true, "amount": FAUCET_AMOUNT, "to": akey, "tx": hex::encode(tx.id())}),
+                    serde_json::json!({"ok": true, "amount": amount, "to": akey, "tx": hex::encode(tx.id())}),
                 )
             }
         }
@@ -4521,12 +4523,11 @@ mod relay_fee_tests {
     fn relay_fee_policy() {
         let k = Keypair::generate();
         let to = Keypair::generate().address();
+        let r = crate::rules::rules(3);
+        let pays_relay_fee = |t: &Tx| pays_relay_fee(t, r);
         let t = |kind: TxKind, fee| Tx::build(&k, kind, fee, 0, 7);
         assert!(!pays_relay_fee(&t(TxKind::Transfer { to, amount: 5 }, 0)));
-        assert!(pays_relay_fee(&t(
-            TxKind::Transfer { to, amount: 5 },
-            MIN_RELAY_FEE
-        )));
+        assert!(pays_relay_fee(&t(TxKind::Transfer { to, amount: 5 }, 1)));
         assert!(!pays_relay_fee(&t(TxKind::Stake { amount: 20_000 }, 0)));
         assert!(!pays_relay_fee(&t(
             TxKind::Delegate {

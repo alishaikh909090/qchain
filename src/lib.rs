@@ -28,8 +28,6 @@ pub mod code;
 pub mod codec;
 pub mod compact;
 pub mod consensus;
-#[cfg(test)]
-mod contract_tests;
 pub mod crypto;
 pub mod dbfile;
 pub mod dbtool;
@@ -45,6 +43,7 @@ pub mod node;
 pub mod outbox;
 pub mod p2p;
 pub mod relay;
+pub mod rules;
 pub mod scrub;
 pub mod smt;
 pub mod space;
@@ -55,6 +54,11 @@ pub mod storage;
 pub mod store;
 pub mod tokens;
 pub mod treebase;
+pub mod turns;
+#[cfg(test)]
+mod under_protocol_3;
+#[cfg(test)]
+mod under_protocol_4;
 #[cfg(test)]
 mod vectors;
 pub mod vm;

@@ -231,7 +231,7 @@ pub fn selftest() {
     let v3 = &c.state.validators[&vals[3].address()];
     println!(
         "  val3 status={} stake={}   reporter bob +{}   burned={}",
-        v3.status(),
+        v3.status(c.state.rules()),
         v3.stake,
         c.state.acct(&bob.address()).balance - bob_before,
         c.state.burned
@@ -267,7 +267,7 @@ pub fn selftest() {
     println!(
         "  val2 offline {} blocks -> {} stake={}",
         JAIL_AFTER_MISSED,
-        c.state.validators[&vals[2].address()].status(),
+        c.state.validators[&vals[2].address()].status(c.state.rules()),
         c.state.validators[&vals[2].address()].stake
     );
     let (b, d) = next(
@@ -301,7 +301,7 @@ pub fn selftest() {
     c.commit(b).unwrap();
     println!(
         "  val2 unjails after jail period       -> {}",
-        c.state.validators[&vals[2].address()].status()
+        c.state.validators[&vals[2].address()].status(c.state.rules())
     );
 
     // accounting + resync
@@ -826,7 +826,7 @@ fn delegation_test() {
     let bob_d = c.state.delegations[&(v1, bob.address())];
     println!(
         "  val1 offline -> {} ; bob's delegation 50000 -> {bob_d} ; burned {}",
-        s.status(),
+        s.status(c.state.rules()),
         c.state.burned - burned0
     );
     assert_eq!(bob_d, 49_500);
@@ -846,7 +846,7 @@ fn delegation_test() {
     let s = &c.state.validators[&v0];
     println!(
         "  val0 double-signs: {} stake {} ; alice's remaining {alice_stake_left} delegation GONE ({} entries left)",
-        s.status(),
+        s.status(c.state.rules()),
         s.stake,
         c.state
             .delegations
@@ -1400,7 +1400,7 @@ mod tests {
         m.insert([200; 32], vi(20_000));
         m.insert([100; 32], vi(20_000));
         m.insert([50; 32], vi(5_000)); // below MIN_STAKE: never eligible
-        let act = select_active(m.iter());
+        let act = select_active(m.iter(), crate::rules::rules(3));
         assert_eq!(act.len(), MAX_ACTIVE_VALIDATORS);
         assert!(
             act.iter().any(|(a, _)| *a == [100; 32]),
@@ -1723,6 +1723,7 @@ mod tests {
                 &b.last_commit,
                 &c.prev_active,
                 &h.proposer,
+                h.time,
             )?;
             for t in &b.txs {
                 apply_tx(&mut s, t, CID, &h.proposer, h.height)?;

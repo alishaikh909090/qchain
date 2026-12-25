@@ -30,7 +30,7 @@
 
 use crate::accounts::Base;
 use crate::chain::{
-    Account, Accounts, SignWindow, State, Unbond, ValInfo, Validators, rest_v3, root_v3,
+    Account, Accounts, SignWindow, State, ValInfo, Validators, rest_from_bytes, rest_v3, root_v3,
     select_active, state_root, tree_roots,
 };
 use crate::code::{CODE_TAG, Code};
@@ -126,7 +126,10 @@ impl Parent {
                 "validators before the block do not match their root".into(),
             ));
         }
-        Ok((root_v3(&self.trees, &self.rest), select_active(v.iter())))
+        let r = rest_from_bytes(&self.rest)
+            .ok_or_else(|| StateErr::Damaged("state_rest cannot be decoded".into()))?
+            .rules();
+        Ok((root_v3(&self.trees, &self.rest), select_active(v.iter(), r)))
     }
 }
 
@@ -773,19 +776,9 @@ fn load_with(file: &StateFile, leave: bool) -> Result<Option<Loaded>, StateErr> 
             "no record of the state before its block".into(),
         ));
     };
-    type Rest = (Vec<Unbond>, u64, u64, u64, u32, Vec<crate::vm::Receipt>);
-    let Ok(rest) = crate::codec::from_slice::<Rest>(&meta.rest) else {
+    let Some(mut s) = rest_from_bytes(&meta.rest) else {
         return Err(StateErr::Damaged("state_rest cannot be decoded".into()));
     };
-    let mut s = State {
-        unbonding: rest.0,
-        minted: rest.1,
-        burned: rest.2,
-        protocol: rest.4,
-        ..Default::default()
-    };
-    s.v2.reward_pool = rest.3;
-    s.v3.receipts = rest.5;
     let mut storage = BTreeMap::<Address, crate::vm::Storage>::new();
     read_all(file, &meta, leave, |e| match e {
         Item::Account(a, x) => s.accounts.insert(a, x),

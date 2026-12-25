@@ -21,6 +21,7 @@
 //! Liveness: after GST (messages delivered within a bound) rounds grow their timeouts until an
 //! honest leader's proposal is seen by everyone; then everyone prevotes and precommits it.
 
+#[cfg(test)]
 use crate::chain::pick_proposer;
 use crate::crypto::{Address, Hash};
 use serde::{Deserialize, Serialize};
@@ -123,7 +124,8 @@ pub struct Engine {
     height: u64,
     vals: Vec<(Address, u64)>,
     total: u64,
-    prev: Hash,
+    /// leader of round 0
+    first: Address,
     round: u32,
     step: Step,
     locked: Option<(u32, Hash)>,
@@ -145,13 +147,35 @@ pub struct Engine {
 }
 
 impl Engine {
-    /// `vals` = active validator set (address, power) for this height; `prev` = hash of the
-    /// previous block (seeds the leader election). `me` = our address if we are a validator.
-    pub fn new(
+    /// `new` with the leader that the hash of the previous block chooses (protocols 1 to 3).
+    #[cfg(test)]
+    pub fn after(
         me: Option<Address>,
         height: u64,
         vals: Vec<(Address, u64)>,
         prev: Hash,
+    ) -> (Self, Vec<Action>) {
+        let first = pick_proposer(&vals, &prev, height, 0);
+        Engine::new(me, height, vals, first)
+    }
+    #[cfg(test)]
+    pub fn restore_after(
+        me: Option<Address>,
+        vals: Vec<(Address, u64)>,
+        prev: Hash,
+        s: Snapshot,
+    ) -> (Self, Vec<Action>) {
+        let first = pick_proposer(&vals, &prev, s.height, 0);
+        Engine::restore(me, vals, first, s)
+    }
+
+    /// `vals` = active validator set (address, power) for this height; `first` = the leader of round 0
+    /// (`Chain::proposer_for`). `me` = our address if we are a validator.
+    pub fn new(
+        me: Option<Address>,
+        height: u64,
+        vals: Vec<(Address, u64)>,
+        first: Address,
     ) -> (Self, Vec<Action>) {
         let me = me.filter(|m| vals.iter().any(|(a, _)| a == m));
         let total = vals.iter().map(|(_, s)| s).sum();
@@ -160,7 +184,7 @@ impl Engine {
             height,
             vals,
             total,
-            prev,
+            first,
             round: 0,
             step: Step::Propose,
             locked: None,
@@ -184,10 +208,10 @@ impl Engine {
     pub fn restore(
         me: Option<Address>,
         vals: Vec<(Address, u64)>,
-        prev: Hash,
+        first: Address,
         s: Snapshot,
     ) -> (Self, Vec<Action>) {
-        let (mut e, _) = Engine::new(me, s.height, vals, prev);
+        let (mut e, _) = Engine::new(me, s.height, vals, first);
         e.round = s.round;
         e.step = s.step;
         e.locked = s.locked;
@@ -265,7 +289,7 @@ impl Engine {
         self.decided
     }
     pub fn proposer(&self, round: u32) -> Address {
-        pick_proposer(&self.vals, &self.prev, self.height, round)
+        crate::turns::after(&self.vals, &self.first, round)
     }
     pub fn power_of(&self, a: &Address) -> u64 {
         self.vals

@@ -7,6 +7,7 @@ use crate::demo::{invariants, next};
 use crate::vm::{self, Receipt};
 use std::sync::Arc;
 
+use super::P;
 use crate::demo::CID;
 
 #[path = "market_contract_tests.rs"]
@@ -19,12 +20,24 @@ mod wallet_contract_tests;
 const COUNTER: &[u8] = include_bytes!("../contracts/build/counter.wasm");
 const TOKEN: &[u8] = include_bytes!("../contracts/build/token.wasm");
 const PIGGY: &[u8] = include_bytes!("../contracts/build/piggybank.wasm");
-const GAS: u64 = 2_000_000;
+/// What the calls here buy. Under protocol 4 reading and calling cost more, and two calls into tokens do not fit into 2 million.
+pub(super) const GAS: u64 = if P >= 4 { 4_000_000 } else { 2_000_000 };
+/// What that costs.
+pub(super) const FEE: u64 = if P >= 4 { GAS } else { 2 };
+/// The least a transaction without gas costs.
+pub(super) const LEAST: u64 = if P >= 4 { 100_000 } else { 1 };
+/// The users' coins at the start.
+pub(super) fn start() -> u64 {
+    1_000_000 * crate::rules::rules(P).coin
+}
+fn gas_fee(gas: u64) -> u64 {
+    crate::rules::rules(P).gas_fee(gas)
+}
 
-struct Net {
-    c: Chain,
-    vals: Vec<Keypair>,
-    users: Vec<Keypair>,
+pub(super) struct Net {
+    pub(super) c: Chain,
+    pub(super) vals: Vec<Keypair>,
+    pub(super) users: Vec<Keypair>,
     supply: u64,
     low: Option<Low>,
 }
@@ -38,12 +51,12 @@ struct Low {
     dir: std::path::PathBuf,
 }
 impl Low {
-    fn new(g: &Genesis) -> Low {
+    fn new(g: &Genesis, protocol: u32) -> Low {
         static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("qchain-low-{}-{n}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let mut c = Chain::from_genesis_protocol(g, 3);
+        let mut c = Chain::from_genesis_protocol(g, protocol);
         let file = Arc::new(crate::statefile::StateFile::open(&dir).unwrap());
         let (mirror, _) = crate::mirror::Mirror::open(&file, None, &c.state, 0).unwrap();
         mirror.put_on_disk(&mut c.state).unwrap();
@@ -66,31 +79,36 @@ impl Drop for Low {
 }
 
 impl Net {
-    fn new(protocol: u32) -> Net {
+    pub(super) fn new(protocol: u32) -> Net {
         let vals: Vec<Keypair> = (0..4).map(|_| Keypair::generate()).collect();
         let users: Vec<Keypair> = (0..3).map(|_| Keypair::generate()).collect();
+        let coin = crate::rules::rules(protocol).coin;
         let g = Genesis {
             chain_id: CID,
-            validators: vals.iter().map(|v| (v.pk.clone(), 100_000)).collect(),
-            alloc: users.iter().map(|u| (u.address(), 1_000_000)).collect(),
+            validators: (vals.iter())
+                .map(|v| (v.pk.clone(), 100_000 * coin))
+                .collect(),
+            alloc: (users.iter())
+                .map(|u| (u.address(), 1_000_000 * coin))
+                .collect(),
         };
         Net {
             c: Chain::from_genesis_protocol(&g, protocol),
             vals,
             users,
-            supply: 4 * 100_000 + 3 * 1_000_000,
-            low: (protocol >= 3).then(|| Low::new(&g)),
+            supply: (4 * 100_000 + 3 * 1_000_000) * coin,
+            low: (protocol >= 3).then(|| Low::new(&g, protocol)),
         }
     }
-    fn addr(&self, u: usize) -> Address {
+    pub(super) fn addr(&self, u: usize) -> Address {
         self.users[u].address()
     }
-    fn tx(&self, u: usize, kind: TxKind, fee: u64) -> Tx {
+    pub(super) fn tx(&self, u: usize, kind: TxKind, fee: u64) -> Tx {
         let k = &self.users[u];
         Tx::build(k, kind, fee, self.c.state.acct(&k.address()).nonce, CID)
     }
     /// Commit the next block with these transactions; returns what the leader dropped.
-    fn block(&mut self, txs: &[Tx]) -> Vec<(Hash, Reject)> {
+    pub(super) fn block(&mut self, txs: &[Tx]) -> Vec<(Hash, Reject)> {
         let (b, d) = next(&self.c, &self.vals, txs, &[0, 1, 2, 3]);
         self.c.commit(b.clone()).expect("block commits");
         invariants(&self.c, self.supply);
@@ -101,7 +119,7 @@ impl Net {
         }
         d
     }
-    fn receipt(&self, tx: &Tx) -> Receipt {
+    pub(super) fn receipt(&self, tx: &Tx) -> Receipt {
         self.c
             .state
             .v3
@@ -111,15 +129,21 @@ impl Net {
             .cloned()
             .expect("receipt in the newest block")
     }
-    fn run(&mut self, tx: Tx) -> Receipt {
+    pub(super) fn run(&mut self, tx: Tx) -> Receipt {
         let d = self.block(std::slice::from_ref(&tx));
         assert!(d.is_empty(), "dropped: {d:?}");
         self.receipt(&tx)
     }
-    fn deploy(&mut self, u: usize, code: &[u8], input: &[u8]) -> (Address, Receipt) {
+    pub(super) fn deploy(&mut self, u: usize, code: &[u8], input: &[u8]) -> (Address, Receipt) {
         self.deploy_with(u, code, input, GAS)
     }
-    fn deploy_with(&mut self, u: usize, code: &[u8], input: &[u8], gas: u64) -> (Address, Receipt) {
+    pub(super) fn deploy_with(
+        &mut self,
+        u: usize,
+        code: &[u8],
+        input: &[u8],
+        gas: u64,
+    ) -> (Address, Receipt) {
         let nonce = self.c.state.acct(&self.addr(u)).nonce;
         let tx = self.tx(
             u,
@@ -129,12 +153,19 @@ impl Net {
                 gas,
                 admin: None,
             },
-            vm::gas_fee(gas),
+            self.c.state.rules().gas_fee(gas),
         );
         let r = self.run(tx);
         (vm::contract_address(&self.addr(u), nonce), r)
     }
-    fn call(&mut self, u: usize, c: &Address, method: &str, input: &[u8], amount: u64) -> Receipt {
+    pub(super) fn call(
+        &mut self,
+        u: usize,
+        c: &Address,
+        method: &str,
+        input: &[u8],
+        amount: u64,
+    ) -> Receipt {
         let tx = self.tx(
             u,
             TxKind::Call {
@@ -144,11 +175,11 @@ impl Net {
                 amount,
                 gas: GAS,
             },
-            vm::gas_fee(GAS),
+            self.c.state.rules().gas_fee(GAS),
         );
         self.run(tx)
     }
-    fn view(&self, c: &Address, method: &str, input: &[u8]) -> vm::Frame {
+    pub(super) fn view(&self, c: &Address, method: &str, input: &[u8]) -> vm::Frame {
         let on =
             |s: &State| view_call(s, c, method, input.to_vec(), [0; 32], self.c.height()).unwrap();
         let f = on(&self.c.state);
@@ -159,27 +190,27 @@ impl Net {
         }
         f
     }
-    fn view_u64(&self, c: &Address, method: &str, input: &[u8]) -> u64 {
+    pub(super) fn view_u64(&self, c: &Address, method: &str, input: &[u8]) -> u64 {
         let o = self.view(c, method, input);
         assert!(o.ok, "{}", o.error);
         u64::from_le_bytes(o.ret.try_into().unwrap())
     }
-    fn balance(&self, a: &Address) -> u64 {
+    pub(super) fn balance(&self, a: &Address) -> u64 {
         self.c.state.acct(a).balance
     }
 }
 
-fn u64le(n: u64) -> Vec<u8> {
+pub(super) fn u64le(n: u64) -> Vec<u8> {
     n.to_le_bytes().to_vec()
 }
 
-fn wat(src: &str) -> Vec<u8> {
+pub(super) fn wat(src: &str) -> Vec<u8> {
     wat::parse_str(src).unwrap()
 }
 
 #[test]
 fn counter_deploy_call_and_view() {
-    let mut n = Net::new(3);
+    let mut n = Net::new(P);
     let (c, r) = n.deploy(0, COUNTER, b"");
     assert!(r.ok, "{}", r.error);
     assert_eq!(r.contract, Some(c));
@@ -193,7 +224,7 @@ fn counter_deploy_call_and_view() {
     }
     assert_eq!(n.view_u64(&c, "count", b""), 3);
     // every transaction paid its fee, whatever the contract did
-    assert_eq!(n.balance(&n.addr(1)), 1_000_000 - 3 * vm::gas_fee(GAS));
+    assert_eq!(n.balance(&n.addr(1)), start() - 3 * FEE);
     // a view cannot change state
     let o = n.view(&c, "increment", b"");
     assert!(!o.ok && o.error.contains("read-only"), "{}", o.error);
@@ -202,7 +233,7 @@ fn counter_deploy_call_and_view() {
 
 #[test]
 fn token_transfers_and_failed_call_changes_nothing_but_fee() {
-    let mut n = Net::new(3);
+    let mut n = Net::new(P);
     let mut init = u64le(1_000);
     init.extend_from_slice(b"Quantum Token");
     let (t, r) = n.deploy(0, TOKEN, &init);
@@ -228,7 +259,7 @@ fn token_transfers_and_failed_call_changes_nothing_but_fee() {
     assert_eq!(r.error, "abort: insufficient token balance");
     assert!(r.events.is_empty() && r.ret.is_empty());
     assert_eq!(n.c.state.v3.storage[&t], before_storage);
-    assert_eq!(n.balance(&b), before_bal - vm::gas_fee(GAS));
+    assert_eq!(n.balance(&b), before_bal - gas_fee(GAS));
     assert_eq!(n.c.state.acct(&b).nonce, before_nonce + 1);
     // malformed input is refused by the contract, too
     let r = n.call(1, &t, "transfer", &[1, 2, 3], 0);
@@ -237,19 +268,19 @@ fn token_transfers_and_failed_call_changes_nothing_but_fee() {
 
 #[test]
 fn contract_holds_coins_and_failed_calls_refund_them() {
-    let mut n = Net::new(3);
+    let mut n = Net::new(P);
     let (p, r) = n.deploy(0, PIGGY, b"");
     assert!(r.ok, "{}", r.error);
     let u = n.addr(1);
-    let fee = vm::gas_fee(GAS);
+    let fee = gas_fee(GAS);
     let r = n.call(1, &p, "deposit", b"", 5_000);
     assert!(r.ok, "{}", r.error);
     assert_eq!(n.balance(&p), 5_000);
-    assert_eq!(n.balance(&u), 1_000_000 - 5_000 - fee);
+    assert_eq!(n.balance(&u), start() - 5_000 - fee);
     let r = n.call(1, &p, "withdraw", &u64le(2_000), 0);
     assert!(r.ok, "{}", r.error);
     assert_eq!(n.balance(&p), 3_000);
-    assert_eq!(n.balance(&u), 1_000_000 - 3_000 - 2 * fee);
+    assert_eq!(n.balance(&u), start() - 3_000 - 2 * fee);
     // someone else cannot take bob's coins
     let r = n.call(2, &p, "withdraw", &u64le(1), 0);
     assert!(!r.ok);
@@ -261,14 +292,14 @@ fn contract_holds_coins_and_failed_calls_refund_them() {
     assert_eq!(n.balance(&p), 3_000);
     assert_eq!(n.view_u64(&p, "deposit_of", &u), 3_000);
     // a plain transfer to a contract just credits it
-    let tx = n.tx(2, TxKind::Transfer { to: p, amount: 10 }, 1);
+    let tx = n.tx(2, TxKind::Transfer { to: p, amount: 10 }, LEAST);
     n.block(&[tx]);
     assert_eq!(n.balance(&p), 3_010);
 }
 
 #[test]
 fn deploy_failures_create_no_contract() {
-    let mut n = Net::new(3);
+    let mut n = Net::new(P);
     // not WebAssembly
     let (c, r) = n.deploy(0, b"not wasm", b"");
     assert_eq!(
@@ -290,7 +321,7 @@ fn deploy_failures_create_no_contract() {
             gas: 1_000,
             admin: None,
         },
-        1,
+        LEAST,
     );
     let r = n.run(tx);
     assert_eq!(
@@ -305,12 +336,12 @@ fn deploy_failures_create_no_contract() {
     // calling an address with no contract fails but is included (the fee pays for the attempt)
     let r = n.call(2, &[9; 32], "x", b"", 50);
     assert_eq!(r.error, "no contract at this address");
-    assert_eq!(n.balance(&n.addr(2)), 1_000_000 - vm::gas_fee(GAS));
+    assert_eq!(n.balance(&n.addr(2)), start() - FEE);
 }
 
 #[test]
 fn invalid_contract_transactions_are_refused() {
-    let n = Net::new(3);
+    let n = Net::new(P);
     let kind = |gas, method: &str| TxKind::Call {
         contract: [1; 32],
         method: method.into(),
@@ -323,23 +354,23 @@ fn invalid_contract_transactions_are_refused() {
         apply_tx(&mut s, &t, CID, &[0; 32], 1)
     };
     assert!(matches!(
-        try_tx(n.tx(0, kind(GAS, "x"), vm::gas_fee(GAS) - 1)),
+        try_tx(n.tx(0, kind(GAS, "x"), gas_fee(GAS) - 1)),
         Err(Reject::FeeTooLow)
     ));
     assert!(matches!(
-        try_tx(n.tx(0, kind(vm::MAX_TX_GAS + 1, "x"), 100)),
+        try_tx(n.tx(0, kind(vm::MAX_TX_GAS + 1, "x"), 50 * FEE)),
         Err(Reject::GasLimit)
     ));
     assert!(matches!(
-        try_tx(n.tx(0, kind(GAS, "init"), 2)),
+        try_tx(n.tx(0, kind(GAS, "init"), FEE)),
         Err(Reject::BadMethod)
     ));
     assert!(matches!(
-        try_tx(n.tx(0, kind(GAS, ""), 2)),
+        try_tx(n.tx(0, kind(GAS, ""), FEE)),
         Err(Reject::BadMethod)
     ));
     assert!(matches!(
-        try_tx(n.tx(0, kind(GAS, &"m".repeat(65)), 2)),
+        try_tx(n.tx(0, kind(GAS, &"m".repeat(65)), FEE)),
         Err(Reject::TooLarge)
     ));
     let big = TxKind::Deploy {
@@ -348,11 +379,11 @@ fn invalid_contract_transactions_are_refused() {
         gas: GAS,
         admin: None,
     };
-    assert!(matches!(try_tx(n.tx(0, big, 2)), Err(Reject::TooLarge)));
+    assert!(matches!(try_tx(n.tx(0, big, FEE)), Err(Reject::TooLarge)));
     // protocol 2 chains have no contracts
     let p2 = Net::new(2);
     let mut s = p2.c.state.clone();
-    let t = p2.tx(0, kind(GAS, "x"), 2);
+    let t = p2.tx(0, kind(GAS, "x"), 9);
     assert!(matches!(
         apply_tx(&mut s, &t, CID, &[0; 32], 1),
         Err(Reject::NotSupported)
@@ -361,7 +392,7 @@ fn invalid_contract_transactions_are_refused() {
 
 #[test]
 fn block_gas_and_byte_budgets() {
-    let n = Net::new(3);
+    let n = Net::new(P);
     // MAX_BLOCK_GAS / MAX_TX_GAS + 1 transactions of MAX_TX_GAS each: all but the last fit in a
     // block, the last waits (it is not dropped)
     let fit = (vm::MAX_BLOCK_GAS / vm::MAX_TX_GAS) as usize;
@@ -377,7 +408,7 @@ fn block_gas_and_byte_budgets() {
                     amount: 0,
                     gas: vm::MAX_TX_GAS,
                 },
-                vm::gas_fee(vm::MAX_TX_GAS),
+                gas_fee(vm::MAX_TX_GAS),
                 i,
                 CID,
             )
@@ -406,7 +437,7 @@ fn block_gas_and_byte_budgets() {
                     gas: 1,
                     admin: None,
                 },
-                1,
+                LEAST,
                 i,
                 CID,
             )
@@ -419,7 +450,7 @@ fn block_gas_and_byte_budgets() {
 /// never a crash, and the gas is paid.
 #[test]
 fn hostile_modules_fail_cleanly() {
-    let mut n = Net::new(3);
+    let mut n = Net::new(P);
     let cases: &[(&str, &str, &str)] = &[
         // (module, method to call, expected error)
         (
@@ -525,7 +556,7 @@ fn hostile_modules_fail_cleanly() {
 /// numbers, every node must upgrade together: this test makes such a change visible.
 #[test]
 fn gas_costs_are_pinned() {
-    let mut n = Net::new(3);
+    let mut n = Net::new(P);
     let (c, r) = n.deploy(0, COUNTER, b"");
     let deploy_gas = r.gas_used;
     let inc = n.call(1, &c, "increment", b"", 0).gas_used;
@@ -538,13 +569,18 @@ fn gas_costs_are_pinned() {
     );
     assert_eq!((inc, inc2, view), PINNED_COUNTER_GAS);
 }
-const PINNED_COUNTER_GAS: (u64, u64, u64) = (64_652, 64_660, 37_911);
+/// The second and third read the counter's 8 bytes: 1 gas for each under protocol 3, 2 under protocol 4.
+const PINNED_COUNTER_GAS: (u64, u64, u64) = if P >= 4 {
+    (89_165, 89_181, 62_426)
+} else {
+    (64_652, 64_660, 37_911)
+};
 
 /// Receipts are part of the state root: a node that recorded a different result for the same
 /// transaction would compute a different root.
 #[test]
 fn receipts_and_contract_state_are_committed() {
-    let mut n = Net::new(3);
+    let mut n = Net::new(P);
     let (c, _) = n.deploy(0, COUNTER, b"");
     n.call(0, &c, "increment", b"", 0);
     let s = n.c.state.clone();
@@ -566,8 +602,12 @@ fn receipts_and_contract_state_are_committed() {
     // a node that rebuilds the chain from its blocks reaches the same state
     let g = Genesis {
         chain_id: CID,
-        validators: n.vals.iter().map(|v| (v.pk.clone(), 100_000)).collect(),
-        alloc: n.users.iter().map(|u| (u.address(), 1_000_000)).collect(),
+        validators: n
+            .vals
+            .iter()
+            .map(|v| (v.pk.clone(), start() / 10))
+            .collect(),
+        alloc: n.users.iter().map(|u| (u.address(), start())).collect(),
     };
     n.c.replay_verify(&g).expect("replay");
 }
@@ -575,7 +615,7 @@ fn receipts_and_contract_state_are_committed() {
 /// The mempool check (contract code not run) accepts exactly the transactions a block accepts.
 #[test]
 fn envelope_check_agrees_with_full_execution() {
-    let mut n = Net::new(3);
+    let mut n = Net::new(P);
     let (c, _) = n.deploy(0, COUNTER, b"");
     for (u, kind, fee) in [
         (
@@ -587,7 +627,7 @@ fn envelope_check_agrees_with_full_execution() {
                 amount: 5,
                 gas: GAS,
             },
-            vm::gas_fee(GAS),
+            gas_fee(GAS),
         ),
         (
             1,
@@ -598,7 +638,7 @@ fn envelope_check_agrees_with_full_execution() {
                 amount: 0,
                 gas: GAS,
             },
-            vm::gas_fee(GAS),
+            gas_fee(GAS),
         ),
         (
             2,
@@ -606,10 +646,10 @@ fn envelope_check_agrees_with_full_execution() {
                 contract: c,
                 method: "increment".into(),
                 input: vec![],
-                amount: 2_000_000,
+                amount: 2 * start(),
                 gas: GAS,
             },
-            vm::gas_fee(GAS),
+            gas_fee(GAS),
         ),
     ] {
         let t = n.tx(u, kind, fee);
@@ -626,12 +666,25 @@ fn envelope_check_agrees_with_full_execution() {
 
 /// Run method "run" of `code` as a lone contract (benchmarks).
 fn run_code(code: &[u8], storage: Arc<vm::Storage>, input: Vec<u8>, gas: u64) -> vm::Frame {
+    run_code_in(3, code, storage, input, gas)
+}
+fn run_code_in(
+    protocol: u32,
+    code: &[u8],
+    storage: Arc<vm::Storage>,
+    input: Vec<u8>,
+    gas: u64,
+) -> vm::Frame {
+    let state = State {
+        protocol,
+        ..Default::default()
+    };
     let mut w = vm::World::new(
         Default::default(),
         Default::default(),
         Default::default(),
         Default::default(),
-        1,
+        vm::At::new(&state, 1),
         false,
     );
     let h = sha3(code);
@@ -918,7 +971,7 @@ fn status(r: &Receipt) -> i32 {
 
 #[test]
 fn contracts_call_contracts() {
-    let mut n = Net::new(3);
+    let mut n = Net::new(P);
     let mut init = u64le(1_000);
     init.extend_from_slice(b"QTK");
     let (tok, _) = n.deploy(0, TOKEN, &init);
@@ -962,7 +1015,7 @@ fn contracts_call_contracts() {
 
 #[test]
 fn a_failing_caller_undoes_what_it_called() {
-    let mut n = Net::new(3);
+    let mut n = Net::new(P);
     let (counter, _) = n.deploy(0, COUNTER, b"");
     let src = caller_wat(
         9,
@@ -1007,7 +1060,7 @@ fn a_failing_caller_undoes_what_it_called() {
 
 #[test]
 fn call_depth_is_limited() {
-    let mut n = Net::new(3);
+    let mut n = Net::new(P);
     let src = caller_wat(
         3,
         "hop",
@@ -1034,7 +1087,7 @@ fn call_depth_is_limited() {
 
 #[test]
 fn coins_and_gas_through_calls() {
-    let mut n = Net::new(3);
+    let mut n = Net::new(P);
     let (piggy, _) = n.deploy(0, PIGGY, b"");
     // forwards the coins it is sent to the piggy bank, as a deposit in its own name
     let src = caller_wat(
@@ -1163,7 +1216,7 @@ impl Net {
                 gas: GAS,
                 admin,
             },
-            vm::gas_fee(GAS),
+            gas_fee(GAS),
         );
         assert!(self.run(tx).ok);
         vm::contract_address(&self.addr(u), nonce)
@@ -1177,7 +1230,7 @@ impl Net {
                 input: vec![],
                 gas: GAS,
             },
-            vm::gas_fee(GAS),
+            gas_fee(GAS),
         )
     }
     fn refused(&self, t: &Tx) -> Option<Reject> {
@@ -1188,7 +1241,7 @@ impl Net {
 
 #[test]
 fn contracts_are_immutable_unless_deployed_with_an_admin() {
-    let mut n = Net::new(3);
+    let mut n = Net::new(P);
     let fixed = n.deploy_admin(0, COUNTER, None);
     assert_eq!(n.c.state.v3.contracts[&fixed].admin, None);
     assert!(matches!(
@@ -1202,7 +1255,7 @@ fn contracts_are_immutable_unless_deployed_with_an_admin() {
             contract: fixed,
             admin: Some(n.addr(0)),
         },
-        1,
+        LEAST,
     );
     assert!(matches!(n.refused(&t), Some(Reject::NotAdmin)));
     // an upgrade of an address without a contract is refused the same way
@@ -1214,13 +1267,13 @@ fn contracts_are_immutable_unless_deployed_with_an_admin() {
 
 #[test]
 fn admin_upgrades_keep_storage_and_coins() {
-    let mut n = Net::new(3);
+    let mut n = Net::new(P);
     let alice = n.addr(0);
     let c = n.deploy_admin(0, COUNTER, Some(alice));
     for _ in 0..3 {
         assert!(n.call(1, &c, "increment", b"", 0).ok);
     }
-    let tx = n.tx(2, TxKind::Transfer { to: c, amount: 77 }, 1);
+    let tx = n.tx(2, TxKind::Transfer { to: c, amount: 77 }, LEAST);
     n.block(&[tx]);
     // the old code has no `add`
     assert_eq!(n.call(1, &c, "add", &u64le(10), 0).error, "no such method");
@@ -1256,7 +1309,7 @@ fn admin_upgrades_keep_storage_and_coins() {
         gas: GAS,
     };
     assert!(matches!(
-        n.refused(&n.tx(1, call("migrate"), 2)),
+        n.refused(&n.tx(1, call("migrate"), FEE)),
         Some(Reject::BadMethod)
     ));
     assert!(view_call(&n.c.state, &c, "migrate", vec![], [0; 32], 1).is_err());
@@ -1274,7 +1327,7 @@ fn admin_upgrades_keep_storage_and_coins() {
 
 #[test]
 fn failed_upgrades_change_nothing() {
-    let mut n = Net::new(3);
+    let mut n = Net::new(P);
     let alice = n.addr(0);
     let c = n.deploy_admin(0, COUNTER, Some(alice));
     assert!(n.call(1, &c, "increment", b"", 0).ok);
@@ -1305,7 +1358,7 @@ fn failed_upgrades_change_nothing() {
 
 #[test]
 fn admin_role_can_move_or_be_given_up() {
-    let mut n = Net::new(3);
+    let mut n = Net::new(P);
     let (alice, bob) = (n.addr(0), n.addr(1));
     let c = n.deploy_admin(0, COUNTER, Some(alice));
     let set = |n: &Net, u: usize, a: Option<Address>| {
@@ -1315,7 +1368,7 @@ fn admin_role_can_move_or_be_given_up() {
                 contract: c,
                 admin: a,
             },
-            1,
+            LEAST,
         )
     };
     let t = set(&n, 0, Some(bob));
@@ -1339,7 +1392,7 @@ fn admin_role_can_move_or_be_given_up() {
         Some(Reject::NotAdmin)
     ));
     // the mempool check sees an admin change too (it decides who may upgrade next)
-    let mut n2 = Net::new(3);
+    let mut n2 = Net::new(P);
     let c2 = n2.deploy_admin(0, COUNTER, Some(n2.addr(0)));
     let mut s = n2.c.state.clone();
     let give = n2.tx(
@@ -1348,7 +1401,7 @@ fn admin_role_can_move_or_be_given_up() {
             contract: c2,
             admin: Some(n2.addr(1)),
         },
-        1,
+        LEAST,
     );
     apply_tx_envelope(&mut s, &give, CID, &[0; 32], 1).unwrap();
     assert_eq!(s.v3.contracts[&c2].admin, Some(n2.addr(1)));

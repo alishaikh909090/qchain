@@ -1,4 +1,4 @@
-//! Protocol 3: smart contracts.
+//! Protocols 3 and 4: smart contracts. The numbers here are those of protocol 3; where protocol 4 has others they are in `rules`.
 //!
 //! A contract is a WebAssembly module run by the wasmi interpreter. Everything that decides the
 //! outcome of a contract transaction is a consensus rule, so:
@@ -19,6 +19,7 @@
 //! storage writes, coin transfers, events, and the coins sent with it.
 
 use crate::crypto::{Address, Hash, sha3};
+use crate::rules::Rules;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -93,7 +94,7 @@ pub const MAX_RECURSION_DEPTH: usize = 256;
 
 pub use crate::storage::{Storage, StorageMap};
 
-/// Smallest fee that buys `gas`.
+/// Smallest fee that buys `gas` under protocol 3 (`Rules::gas_fee` for any protocol).
 pub fn gas_fee(gas: u64) -> u64 {
     gas.div_ceil(GAS_PER_COIN)
 }
@@ -166,6 +167,24 @@ impl crate::smt::Leaf for Arc<Vec<u8>> {
 pub type Contracts = crate::smt::TMap<Address, ContractInfo, 7>;
 pub use crate::code::Code;
 
+/// Where and by which rules a contract runs.
+#[derive(Clone, Copy)]
+pub struct At {
+    pub height: u64,
+    /// The block's time in seconds (0 where the state does not know it: protocol 3).
+    pub time: u64,
+    pub rules: &'static Rules,
+}
+impl At {
+    pub fn new(s: &crate::chain::State, height: u64) -> At {
+        At {
+            height,
+            time: s.v4.time / 1000,
+            rules: s.rules(),
+        }
+    }
+}
+
 /// Everything the contracts of one transaction can reach. The chain moves these maps out of its
 /// state while the transaction runs and back afterwards, and applies the coin movements.
 pub struct World {
@@ -173,7 +192,7 @@ pub struct World {
     pub contracts: Contracts,
     pub code: Code,
     pub storage: StorageMap,
-    pub height: u64,
+    pub at: At,
     pub read_only: bool,
     /// coin movements so far, in order (so they can be undone to a checkpoint)
     ledger: Vec<(Address, i128)>,
@@ -200,7 +219,7 @@ impl World {
         contracts: Contracts,
         code: Code,
         storage: StorageMap,
-        height: u64,
+        at: At,
         read_only: bool,
     ) -> Box<World> {
         Box::new(World {
@@ -208,7 +227,7 @@ impl World {
             contracts,
             code,
             storage,
-            height,
+            at,
             read_only,
             ledger: vec![],
             totals: BTreeMap::new(),
@@ -308,6 +327,7 @@ pub struct Frame {
 struct Host {
     /// Taken out while a nested call runs, then put back.
     world: Option<Box<World>>,
+    at: At,
     me: Address,
     caller: Address,
     value: u64,
@@ -317,7 +337,7 @@ struct Host {
     undo: Vec<(Vec<u8>, Option<Vec<u8>>)>,
     written: BTreeSet<Vec<u8>>,
     ret: Vec<u8>,
-    /// return value of the last contract this one called
+    /// return value of the last contract this one called; if that failed, why (protocol 4)
     last_return: Vec<u8>,
     /// Why a host function stopped the call (our own message, recorded in the receipt).
     fault: Option<String>,
@@ -332,13 +352,18 @@ impl Host {
     }
 }
 
-fn engine() -> &'static Engine {
-    static E: OnceLock<Engine> = OnceLock::new();
-    E.get_or_init(|| {
+/// What is kept for each set of instruction costs, protocol 3 and before in the first, from 4 on in the second.
+fn which<T>(r: &Rules, x: &'static [T; 2]) -> &'static T {
+    &x[(r.fuel_call != FUEL_CALL) as usize]
+}
+
+fn engine(r: &Rules) -> &'static Engine {
+    static E: [OnceLock<Engine>; 2] = [const { OnceLock::new() }; 2];
+    which(r, &E).get_or_init(|| {
         let mut c = Config::default();
         let ops = OperatorCost {
-            call: FUEL_CALL,
-            call_indirect: FUEL_CALL_INDIRECT,
+            call: r.fuel_call,
+            call_indirect: r.fuel_call_indirect,
             ..Default::default()
         };
         c.consume_fuel(true)
@@ -358,13 +383,13 @@ fn engine() -> &'static Engine {
 }
 
 /// Compiled modules by code hash. Only a cache: what a module does never depends on it.
-fn module(code_hash: &Hash, code: &[u8]) -> Option<Module> {
-    static CACHE: OnceLock<Mutex<HashMap<Hash, Module>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(Default::default);
+fn module(r: &Rules, code_hash: &Hash, code: &[u8]) -> Option<Module> {
+    static CACHE: [OnceLock<Mutex<HashMap<Hash, Module>>>; 2] = [const { OnceLock::new() }; 2];
+    let cache = which(r, &CACHE).get_or_init(Default::default);
     if let Some(m) = cache.lock().unwrap().get(code_hash) {
         return Some(m.clone());
     }
-    let m = Module::new(engine(), code).ok()?;
+    let m = Module::new(engine(r), code).ok()?;
     let mut c = cache.lock().unwrap();
     if c.len() >= 256 {
         c.clear();
@@ -373,9 +398,10 @@ fn module(code_hash: &Hash, code: &[u8]) -> Option<Module> {
     Some(m)
 }
 
-/// Does this code compile under the contract rules? (Deploys of code that does not still pay.)
+/// Does this code compile under the contract rules? (Deploys of code that does not still pay.) The same in every protocol: they
+/// differ in what instructions cost, not in which are allowed.
 pub fn validate_code(code: &[u8]) -> bool {
-    code.len() <= MAX_CODE_BYTES && module(&sha3(code), code).is_some()
+    code.len() <= MAX_CODE_BYTES && module(crate::rules::rules(3), &sha3(code), code).is_some()
 }
 
 fn fault(c: &mut Caller<'_, Host>, msg: &str) -> Error {
@@ -415,6 +441,11 @@ fn read(c: &mut Caller<'_, Host>, ptr: i32, len: i32, max: usize) -> Result<Vec<
 
 fn write(c: &mut Caller<'_, Host>, ptr: i32, bytes: &[u8]) -> Result<(), Error> {
     charge(c, bytes.len() as u64 * GAS_BYTE)?;
+    put(c, ptr, bytes)
+}
+
+/// `write` for bytes that are paid for already.
+fn put(c: &mut Caller<'_, Host>, ptr: i32, bytes: &[u8]) -> Result<(), Error> {
     let m = memory(c)?;
     let ptr = ptr as u32 as usize;
     match m
@@ -459,10 +490,21 @@ pub const CALL_NO_CONTRACT: i32 = 5;
 
 /// The host functions a contract may import (all from module "env"). Pointers and lengths are
 /// i32 read as unsigned; amounts, heights and gas are i64 read as unsigned.
-fn linker() -> &'static Linker<Host> {
-    static L: OnceLock<Linker<Host>> = OnceLock::new();
-    L.get_or_init(|| {
-        let mut l = Linker::<Host>::new(engine());
+fn linker(r: &'static Rules) -> &'static Linker<Host> {
+    static L: [OnceLock<Linker<Host>>; 2] = [const { OnceLock::new() }; 2];
+    which(r, &L).get_or_init(|| {
+        let mut l = Linker::<Host>::new(engine(r));
+        if r.knows_time {
+            l.func_wrap(
+                "env",
+                "time",
+                |mut c: Caller<'_, Host>| -> Result<i64, Error> {
+                    charge(&mut c, GAS_HOST_CALL)?;
+                    Ok(c.data().at.time as i64)
+                },
+            )
+            .unwrap();
+        }
         l.func_wrap(
             "env",
             "input_len",
@@ -527,7 +569,7 @@ fn linker() -> &'static Linker<Host> {
             "height",
             |mut c: Caller<'_, Host>| -> Result<i64, Error> {
                 charge(&mut c, GAS_HOST_CALL)?;
-                Ok(c.data_mut().world().height as i64)
+                Ok(c.data().at.height as i64)
             },
         )
         .unwrap();
@@ -536,13 +578,21 @@ fn linker() -> &'static Linker<Host> {
             "env",
             "storage_read",
             |mut c: Caller<'_, Host>, kp: i32, kl: i32, vp: i32, cap: i32| -> Result<i32, Error> {
-                charge(&mut c, GAS_HOST_CALL + GAS_STORAGE_READ)?;
+                let r = c.data().at.rules;
+                charge(&mut c, GAS_HOST_CALL + r.gas_storage_read)?;
                 let key = read(&mut c, kp, kl, MAX_KEY_BYTES)?;
                 let Some(v) = c.data().storage.get(&key) else {
                     return Ok(-1);
                 };
                 let n = v.len().min(cap as u32 as usize);
-                write(&mut c, vp, &v[..n])?;
+                match r.gas_storage_read_byte {
+                    // the node had to read and hash all of it, whatever the contract wants to see
+                    Some(each) => {
+                        charge(&mut c, v.len() as u64 * each)?;
+                        put(&mut c, vp, &v[..n])?;
+                    }
+                    None => write(&mut c, vp, &v[..n])?,
+                }
                 Ok(v.len() as i32)
             },
         )
@@ -735,6 +785,10 @@ fn linker() -> &'static Linker<Host> {
                     c.data_mut().last_return = f.ret;
                     Ok(CALL_OK)
                 } else {
+                    if c.data().at.rules.tells_why {
+                        let n = f.error.floor_char_boundary(MAX_ABORT_BYTES);
+                        c.data_mut().last_return = f.error.as_bytes()[..n].to_vec();
+                    }
                     Ok(CALL_FAILED)
                 }
             },
@@ -783,8 +837,8 @@ fn trap_name(e: &Error) -> String {
 }
 
 /// Gas a call to `code` costs before it runs.
-pub fn call_upfront(code: &[u8]) -> u64 {
-    GAS_CALL_BASE + code.len() as u64 * GAS_CALL_CODE_BYTE
+pub fn call_upfront(r: &Rules, code: &[u8]) -> u64 {
+    GAS_CALL_BASE + code.len() as u64 * r.gas_call_code_byte
 }
 
 /// Run contract `me`: `entry` None = a method that cannot be run (fails as "no such method"); for a
@@ -807,7 +861,7 @@ pub fn run(
         .contracts
         .get(&me)
         .and_then(|c| world.code.get(&c.code_hash))
-        .map(|c| call_upfront(&c))
+        .map(|c| call_upfront(world.at.rules, &c))
         .unwrap_or(GAS_CALL_BASE);
     match entry {
         Some(m) => run_entry(
@@ -867,7 +921,8 @@ pub fn run_entry(
         .code
         .get(&code_hash)
         .expect("a contract's code is there");
-    let Some(module) = module(&code_hash, &code) else {
+    let at = world.at;
+    let Some(module) = module(at.rules, &code_hash, &code) else {
         return (world, fail(upfront, "invalid code"));
     };
     let cp = world.checkpoint();
@@ -881,6 +936,7 @@ pub fn run_entry(
     let storage = world.storage.take(&me);
     let host = Host {
         world: Some(world),
+        at,
         me,
         caller,
         value,
@@ -900,11 +956,11 @@ pub fn run_entry(
             .trap_on_grow_failure(false)
             .build(),
     };
-    let mut store = Store::new(engine(), host);
+    let mut store = Store::new(engine(at.rules), host);
     store.limiter(|h| &mut h.limits);
     store.set_fuel(gas - upfront).expect("fuel metering is on");
     let result = (|| -> Result<(), (Option<Error>, &'static str)> {
-        let inst = linker()
+        let inst = linker(at.rules)
             .instantiate_and_start(&mut store, &module)
             .map_err(|e| {
                 if e.as_trap_code().is_some() {

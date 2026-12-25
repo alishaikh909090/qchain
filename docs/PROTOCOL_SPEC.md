@@ -11,7 +11,7 @@ changes. Rust names in `code` point to the implementation.
 Contents: 1 Encoding · 2 Cryptography · 3 Transactions · 4 State · 5 Transaction rules · 6 Block-level
 rules · 7 Blocks and validity · 8 Consensus · 9 Genesis and protocols · 10 Networking · 11 Storage and
 sync · 12 Bitcoin anchoring · 13 Node policy (not consensus) · 14 Constants · 15 Test vectors ·
-16 Smart contracts (protocol 3)
+16 Smart contracts (protocol 3) · 17 Protocol 4 (draft)
 
 ---
 
@@ -675,3 +675,46 @@ limited | other>`, the host messages `contract exports no memory`, `memory acces
 a read-only call`, `method name is not UTF-8`, `host error`, and `abort: …`. An `init` export of
 another type than `() → ()` fails the deploy with `no such method`. A receipt records the outermost
 contract's error; a callee's failure shows only as the status its caller received.
+
+## 17. Protocol 4 (draft, `src/rules.rs`)
+
+**Status: a draft.** It runs, but its rules can still change until a release says that they are fixed, and a chain made with the draft may then
+stop working. `qchain init` therefore still makes protocol 3 chains; `--protocol 4` asks for the draft. Why each rule is as it is:
+`PROPOSAL_PROTOCOL4.md`. Everything not named here is as under protocol 3.
+
+**17.1 Amounts.** Every amount in the state, in transactions and in contracts counts **units**; a coin is `COIN` = 1,000,000 units. The rules only ever count
+units. Under protocols 1 to 3 a unit is a coin. `MAX_GENESIS_SUPPLY` stays 2^60, in units: about 1.15 million million coins.
+
+| Name | Protocol 3 | Protocol 4 (units) | in coins |
+|---|---|---|---|
+| `MIN_STAKE` / `MIN_SELF_STAKE` | 10,000 / 5,000 | 10,000,000,000 / 5,000,000,000 | 10,000 / 5,000 |
+| `MIN_DELEGATION` | 1,000 | 1,000,000,000 | 1,000 |
+| Gas for one unit (`gas_per_unit`) | 1,000,000 | 1 | 1,000,000 gas cost 1 coin, as before |
+| `MIN_FEE` | none (nodes ask for 1) | 100,000 | 0.1 |
+| Reward | 1,000 for each block | 30,000 for each millisecond | 30 for each second |
+| `FUEL_CALL` / `FUEL_CALL_INDIRECT` | 3 / 6 | 6 / 12 | |
+| `GAS_CALL_CODE_BYTE` | 16 | 32 | |
+| `GAS_STORAGE_READ` | 2,000, and `GAS_BYTE` for each byte copied | 12,000, and `GAS_STORAGE_READ_BYTE` = 2 for each byte of the stored value | |
+
+**17.2 The lowest fee is a rule.** Between checks 4 and 5 of §5: `fee ≥ MIN_FEE`, else `FeeTooLow`. Exempt, because the chain needs them and each is only valid
+once: Evidence, ProposalEvidence, Unjail. A contract transaction must also pay for its gas (§16); the higher of the two counts, they are not added.
+
+**17.3 State.** `StateV4 { time: u64, gap: u64 }`: the `time` of the newest block (ms; 0 after genesis), and how many milliseconds of it are paid for by the next block's reward. The
+state root's last part becomes `encode((unbonding, minted, burned, v2.reward_pool, protocol, v3.receipts, v4))`; the rest of it, its prefix included, is as under protocol 3.
+
+**17.4 Reward for time.** `begin_block` also takes the block's `time`. Step 4 pays `v4.gap · 30,000` units in place of `BLOCK_REWARD`, shared as before. Then, for block `h` with time `t`:
+`gap = 0` if `h = 1`, else `min(t − v4.time, MAX_PAID_MS)` with `MAX_PAID_MS` = 60,000; and `v4.time = t`.
+
+So a leader is paid for the time between the two blocks *before* its own. The time it writes itself into its header decides what the *next* leader gets. That is on purpose: if a leader were paid up to
+its own time, one that sets its clock 15 s ahead (as far as the others vote for) would take on a busy chain the reward of the 14 blocks after it as well. The sum paid for a stretch of time is the same
+however many blocks it has; a chain that stands still is paid for one minute of it.
+
+**17.5 Time for contracts.** Host function `time: () → i64`, cost `GAS_HOST_CALL`: `v4.time / 1000`, the time of the block the call is in, in whole seconds since 1970; in a read-only call that of
+the newest block. It never goes back. The leader chooses it, up to about 15 s ahead of the others' clocks (node policy, §13) and not before the last block: good for days, useless as a random number. A
+module that imports `time` cannot be instantiated under protocol 3.
+
+**17.6 Reading.** `storage_read` costs `GAS_HOST_CALL + GAS_STORAGE_READ` and the key's bytes before the read, and after it `GAS_STORAGE_READ_BYTE` for each byte of the stored value, whatever `cap` is. Copying it
+costs nothing more. A key that is not set costs only the first part.
+
+**17.7 Why a callee failed.** When `call` returns `CALL_FAILED`, `return_len` and `return_read` give the callee's receipt error (§16) as UTF-8, cut to at most 256 bytes at the end of a character. Under protocol
+3 they give nothing. For the other statuses there is nothing to give, as before.

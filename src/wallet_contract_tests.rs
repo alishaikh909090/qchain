@@ -38,7 +38,7 @@ pub(super) fn refused(
     assert_eq!(n.c.state.acct(t).balance, had);
 }
 pub(super) fn pay(n: &mut Net, u: usize, to: &Address, amount: u64) {
-    let tx = n.tx(u, TxKind::Transfer { to: *to, amount }, 1);
+    let tx = n.tx(u, TxKind::Transfer { to: *to, amount }, LEAST);
     assert!(n.block(&[tx]).is_empty());
 }
 pub(super) fn done(n: &mut Net, u: usize, t: &Address, method: &str, input: &[u8]) -> Receipt {
@@ -82,7 +82,7 @@ fn wallet(n: &mut Net) -> Address {
 
 #[test]
 fn multisig_pays_only_when_enough_agree() {
-    let mut n = Net::new(3);
+    let mut n = Net::new(P);
     let w = wallet(&mut n);
     let to = [7u8; 32];
     assert_eq!(
@@ -202,7 +202,7 @@ fn multisig_pays_only_when_enough_agree() {
 
 #[test]
 fn multisig_listens_to_its_owners_only() {
-    let mut n = Net::new(3);
+    let mut n = Net::new(P);
     let (a, b, c) = (n.addr(0), n.addr(1), n.addr(2));
     // carol is no owner here
     let (w, r) = n.deploy(2, MULTISIG, &owners(1, &[a, b]));
@@ -301,7 +301,7 @@ fn multisig_listens_to_its_owners_only() {
 
 #[test]
 fn multisig_refuses_owners_that_make_no_sense() {
-    let mut n = Net::new(3);
+    let mut n = Net::new(P);
     let (a, b) = (n.addr(0), n.addr(1));
     let many: Vec<Address> = (1..=17u8).map(|i| [i; 32]).collect();
     let bad = |w: Address| {
@@ -348,7 +348,7 @@ fn multisig_refuses_owners_that_make_no_sense() {
 
 #[test]
 fn multisig_changes_its_owners() {
-    let mut n = Net::new(3);
+    let mut n = Net::new(P);
     let (a, b, c) = (n.addr(0), n.addr(1), n.addr(2));
     let w = wallet(&mut n);
     // carol's key was stolen: a payment she and the thief want is open and has enough approvals
@@ -388,7 +388,7 @@ fn multisig_changes_its_owners() {
 
 #[test]
 fn multisig_holds_tokens_and_calls_contracts() {
-    let mut n = Net::new(3);
+    let mut n = Net::new(P);
     let w = wallet(&mut n);
     let (b, t) = (n.addr(1), token(&mut n, 1_000));
     done(&mut n, 0, &t, "transfer", &args(&[&w], &[300]));
@@ -496,9 +496,9 @@ fn multisig_holds_tokens_and_calls_contracts() {
         "propose_call",
         &call(&outer, 0, "execute", &u64le(0)),
     );
-    agree(&mut n, 8); // bob pays 2 coins for this
+    agree(&mut n, 8); // bob pays for this
     done(&mut n, 0, &w, "execute", &u64le(8));
-    assert_eq!(n.c.state.acct(&b).balance, had - 2 + 5);
+    assert_eq!(n.c.state.acct(&b).balance, had - FEE + 5);
 }
 
 /// 1,000 random calls by three people, of whom two or three are owners at a time, against a model.
@@ -511,7 +511,7 @@ fn multisig_random_use_matches_the_model() {
         owners: Option<(u64, Vec<usize>)>,
     }
     let mut d = Dice(20261225);
-    let mut n = Net::new(3);
+    let mut n = Net::new(P);
     let all: Vec<Address> = (0..3).map(|i| n.addr(i)).collect();
     let w = wallet(&mut n);
     let to = [7u8; 32];
@@ -670,7 +670,7 @@ pub(super) fn until(n: &mut Net, h: u64) {
 
 #[test]
 fn timelock_all_at_once() {
-    let mut n = Net::new(3);
+    let mut n = Net::new(P);
     let t = clock(&mut n);
     let b = n.addr(1);
     let end = n.c.height() + 8;
@@ -718,7 +718,7 @@ fn timelock_all_at_once() {
     let had = n.c.state.acct(&b).balance;
     let r = done(&mut n, 1, &t, "claim", &u64le(0)); // in block `end`, not one earlier
     assert_eq!((num(&r.ret), n.c.height()), (700, end));
-    assert_eq!(n.c.state.acct(&b).balance, had + 700 - 2);
+    assert_eq!(n.c.state.acct(&b).balance, had + 700 - FEE);
     refused(
         &mut n,
         1,
@@ -732,7 +732,7 @@ fn timelock_all_at_once() {
 
 #[test]
 fn timelock_little_by_little_and_cancelled() {
-    let mut n = Net::new(3);
+    let mut n = Net::new(P);
     let t = clock(&mut n);
     let (a, b) = (n.addr(0), n.addr(1));
     let s = n.c.height() + 1;
@@ -770,7 +770,7 @@ fn timelock_little_by_little_and_cancelled() {
     let had = n.c.state.acct(&a).balance;
     // in block s + 20: 666 have grown and stay, 334 go back
     assert_eq!(num(&done(&mut n, 0, &t, "cancel", &u64le(0)).ret), 334);
-    assert_eq!(n.c.state.acct(&a).balance, had + 334 - 2);
+    assert_eq!(n.c.state.acct(&a).balance, had + 334 - FEE);
     refused(
         &mut n,
         0,
@@ -818,7 +818,7 @@ fn timelock_little_by_little_and_cancelled() {
 
 #[test]
 fn timelock_refuses_what_makes_no_sense() {
-    let mut n = Net::new(3);
+    let mut n = Net::new(P);
     let t = clock(&mut n);
     let b = n.addr(1);
     let h = 1_000;
@@ -926,7 +926,7 @@ fn timelock_refuses_a_token_that_delivers_less() {
         (i64.store (i32.const 8) (i64.const 90))
         (call $set (i32.const 0) (i32.const 1) (i32.const 8) (i32.const 8))))"#;
     let code = wat::parse_bytes(wat).unwrap();
-    let mut n = Net::new(3);
+    let mut n = Net::new(P);
     let t = clock(&mut n);
     let (tok, r) = n.deploy(0, &code, b"");
     assert!(r.ok, "{}", r.error);
@@ -959,7 +959,7 @@ fn timelock_random_use_matches_the_model() {
         (s, _, e) => (l.amount as u128 * (h - s) as u128 / (e - s) as u128) as u64,
     };
     let mut d = Dice(424242);
-    let mut n = Net::new(3);
+    let mut n = Net::new(P);
     let t = clock(&mut n);
     let tok = token(&mut n, 30_000_000_000);
     let who: Vec<Address> = (0..3).map(|i| n.addr(i)).collect();
@@ -1064,7 +1064,7 @@ fn timelock_random_use_matches_the_model() {
         } else {
             no += 1
         }
-        change[u] -= vm::gas_fee(GAS) as i64;
+        change[u] -= gas_fee(GAS) as i64;
         for i in 0..3 {
             let now = n.c.state.acct(&who[i]).balance;
             assert_eq!(
@@ -1115,13 +1115,13 @@ fn timelock_random_use_matches_the_model() {
 /// What it costs, so that people know how much gas to buy.
 #[test]
 fn what_the_wallet_contracts_cost() {
-    let mut n = Net::new(3);
+    let mut n = Net::new(P);
     let w = wallet(&mut n);
     let b = n.addr(1);
     let show = |what: &str, r: Receipt| {
         assert!(r.ok, "{what}: {}", r.error);
         println!("{what}: {} gas", r.gas_used);
-        assert!(r.gas_used < 1_000_000);
+        assert!(r.gas_used < GAS / 2);
     };
     show(
         "propose_pay",
@@ -1151,7 +1151,7 @@ fn what_the_wallet_contracts_cost() {
 #[test]
 fn coins_sent_by_contracts_are_listed() {
     use crate::store::{BY_HOLDER, BY_TX, Item, Role, Store};
-    let mut n = Net::new(3);
+    let mut n = Net::new(P);
     let mut ran: Vec<(Block, Ran)> = vec![];
     let keep = |n: &Net, ran: &mut Vec<_>| ran.push((n.c.tip().clone(), n.c.state.v3.ran()));
     let (a, b) = (n.addr(0), n.addr(1));
@@ -1241,7 +1241,7 @@ fn coins_sent_by_contracts_are_listed() {
             amount: 0,
             gas: GAS,
         };
-        n.tx(u, kind, 2)
+        n.tx(u, kind, FEE)
     };
     assert!(go(&mut n, &mut ran, 1, &piggy, "deposit", b"", 9).ok);
     let txs = [one(&n, 0, u64le(15)), one(&n, 1, u64le(9))];

@@ -36,7 +36,7 @@ fn refused(n: &mut Net, u: usize, t: &Address, method: &str, input: &[u8], why: 
 
 #[test]
 fn says_what_it_is() {
-    let mut n = Net::new(3);
+    let mut n = Net::new(P);
     let t = token(&mut n, 100_000, 0);
     assert_eq!(n.view(&t, "standard", b"").ret, b"QTS-1");
     assert_eq!(n.view(&t, "symbol", b"").ret, b"QTK");
@@ -52,7 +52,7 @@ fn says_what_it_is() {
 
 #[test]
 fn refuses_a_token_that_makes_no_sense() {
-    let mut n = Net::new(3);
+    let mut n = Net::new(P);
     for (input, why) in [
         (
             init(1, 2, 0, "QTK"),
@@ -105,7 +105,7 @@ fn refuses_a_token_that_makes_no_sense() {
 
 #[test]
 fn transfers() {
-    let mut n = Net::new(3);
+    let mut n = Net::new(P);
     let t = token(&mut n, 1_000, 0);
     let (a, b) = (n.addr(0), n.addr(1));
     let r = n.call(0, &t, "transfer", &args(&[&b], &[300]), 0);
@@ -140,7 +140,7 @@ fn transfers() {
 
 #[test]
 fn allowances() {
-    let mut n = Net::new(3);
+    let mut n = Net::new(P);
     let t = token(&mut n, 1_000, 0);
     let (a, b, c) = (n.addr(0), n.addr(1), n.addr(2));
     // bob may take 100 of alice's tokens
@@ -213,7 +213,7 @@ fn allowances() {
 
 #[test]
 fn minting_and_burning() {
-    let mut n = Net::new(3);
+    let mut n = Net::new(P);
     let t = token(&mut n, 1_000, 1);
     let (a, b) = (n.addr(0), n.addr(1));
     let only = "only the owner can do this";
@@ -252,7 +252,7 @@ fn minting_and_burning() {
 /// Until v0.26.0 coins sent with a token's method stayed in the contract, and nobody could ever take them out.
 #[test]
 fn coins_sent_by_mistake_come_back() {
-    let mut n = Net::new(3);
+    let mut n = Net::new(P);
     let t = token(&mut n, 1_000, 1);
     let (a, b) = (n.addr(0), n.addr(1));
     for (m, input) in [
@@ -266,13 +266,13 @@ fn coins_sent_by_mistake_come_back() {
         let had = n.balance(&a);
         let r = n.call(0, &t, m, &input, 700);
         assert_eq!(r.error, "abort: this call takes no coins", "{m}");
-        assert_eq!((n.balance(&a), n.balance(&t)), (had - 2, 0));
+        assert_eq!((n.balance(&a), n.balance(&t)), (had - FEE, 0));
     }
 }
 
 #[test]
 fn other_contracts_can_use_it() {
-    let mut n = Net::new(3);
+    let mut n = Net::new(P);
     let t = token(&mut n, 1_000, 0);
     let (d, r) = n.deploy(0, DRIPPER, &t);
     assert!(r.ok);
@@ -294,7 +294,7 @@ fn random_use_matches_the_model() {
         x64 ^= x64 << 17;
         x64 % n
     };
-    let mut n = Net::new(3);
+    let mut n = Net::new(P);
     let t = token(&mut n, 1_000, 1);
     let who: Vec<Address> = (0..3).map(|i| n.addr(i)).collect();
     let (mut bal, mut allow, mut supply) = ([1_000u64, 0, 0], [[0u64; 3]; 3], 1_000u64);
@@ -373,7 +373,7 @@ fn random_use_matches_the_model() {
 /// What it costs, so that a wallet can buy the right amount. Not a rule: a token may be written differently.
 #[test]
 fn costs_less_than_one_coin() {
-    let mut n = Net::new(3);
+    let mut n = Net::new(P);
     let t = token(&mut n, 1_000_000, 1);
     let (a, b, c) = (n.addr(0), n.addr(1), n.addr(2));
     let mut most = 0;
@@ -397,7 +397,7 @@ fn costs_less_than_one_coin() {
 #[test]
 fn index_of_movements() {
     use crate::store::{BY_HOLDER, BY_TOKEN, Item, Role, Store};
-    let mut n = Net::new(3);
+    let mut n = Net::new(P);
     let (a, b, c) = (n.addr(0), n.addr(1), n.addr(2));
     let mut stored: Vec<(crate::chain::Block, Vec<Receipt>)> = vec![];
     let from = n.c.height();
@@ -484,7 +484,7 @@ fn index_of_movements() {
 fn tokens_as_the_pages_see_them() {
     use crate::chain::ViewSnapshot;
     use crate::tokens::describe;
-    let mut n = Net::new(3);
+    let mut n = Net::new(P);
     let t = token(&mut n, u64::MAX, 1);
     let old = n
         .deploy(1, super::TOKEN, &[&u64le(500)[..], b"Old"].concat())
