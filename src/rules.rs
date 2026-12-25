@@ -3,8 +3,10 @@
 //!
 //! Protocols 1 to 3 can never change: chains exist that were made with them, and they are executed again block by block.
 
-/// Units in a coin from protocol 4 on. Before, a unit was a coin.
+/// Units in a coin from protocol 5 on. Before, a unit was a coin.
 pub const COIN: u64 = 1_000_000;
+/// In milliseconds.
+pub const DAY: u64 = 86_400_000;
 
 #[derive(Debug, PartialEq)]
 pub struct Rules {
@@ -36,6 +38,13 @@ pub struct Rules {
     pub gas_storage_read: u64,
     /// For each byte of the stored value; None: for each byte copied, `vm::GAS_BYTE`.
     pub gas_storage_read_byte: Option<u64>,
+    /// Units kept for each byte a contract stores, until the entry is gone (`vm::World::deposits`).
+    pub deposit_per_byte: u64,
+    /// How long coins taken out of stake can still be slashed, how long a raised commission waits, and how long jail is, in milliseconds. 0: counted
+    /// in blocks (`chain::UNBOND_BLOCKS` and the ones beside it).
+    pub unbond_ms: u64,
+    pub commission_ms: u64,
+    pub jail_ms: u64,
     /// No rule: the gas a command buys for a call if nobody says how much. Enough for a contract that calls two others.
     pub usual_gas: u64,
 }
@@ -59,10 +68,14 @@ const UP_TO_3: Rules = Rules {
     gas_call_code_byte: crate::vm::GAS_CALL_CODE_BYTE,
     gas_storage_read: crate::vm::GAS_STORAGE_READ,
     gas_storage_read_byte: None,
+    deposit_per_byte: 0,
+    unbond_ms: 0,
+    commission_ms: 0,
+    jail_ms: 0,
     usual_gas: 2_000_000,
 };
 
-const FOUR: Rules = Rules {
+const FIVE: Rules = Rules {
     coin: COIN,
     decimals: 6,
     min_stake: 10_000 * COIN,
@@ -84,21 +97,65 @@ const FOUR: Rules = Rules {
     gas_call_code_byte: 32,
     gas_storage_read: 12_000,
     gas_storage_read_byte: Some(2),
+    // a coin for a thousand bytes. Never more than ten times what the gas for writing them costs, so the fee a sender signs is also a limit for this
+    deposit_per_byte: COIN / 1000,
+    unbond_ms: 7 * DAY,
+    commission_ms: DAY,
+    jail_ms: DAY / 144,
     usual_gas: 4_000_000,
 };
 
 static OLD: Rules = UP_TO_3;
-static NEW: Rules = FOUR;
+static NEW: Rules = FIVE;
+
+/// The protocols this version knows. 4 was the first draft of protocol 5, only in v0.29.0; its rules are gone.
+pub fn known(protocol: u32) -> bool {
+    matches!(protocol, 1 | 2 | 3 | 5)
+}
 
 /// The numbers of this protocol.
 pub fn rules(protocol: u32) -> &'static Rules {
-    if protocol >= 4 { &NEW } else { &OLD }
+    if protocol >= 5 { &NEW } else { &OLD }
 }
 
 impl Rules {
     /// Smallest fee that buys `gas`, the lowest fee of any transaction included.
     pub fn gas_fee(&self, gas: u64) -> u64 {
         gas.div_ceil(self.gas_per_unit).max(self.min_fee)
+    }
+
+    /// How long coins taken out of stake are held.
+    pub fn unbonding(&self) -> String {
+        match self.unbond_ms / DAY {
+            0 => format!("{} blocks", crate::chain::UNBOND_BLOCKS),
+            days => format!("{days} days"),
+        }
+    }
+    /// How long a raised commission waits.
+    pub fn commission_wait(&self) -> String {
+        match self.commission_ms / 3_600_000 {
+            0 => format!("{} blocks", crate::chain::COMMISSION_DELAY),
+            hours => format!("{hours} hours"),
+        }
+    }
+    /// The end of a wait, as the state counts it, for people.
+    pub fn when(&self, at: u64) -> String {
+        if !self.knows_time {
+            return format!("#{at}");
+        }
+        // the date from the days since 1970 (Howard Hinnant, "chrono-compatible low-level date algorithms")
+        let (days, ms) = (at / DAY + 719_468, at % DAY);
+        let (era, doe) = (days / 146_097, days % 146_097);
+        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let (d, m) = (
+            doy - (153 * mp + 2) / 5 + 1,
+            if mp < 10 { mp + 3 } else { mp - 9 },
+        );
+        let y = yoe + era * 400 + (m <= 2) as u64;
+        let min = ms / 60_000;
+        format!("{y}-{m:02}-{d:02} {:02}:{:02} UTC", min / 60, min % 60)
     }
 
     /// Units as coins, the way people read them: "1.5", "0.000001", "20,000" is written without the comma.
@@ -147,12 +204,15 @@ mod tests {
         for p in 1..=3 {
             assert_eq!(rules(p), &UP_TO_3);
         }
-        assert_eq!(rules(4), &FOUR);
-        for r in [&UP_TO_3, &FOUR] {
+        assert_eq!(rules(5), &FIVE);
+        for r in [&UP_TO_3, &FIVE] {
             assert_eq!(10u64.pow(r.decimals), r.coin);
             // paid for each block or for time, not both
             assert!((r.block_reward == 0) != (r.reward_per_ms == 0));
             assert_eq!(r.knows_time, r.reward_per_ms > 0);
+            for ms in [r.unbond_ms, r.commission_ms, r.jail_ms] {
+                assert_eq!(r.knows_time, ms > 0);
+            }
         }
         // the numbers of the protocols that exist, written out: a change of a constant must not change them unseen
         let r = rules(3);
@@ -166,7 +226,7 @@ mod tests {
         );
         assert_eq!((r.fuel_call, r.fuel_call_indirect), (3, 6));
         assert_eq!((r.gas_call_code_byte, r.gas_storage_read), (16, 2_000));
-        let r = rules(4);
+        let r = rules(5);
         assert_eq!(r.reward_per_ms * 1000, 30 * r.coin);
         assert_eq!(r.gas_fee(1_000_000), r.coin); // as before: a coin for a million
         assert_eq!(
@@ -176,8 +236,32 @@ mod tests {
     }
 
     #[test]
+    fn waits_for_people() {
+        let (old, new) = (rules(3), rules(5));
+        assert_eq!(
+            (old.unbonding(), new.unbonding()),
+            ("20 blocks".into(), "7 days".into())
+        );
+        assert_eq!(
+            (old.commission_wait(), new.commission_wait()),
+            ("20 blocks".into(), "24 hours".into())
+        );
+        assert_eq!(old.when(77), "#77");
+        for (at, date) in [
+            (0, "1970-01-01 00:00 UTC"),
+            (951_782_400_000, "2000-02-29 00:00 UTC"),
+            (951_868_800_000, "2000-03-01 00:00 UTC"),
+            (1_798_195_620_000, "2026-12-25 10:47 UTC"),
+            (1_798_761_599_999, "2026-12-31 23:59 UTC"),
+            (4_107_542_400_000, "2100-03-01 00:00 UTC"),
+        ] {
+            assert_eq!(new.when(at), date);
+        }
+    }
+
+    #[test]
     fn coins_are_written_and_read_exactly() {
-        let r = rules(4);
+        let r = rules(5);
         for (u, s) in [
             (0, "0"),
             (1, "0.000001"),

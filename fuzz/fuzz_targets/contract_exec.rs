@@ -1,4 +1,4 @@
-//! Contracts (protocol 3, and 4 for inputs of odd length) under hostile input: arbitrary WebAssembly deployed and called, and
+//! Contracts (protocol 3, and 5 for inputs of odd length) under hostile input: arbitrary WebAssembly deployed and called, and
 //! random call sequences against the example contracts (counter, token, piggy bank, and a dripper
 //! that calls the token). Signatures are
 //! skipped (`apply_tx_sig_checked`): the target is the VM and the accounting around it.
@@ -64,19 +64,19 @@ struct Fixture {
     exchange: Address,
 }
 
-/// The protocol of this run: 3, or 4 for inputs of odd length.
+/// The protocol of this run: 3, or 5 for inputs of odd length.
 static PROTOCOL: AtomicU32 = AtomicU32::new(3);
 
-/// `fee` as under protocol 3. Under protocol 4 calls get twice the gas, since much costs up to twice as much, and pay for it.
+/// `fee` as under protocol 3. Under protocol 5 calls get twice the gas, since much costs up to twice as much, and pay for it.
 fn tx(k: &Keypair, nonce: u64, mut kind: TxKind, mut fee: u64) -> Tx {
-    if PROTOCOL.load(Relaxed) == 4 {
+    if PROTOCOL.load(Relaxed) == 5 {
         let mut bought = 0;
         if let TxKind::Call { gas, .. } | TxKind::Deploy { gas, .. } | TxKind::Upgrade { gas, .. } = &mut kind {
             fee -= vm::gas_fee(*gas).min(fee);
             *gas = (*gas * 2).min(vm::MAX_TX_GAS);
             bought = *gas;
         }
-        fee += rules(4).gas_fee(bought);
+        fee += rules(5).gas_fee(bought);
     }
     Tx {
         body: TxBody {
@@ -95,7 +95,7 @@ fn tx(k: &Keypair, nonce: u64, mut kind: TxKind, mut fee: u64) -> Tx {
 fn fixture() -> &'static Fixture {
     static F: [OnceLock<Fixture>; 2] = [const { OnceLock::new() }; 2];
     let protocol = PROTOCOL.load(Relaxed);
-    F[(protocol == 4) as usize].get_or_init(|| {
+    F[(protocol == 5) as usize].get_or_init(|| {
         let coin = rules(protocol).coin;
         let keys: Vec<Keypair> = (0..6u8).map(|i| Keypair::from_seed(&[i + 1; 32])).collect();
         let g = Genesis {

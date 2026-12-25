@@ -62,20 +62,30 @@ fn compute(tx_sig: &[u8], vote_sig: &[u8]) -> Value {
     let c1 = Chain::from_genesis_protocol(&g, 1);
     let c2 = Chain::from_genesis_protocol(&g, 2);
     let c3 = Chain::from_genesis_protocol(&g, 3);
-    // protocol 4 counts millionths, so its genesis has a million times the numbers; then twelve blocks without transactions
+    // protocol 5 counts millionths, so its genesis has a million times the numbers; then sixteen blocks without transactions
     let mut g4 = genesis();
     g4.validators.iter_mut().for_each(|v| v.1 *= 1_000_000);
     g4.alloc.iter_mut().for_each(|a| a.1 *= 1_000_000);
-    let mut c4 = Chain::from_genesis_protocol(&g4, 4);
+    let mut c4 = Chain::from_genesis_protocol(&g4, 5);
     let root4 = state_root(&c4.state);
     let mut run4 = vec![];
     let mut time = 1_800_000_000_000u64;
-    for height in 1..=12u64 {
+    for height in 1..=16u64 {
         let leader = c4.proposer_for(height, 0);
-        time += height * height * 1_000; // the last ones are more than a minute apart
+        time += height * height * 1_000; // from the eighth on more than a minute apart
+        if height > 12 {
+            time += 3 * crate::rules::DAY; // so that the first marks are given up
+        }
         begin_block(&mut c4.state, height, &[], &[], &leader, time).unwrap();
         run4.push(json!([time, h(&leader)]));
     }
+    let entry = (b"name", b"qchain!");
+    let stored = [&key(1).address()[..], entry.1].concat();
+    let mut with = c4.state.clone();
+    let mut st = with.v3.storage.take(&[0x11; 32]);
+    std::sync::Arc::make_mut(&mut st).insert(entry.0.to_vec(), stored.clone());
+    (with.v3.storage).put_back([0x11; 32], st, [&entry.0.to_vec()]);
+    with.v5.deposits = crate::vm::deposit(with.rules(), entry.0.len(), entry.1.len());
     let deploy = TxKind::Deploy {
         code: b"\0asm\x01\0\0\0".to_vec(),
         input: b"hi".to_vec(),
@@ -160,16 +170,25 @@ fn compute(tx_sig: &[u8], vote_sig: &[u8]) -> Value {
                 "state_root": h(&state_root(&c3.state)),
                 "genesis_block_hash": h(&c3.tip().header.hash()),
             },
-            "protocol_4": {
-                "about": "a draft: these values can still change. Every stake and amount above times 1,000,000, then twelve blocks without transactions and without last_commit: [time in ms, leader of round 0]",
-                "genesis_bin_sha3": h(&sha3(&genesis_to_bytes(&g4, 4))),
+            "protocol_5": {
+                "about": "a draft: these values can still change. Every stake and amount above times 1,000,000, then sixteen blocks without transactions and without last_commit: [time in ms, leader of round 0]",
+                "genesis_bin_sha3": h(&sha3(&genesis_to_bytes(&g4, 5))),
                 "state_root": h(&root4),
                 "genesis_block_hash": h(&c4.tip().header.hash()),
                 "blocks": run4,
                 "minted": c4.state.minted,
-                "gap": c4.state.v4.gap,
-                "turns": c4.state.v4.turns.iter().map(|(a, n)| json!([h(a), n.to_string()])).collect::<Vec<_>>(),
+                "gap": c4.state.v5.gap,
+                "turns": c4.state.v5.turns.iter().map(|(a, n)| json!([h(a), n.to_string()])).collect::<Vec<_>>(),
+                "marks": c4.state.v5.marks,
                 "state_root_after": h(&state_root(&c4.state)),
+                "entry": {
+                    "about": "then contract 1111... stores this for key 1: what is stored, the deposit kept for it, and the state root with both (its coins are not taken here)",
+                    "key": h(entry.0),
+                    "value": h(entry.1),
+                    "stored": h(&stored),
+                    "deposit": with.v5.deposits,
+                    "state_root": h(&state_root(&with)),
+                },
             },
         },
         "merkle_tree": {

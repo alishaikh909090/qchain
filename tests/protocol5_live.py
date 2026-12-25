@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""The draft of protocol 4 on a live network of four validators with unequal stakes, checked against a second implementation of its rules, written here
+"""The draft of protocol 5 on a live network of four validators with unequal stakes, checked against a second implementation of its rules, written here
 from docs/PROTOCOL_SPEC.md §17 and not from the Rust code:
   - who leads round 0 of each block (§17.8), from the stakes alone;
   - how many new coins there are (§17.4), from the blocks' times alone, and that all coins add up;
   - that a transaction below the lowest fee is refused (§17.2), and what the API says about the coin (§17.1);
-  - that a stop of the network is paid for one minute at most is a unit test (src/protocol4_tests.rs): it would take too long here.
-usage: python3 tests/protocol4_live.py      (ports 9660 to 9663 and 8660; about two minutes)"""
+  - that a stop of the network is paid for one minute at most is a unit test (src/protocol5_tests.rs): it would take too long here.
+usage: python3 tests/protocol5_live.py      (ports 9660 to 9663 and 8660; about two minutes)"""
 import json, os, shutil, subprocess, sys, tempfile, time, urllib.request
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 B = os.environ.get("B", ROOT + "/target/release/qchain")
 COIN, PER_MS, MAX_MS = 1_000_000, 30_000, 60_000
-D = tempfile.mkdtemp(prefix="qchain-p4-")
+D = tempfile.mkdtemp(prefix="qchain-p5-")
 bad = 0
 
 def api(p): return json.load(urllib.request.urlopen("http://127.0.0.1:8660/api/" + p, timeout=10))
@@ -38,7 +38,7 @@ def next_leader(stakes, credit):
 
 nodes = []
 try:
-    print(cli("init", "--plaintext", "--protocol", "4", "--validators", "4", "--wallets", "alice,bob").splitlines()[0])
+    print(cli("init", "--plaintext", "--protocol", "5", "--validators", "4", "--wallets", "alice,bob").splitlines()[0])
     env = {**os.environ, "QCHAIN_IDLE_BLOCK_MS": "1500"}
     for i in range(4):
         more = ["--http", "127.0.0.1:8660"] if i == 0 else ["--seeds", "127.0.0.1:9660"]

@@ -100,7 +100,7 @@ fn choose(pool: &[(u64, Address, bool)], n: usize) -> Vec<usize> {
     out
 }
 
-/// Does this tx meet the relay fee policy? (Protocol 4 has a lowest fee as a rule; it is the same.)
+/// Does this tx meet the relay fee policy? (Protocol 5 has a lowest fee as a rule; it is the same.)
 pub fn pays_relay_fee(tx: &Tx, r: &Rules) -> bool {
     tx.body.fee >= r.relay_fee || free_of_charge(&tx.body.kind)
 }
@@ -516,18 +516,35 @@ fn token_reply(s: &ViewSnapshot, ask: TokenAsk) -> ApiReply {
     ok_json(v)
 }
 
-fn view_api_json(r: Result<crate::vm::Frame, &'static str>, height: u64) -> ApiReply {
+fn view_api_json(
+    r: Result<crate::vm::Frame, &'static str>,
+    deposit: Option<i64>,
+    height: u64,
+) -> ApiReply {
     match r {
         Ok(o) => crate::api::ok_json(serde_json::json!({
             "ok": o.ok,
             "return": hex::encode(&o.ret),
             "return_text": crate::api::printable(&o.ret),
             "gas_used": o.gas_used,
+            "deposit": deposit,
             "error": o.error,
             "height": height,
         })),
         Err(w) => crate::api::err(400, w),
     }
+}
+
+/// `v` with the end of a wait: `<name>_height` for one that ends with a block (`release` alone for coins on their way back), `<name>_ms` for one
+/// that ends at a time.
+fn with_wait(r: &Rules, mut v: serde_json::Value, name: &str, at: u64) -> serde_json::Value {
+    let key = match (r.knows_time, name) {
+        (true, _) => format!("{name}_ms"),
+        (false, "release") => name.into(),
+        (false, _) => format!("{name}_height"),
+    };
+    v[key] = at.into();
+    v
 }
 
 fn view_msg(r: Result<crate::vm::Frame, &'static str>, height: u64) -> Msg {
@@ -570,16 +587,22 @@ fn start_view_workers() -> SyncSender<Work> {
                         Err(_) => return,
                     };
                     let height = j.snap.height();
+                    let mut deposit = None;
                     let r = match j.trial {
                         None => j.snap.call(&j.contract, &j.method, j.input, j.caller),
-                        Some(n) => (j.snap).trial(&j.contract, &j.method, j.input, j.caller, n),
+                        Some(n) => (j.snap)
+                            .trial(&j.contract, &j.method, j.input, j.caller, n)
+                            .map(|(f, d)| {
+                                deposit = Some(d as i64);
+                                f
+                            }),
                     };
                     match j.reply {
                         ViewReply::Peer(p) => {
                             let _ = p.send(view_msg(r, height));
                         }
                         ViewReply::Api(a) => {
-                            let _ = a.send(view_api_json(r, height));
+                            let _ = a.send(view_api_json(r, deposit, height));
                         }
                     }
                 }
@@ -1420,9 +1443,9 @@ impl Node {
                 self.log(format!("SLASHED validator {} for double-signing: entire stake burned/rewarded, tombstoned", short(a)));
             } else if v.jailed && !old.is_some_and(|o| o.jailed) {
                 self.log(format!(
-                    "JAILED validator {} for downtime (1% slashed, release at #{})",
+                    "JAILED validator {} for downtime (1% slashed, release at {})",
                     short(a),
-                    v.jail_release
+                    s.rules().when(v.jail_release)
                 ));
             } else if s.is_active(a) && !self.chain.prev_active.iter().any(|(x, _)| x == a) {
                 self.log(format!(
@@ -2187,7 +2210,8 @@ impl Node {
     fn tick(&mut self) {
         if let Some(v) = self.chain.state.validators.get(&self.me) {
             let h = self.next_height();
-            if v.jailed && !v.tombstoned && h >= v.jail_release && self.unjail_sent + 5 < h {
+            let over = self.chain.state.clock(h) >= v.jail_release;
+            if v.jailed && !v.tombstoned && over && self.unjail_sent + 5 < h {
                 self.unjail_sent = h;
                 self.log("jail period over, submitting Unjail".into());
                 self.submit_own(TxKind::Unjail);
@@ -2905,6 +2929,9 @@ impl Node {
                     "decimals": r.decimals,
                     "min_fee": r.relay_fee,
                     "gas_per_unit": r.gas_per_unit,
+                    "unbonding": r.unbonding(),
+                    "deposit_per_byte": r.deposit_per_byte,
+                    "deposits": s.v5.deposits,
                     "crypto": {"signatures": "ML-DSA-65 (FIPS 204)", "kem": "ML-KEM-768 (FIPS 203) + X25519", "hash": "SHA3-256"},
                 }))
             }
@@ -3016,7 +3043,7 @@ impl Node {
                             "stake": v.stake,
                             "delegated": v.delegated,
                             "commission_bps": v.commission_bps,
-                            "pending_commission": v.pending_commission.map(|(b, at)| serde_json::json!({"bps": b, "from_height": at})),
+                            "pending_commission": v.pending_commission.map(|(b, at)| with_wait(s.rules(), serde_json::json!({"bps": b}), "from", at)),
                             "power_pct": if active.contains(a) && total > 0 { v.stake as f64 * 100.0 / total as f64 } else { 0.0 },
                             "missed": v.missed,
                             "status": v.status(s.rules()),
@@ -3024,14 +3051,26 @@ impl Node {
                         })
                     })
                     .collect();
-                let ub: Vec<_> = s.unbonding.iter().map(|u| serde_json::json!({"owner": hex::encode(u.owner), "amount": u.amount, "release": u.release})).collect();
+                let ub: Vec<_> = s
+                    .unbonding
+                    .iter()
+                    .take(API_LIST_MAX)
+                    .map(|u| {
+                        with_wait(
+                            s.rules(),
+                            serde_json::json!({"owner": hex::encode(u.owner), "amount": u.amount}),
+                            "release",
+                            u.release,
+                        )
+                    })
+                    .collect();
                 let dl: Vec<_> = s
                     .delegations
                     .iter()
                     .map(|((v, d), amt)| serde_json::json!({"validator": hex::encode(v), "delegator": hex::encode(d), "amount": amt}))
                     .collect();
                 ok_json(
-                    serde_json::json!({"height": self.chain.height(), "total_stake": total, "validators": list, "unbonding": ub, "delegations": dl, "recent_window": window.min(self.chain.blocks.len().saturating_sub(1))}),
+                    serde_json::json!({"height": self.chain.height(), "total_stake": total, "validators": list, "unbonding": ub, "unbonding_entries": s.unbonding.len(), "delegations": dl, "recent_window": window.min(self.chain.blocks.len().saturating_sub(1))}),
                 )
             }
             ApiReq::AccountTxs(a) => {
@@ -3099,7 +3138,7 @@ impl Node {
                     "pending": self.pending(&a),
                     "delegations": s.delegations.iter().filter(|((_, d), _)| *d == a).map(|((v, _), amt)| serde_json::json!({"validator": hex::encode(v), "amount": amt, "unclaimed_rewards": s.pending_reward(v, &a)})).collect::<Vec<_>>(),
                     "protocol": s.protocol,
-                    "unbonding": s.unbonding.iter().filter(|u| u.owner == a).map(|u| serde_json::json!({"amount": u.amount, "release": u.release})).collect::<Vec<_>>(),
+                    "unbonding": s.unbonding.iter().filter(|u| u.owner == a).take(API_LIST_MAX).map(|u| with_wait(s.rules(), serde_json::json!({"amount": u.amount}), "release", u.release)).collect::<Vec<_>>(),
                     "height": self.chain.height(),
                 }))
             }
@@ -3125,6 +3164,7 @@ impl Node {
                 // on disk (--low-memory) entries are stored by hash and cannot be listed by contract
                 let listed = !s.v3.storage.is_on_disk();
                 let st = (listed.then(|| s.v3.storage.get(&a)).flatten()).unwrap_or_default();
+                let r = s.rules();
                 let code = s.v3.code.get(&info.code_hash);
                 let about = code.as_ref().and_then(|c| crate::about::of(c));
                 let code = code.map(|c| c.len()).unwrap_or(0);
@@ -3141,12 +3181,17 @@ impl Node {
                     "known": crate::about::known(&info.code_hash).map(|(name, version)| serde_json::json!({"name": name, "version": version})),
                     "storage_listed": listed,
                     "storage_entries": listed.then(|| st.len()),
-                    "storage_bytes": listed.then(|| st.iter().map(|(k, v)| k.len() + v.len()).sum::<usize>()),
-                    "storage": st.iter().take(API_LIST_MAX).map(|(k, v)| serde_json::json!({
-                        "key": hex::encode(k),
-                        "key_text": crate::api::printable(k),
-                        "value": hex::encode(v),
-                    })).collect::<Vec<_>>(),
+                    "storage_bytes": listed.then(|| st.iter().map(|(k, v)| k.len() + crate::vm::kept(r, v).1.len()).sum::<usize>()),
+                    "deposit": listed.then(|| st.iter().map(|(k, v)| crate::vm::deposit(r, k.len(), crate::vm::kept(r, v).1.len())).sum::<u64>()),
+                    "storage": st.iter().take(API_LIST_MAX).map(|(k, v)| {
+                        let (payer, value) = crate::vm::kept(r, v);
+                        serde_json::json!({
+                            "key": hex::encode(k),
+                            "key_text": crate::api::printable(k),
+                            "value": hex::encode(value),
+                            "deposit_of": payer.map(hex::encode),
+                        })
+                    }).collect::<Vec<_>>(),
                     "height": self.chain.height(),
                 }))
             }

@@ -1,6 +1,6 @@
 //! A chain in memory for contract authors: three people, no network, no files, no waiting. What a contract does here it does on a
 //! network too: the same code runs it, with the same gas, fees and limits. Signatures are left out, and blocks are only counted. `Local::new` follows protocol
-//! 3, `Local::with_protocol(4)` the draft of protocol 4, where amounts count millionths of a coin and contracts know the time.
+//! 3, `Local::with_protocol(5)` the draft of protocol 5, where amounts count millionths of a coin and contracts know the time.
 //!
 //! ```no_run
 //! use qchain::local::{Input, Local};
@@ -18,7 +18,7 @@ use crate::vm::{self, Frame, Receipt};
 
 /// They have 1,000,000 coins each at the start.
 pub const PEOPLE: [&str; 3] = ["alice", "bob", "carol"];
-/// What a call here costs its sender under protocol 3: 2 coins for 2,000,000 gas. (Under protocol 4 4,000,000 gas for 4 coins.)
+/// What a call here costs its sender under protocol 3: 2 coins for 2,000,000 gas. (Under protocol 5 4,000,000 gas for 4 coins.)
 pub const FEE: u64 = 2;
 const CHAIN: u32 = 1;
 
@@ -78,7 +78,7 @@ impl Local {
         };
         let mut state = Chain::from_genesis_protocol(&g, protocol).state;
         if state.rules().knows_time {
-            state.v4.time = 1_800_000_000_000;
+            state.v5.time = 1_800_000_000_000;
         }
         Local {
             state,
@@ -103,14 +103,14 @@ impl Local {
     pub fn height(&self) -> u64 {
         self.height
     }
-    /// The time a contract sees, in seconds since 1970 (0 before protocol 4). Each transaction here takes one second.
+    /// The time a contract sees, in seconds since 1970 (0 before protocol 5). Each transaction here takes one second.
     pub fn time(&self) -> u64 {
-        self.state.v4.time / 1000
+        self.state.v5.time / 1000
     }
     /// So many seconds go by, without blocks.
     pub fn wait(&mut self, seconds: u64) {
         if self.state.rules().knows_time {
-            self.state.v4.time += seconds * 1000;
+            self.state.v5.time += seconds * 1000;
         }
     }
     /// So many blocks go by.
@@ -241,16 +241,16 @@ mod tests {
         );
     }
 
-    /// The same under the draft of protocol 4: millionths, and time.
+    /// The same under the draft of protocol 5: millionths, and time.
     #[test]
-    fn the_draft_of_protocol_4() {
+    fn the_draft_of_protocol_5() {
         let code = wat::parse_str(
             r#"(module (import "env" "time" (func $t (result i64))) (import "env" "set_return" (func $r (param i32 i32))) (memory (export "memory") 1)
             (func (export "now") (i64.store (i32.const 0) (call $t)) (call $r (i32.const 0) (i32.const 8))))"#,
         )
         .unwrap();
         assert!(Local::new().deploy("alice", &code, Input::new()).is_err());
-        let mut c = Local::with_protocol(4);
+        let mut c = Local::with_protocol(5);
         let clock = c.deploy("alice", &code, Input::new()).unwrap();
         let t = c.time();
         assert_eq!(c.number(clock, "now", Input::new()), t);

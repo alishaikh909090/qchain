@@ -24,7 +24,7 @@ struct Fixture {
     keys: Vec<Keypair>,
     state: State,
     supply: u64,
-    /// the same people under protocol 4, where a coin is a million units
+    /// the same people under protocol 5, where a coin is a million units
     state4: State,
     supply4: u64,
 }
@@ -39,7 +39,7 @@ fn fixture() -> &'static Fixture {
             alloc: keys.iter().map(|k| (k.address(), 1_000_000 * coin)).collect(),
         };
         let state = Chain::from_genesis(&g(1)).state;
-        let state4 = Chain::from_genesis_protocol(&g(COIN), 4).state;
+        let state4 = Chain::from_genesis_protocol(&g(COIN), 5).state;
         let (supply, supply4) = (state.supply(), state4.supply());
         Fixture { keys, state, supply, state4, supply4 }
     })
@@ -107,7 +107,7 @@ fn check(s: &State, genesis_supply: u64) {
 fuzz_target!(|data: &[u8]| {
     let f = fixture();
     let Some((&proto, data)) = data.split_first() else { return };
-    let four = proto >= 128; // below it as before protocol 4 came, so that the seeds stay what they are
+    let four = proto >= 128; // below it as before protocol 5 came, so that the seeds stay what they are
     let mut s = if four { f.state4.clone() } else { f.state.clone() };
     if !four {
         s.protocol = 1 + (proto % 3) as u32; // all three older rule sets
@@ -141,10 +141,10 @@ fuzz_target!(|data: &[u8]| {
                 if four {
                     // never more than for the time that went by, and turns for exactly those who were active
                     assert!(s.minted <= (time - start) * 30_000, "paid for time that has not gone by");
-                    assert!(s.v4.gap <= 60_000 && s.v4.time == time);
-                    assert!(s.v4.turns.iter().map(|x| x.0).eq(active.iter().map(|x| x.0)));
+                    assert!(s.v5.gap <= 60_000 && s.v5.time == time);
+                    assert!(s.v5.turns.iter().map(|x| x.0).eq(active.iter().map(|x| x.0)));
                     let total: i128 = active.iter().map(|x| x.1 as i128).sum();
-                    assert!(s.v4.turns.iter().all(|x| x.1.abs() <= 3 * total), "a credit runs away");
+                    assert!(s.v5.turns.iter().all(|x| x.1.abs() <= 3 * total), "a credit runs away");
                 }
             } else {
                 assert_eq!(to_vec(&s).unwrap(), before);

@@ -744,22 +744,22 @@ machine. Synthetic accounts, uniformly random. The node does not use this code y
   cache); reopening after a kill; other disks; Windows. A first 10M run with a 256 MiB load cache was
   stopped by its 90-minute limit before any block was timed.
 
-## The draft of protocol 4 (v0.29.0)
+## The draft of protocol 5 (v0.29.0)
 
 Cloud workspace, 2 cores. Not measured on the laptop yet (`windows/gas-benchmark.bat` measures both protocols).
 
 **A block with nothing but reads of storage**, 100 M gas, state on disk as with `--low-memory`, file in the page cache (`full_block_of_reads`). Each reads as many random entries as its gas buys and asks to see one byte of each:
 
-| Entries | Protocol 3: in memory / from disk / again | Protocol 4: in memory / from disk / again |
+| Entries | Protocol 3: in memory / from disk / again | Protocol 5: in memory / from disk / again |
 |---|---|---|
 | 1,000,000 of 32 bytes | 0.29 s / **2.9 s** / 1.2 s | 0.16 s / **0.46 s** / 0.05 s |
 | 20,000 of 16 kB | 0.10 s / **4.0 s** / 3.9 s | 0.01 s / **0.21 s** / 0.18 s |
 
-A leader has 3 s for its proposal, so under protocol 3 such blocks can cost validators with their state on disk their rounds, and under protocol 4 not on this machine.
+A leader has 3 s for its proposal, so under protocol 3 such blocks can cost validators with their state on disk their rounds, and under protocol 5 not on this machine.
 
 **Time for each unit of gas** (`gas_benchmark`, two runs):
 
-| Slowest cases | Protocol 3 | Protocol 4 |
+| Slowest cases | Protocol 3 | Protocol 5 |
 |---|---|---|
 | a loop of `call_indirect` | 1.69 ns | 1.24 ns |
 | a loop of `call` | 1.41 to 1.44 ns | 1.10 ns |
@@ -767,7 +767,7 @@ A leader has 3 s for its proposal, so under protocol 3 such blocks can cost vali
 | a contract compiled for the first time | 1.22 ns | 0.62 ns |
 | **the slowest full block** | 0.17 s | 0.13 s |
 
-**More validators** (`tests/validators_bench.py`, a minute each, empty blocks, everybody connected to everybody; protocols 3 and 4 give the same within a few percent). All of them ran on these two cores, so the time for a block shows the machine, and
+**More validators** (`tests/validators_bench.py`, a minute each, empty blocks, everybody connected to everybody; protocols 3 and 5 give the same within a few percent). All of them ran on these two cores, so the time for a block shows the machine, and
 bytes and processor time are what each validator would need on its own:
 
 | Validators | Sent by each, for each block | At a block a second | On a quiet chain (30 s) | Processor time of each, for each block | A block | Seconds for a block here |

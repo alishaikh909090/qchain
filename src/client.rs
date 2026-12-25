@@ -786,7 +786,8 @@ pub fn unstake(dir: &Path, node: &str, from: &str, coins: &str) {
         &format!("unstake {coins} by {from}"),
     ) {
         println!(
-            "  coins locked (still slashable) for {UNBOND_BLOCKS} blocks, then returned automatically"
+            "  coins locked (still slashable) for {}, then returned automatically",
+            r.unbonding()
         );
     }
 }
@@ -837,7 +838,8 @@ pub fn undelegate(dir: &Path, node: &str, from: &str, validator: &str, coins: &s
         &format!("undelegate {coins} {from} from {validator}"),
     ) {
         println!(
-            "  coins locked (still slashable) for {UNBOND_BLOCKS} blocks, then returned automatically"
+            "  coins locked (still slashable) for {}, then returned automatically",
+            r.unbonding()
         );
     }
 }
@@ -851,8 +853,9 @@ pub fn commission(dir: &Path, node: &str, from: &str, bps: u64) {
         TxKind::SetCommission { bps },
         r.relay_fee,
         &format!(
-            "{from} sets commission to {}% (an increase applies after {COMMISSION_DELAY} blocks; a decrease at once)",
-            bps as f64 / 100.0
+            "{from} sets commission to {}% (an increase applies after {}; a decrease at once)",
+            bps as f64 / 100.0,
+            r.commission_wait()
         ),
     );
 }
@@ -896,7 +899,7 @@ pub fn validators(dir: &Path, node: &str) {
             let own = v.stake - v.delegated;
             let rising = v
                 .pending_commission
-                .map(|(b, at)| format!(" -> {}% from #{at}", b as f64 / 100.0))
+                .map(|(b, at)| format!(" -> {}% from {}", b as f64 / 100.0, r.when(at)))
                 .unwrap_or_default();
             let del = if v.delegated > 0 || !rising.is_empty() {
                 format!(
@@ -926,10 +929,10 @@ pub fn validators(dir: &Path, node: &str) {
         }
         for u in &unbonding {
             println!(
-                "  unbonding: {} {} -> released at #{}",
+                "  unbonding: {} {} -> released at {}",
                 nm.get(&u.owner).cloned().unwrap_or_else(|| short(&u.owner)),
                 r.show(u.amount),
-                u.release
+                r.when(u.release)
             );
         }
         println!(
@@ -985,7 +988,7 @@ pub fn equivocate_proposal(dir: &Path, node: &str, key: &str) {
             _ => unreachable!(),
         };
     let h = height + 1;
-    let rounds: Vec<u32> = if protocol >= 4 {
+    let rounds: Vec<u32> = if protocol >= 5 {
         // whose turn it is stands in the state, which a client does not have: one of these rounds is ours, and proposals for the others are ignored
         (1..=active.len() as u32).collect()
     } else {

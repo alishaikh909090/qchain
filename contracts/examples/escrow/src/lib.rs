@@ -12,7 +12,7 @@
 //!
 //! Before accepting, the seller must look at who the arbiter is: nothing stops a buyer from naming a friend, or an address of their own.
 //!
-//! Time is counted in BLOCKS (docs/ROADMAP.md, protocol 4). A quiet chain makes a block every 30 seconds, a busy one every second, and
+//! Time is counted in BLOCKS (docs/ROADMAP.md, protocol 5). A quiet chain makes a block every 30 seconds, a busy one every second, and
 //! anybody can make it busy. So count a block as one second when choosing a deadline: it may take longer, never much less.
 //!
 //! Do not send coins here with an ordinary payment: only `open` writes down whose they are.

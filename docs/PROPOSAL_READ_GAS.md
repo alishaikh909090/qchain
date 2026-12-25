@@ -1,6 +1,6 @@
-# Proposal: a gas price for reading state (protocol 4)
+# Proposal: a gas price for reading state (protocol 5)
 
-Status: **in the draft of protocol 4 since v0.29.0** (PROTOCOL_SPEC §17.6), measured there: BENCHMARKS.md. What follows is the proposal as it was. Gas prices are consensus rules, so this needs a new protocol
+Status: **in the draft of protocol 5 since v0.29.0** (PROTOCOL_SPEC §17.6), measured there: BENCHMARKS.md. What follows is the proposal as it was. Gas prices are consensus rules, so this needs a new protocol
 version, and that means a new chain. Chains of protocols 1 to 3 keep their rules. It answers AUDIT_PREP O26.
 
 ## The problem
@@ -22,7 +22,7 @@ to 16 kB, and the contract pays nothing for the bytes.
 
 ## The change
 
-| | Protocol 3 | Protocol 4 |
+| | Protocol 3 | Protocol 5 |
 |---|---|---|
 | `GAS_STORAGE_READ` | 2,000 | **12,000** |
 | Per byte | 1 per byte copied (at most `cap`) | **2 per byte of the stored value, whatever `cap` is** |
@@ -51,7 +51,7 @@ so a token transfer (a few reads) still costs 1 coin. A transaction can make at 
 
 ## If accepted
 
-1. `chain.rs`: protocol 4 as a rule set; prices chosen by the chain's protocol, never by a node option.
+1. `chain.rs`: protocol 5 as a rule set; prices chosen by the chain's protocol, never by a node option.
 2. Tests: old chains replay with identical receipts; new test vectors; the pinned gas numbers for both protocols; a
    block full of the dearest reads, timed in both modes on Linux and on the laptop.
 3. PROTOCOL_SPEC §16 and the constants table, contracts/README, then a new test chain.

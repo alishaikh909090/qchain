@@ -11,7 +11,7 @@ changes. Rust names in `code` point to the implementation.
 Contents: 1 Encoding · 2 Cryptography · 3 Transactions · 4 State · 5 Transaction rules · 6 Block-level
 rules · 7 Blocks and validity · 8 Consensus · 9 Genesis and protocols · 10 Networking · 11 Storage and
 sync · 12 Bitcoin anchoring · 13 Node policy (not consensus) · 14 Constants · 15 Test vectors ·
-16 Smart contracts (protocol 3) · 17 Protocol 4 (draft)
+16 Smart contracts (protocol 3) · 17 Protocol 5 (draft)
 
 ---
 
@@ -332,7 +332,7 @@ Genesis { chain_id: u32, validators: Vec<(public key, stake: u64)>, alloc: Vec<(
 `genesis.bin`:
 - **Protocol 1**: `encode(Genesis)` (the format of every version up to v0.16).
 - **Protocol 2 and 3**: `encode((chain_id, validators, alloc, protocol: u32))` with `protocol` = 2 or 3.
-  `qchain init` makes protocol-3 networks; `--protocol 1|2` makes the older ones, `--protocol 4` the draft of §17 (the same encoding with 4).
+  `qchain init` makes protocol-3 networks; `--protocol 1|2` makes the older ones, `--protocol 5` the draft of §17 (the same encoding with 4).
 
 A reader first tries the protocol-2 form, then the protocol-1 form; strict decoding makes the two
 unambiguous. Unknown protocol numbers are rejected. The protocol is fixed for the life of the chain and
@@ -534,7 +534,7 @@ Contracts (`src/vm.rs`):
   and an account's tree key, and for contracts the encodings of
   `Deploy`, `Call`, `Upgrade` and `SetAdmin`, a contract address and gas fees. The Rust code reproduces it
   (`cargo test --lib vectors`), and `wallet-src/vectors_check.mjs` recomputes every value a second
-  time from the rules in this document with independent JavaScript libraries (all match). For the draft of protocol 4 also twelve blocks with their leaders, new coins and state root.
+  time from the rules in this document with independent JavaScript libraries (all match). For the draft of protocol 5 also twelve blocks with their leaders, new coins and state root.
 - Contracts: `src/contract_tests.rs` (end to end through blocks, hostile modules, limits, and the gas
   used by the example counter, pinned so a change in the interpreter's costs cannot go unnoticed).
 - Encoding: golden byte strings recorded from bincode for every encoding shape and for qchain types
@@ -677,18 +677,18 @@ a read-only call`, `method name is not UTF-8`, `host error`, and `abort: …`. A
 another type than `() → ()` fails the deploy with `no such method`. A receipt records the outermost
 contract's error; a callee's failure shows only as the status its caller received.
 
-## 17. Protocol 4 (draft, `src/rules.rs`)
+## 17. Protocol 5 (draft, `src/rules.rs`)
 
 **Status: a draft.** It runs, but its rules can still change until a release says that they are fixed, and a chain made with the draft may then
-stop working: if a rule of it changes, it gets another number, so that a newer version refuses such a chain by name and does not execute it by the wrong rules. `qchain init` therefore still makes protocol 3 chains; `--protocol 4` asks for the draft. Why each rule is as it is:
-`PROPOSAL_PROTOCOL4.md`. Everything not named here is as under protocol 3.
+stop working: if a rule of it changes, it gets another number, so that a newer version refuses such a chain by name and does not execute it by the wrong rules. `qchain init` therefore still makes protocol 3 chains; `--protocol 5` asks for the draft. Why each rule is as it is:
+`PROPOSAL_PROTOCOL5.md`. Everything not named here is as under protocol 3.
 
 **17.1 Amounts.** Every amount in the state, in transactions and in contracts counts **units**; a coin is `COIN` = 1,000,000 units. The rules only ever count
 units. Under protocols 1 to 3 a unit is a coin. `MAX_GENESIS_SUPPLY` stays 2^60, in units: about 1.15 million million coins.
 
 The numbers are the fields of `Rules` in `src/rules.rs`; the names in capitals are those of §14.
 
-| Name | Protocol 3 | Protocol 4 (units) | in coins |
+| Name | Protocol 3 | Protocol 5 (units) | in coins |
 |---|---|---|---|
 | `MIN_STAKE` / `MIN_SELF_STAKE` | 10,000 / 5,000 | 10,000,000,000 / 5,000,000,000 | 10,000 / 5,000 |
 | `MIN_DELEGATION` | 1,000 | 1,000,000,000 | 1,000 |
@@ -702,17 +702,17 @@ The numbers are the fields of `Rules` in `src/rules.rs`; the names in capitals a
 **17.2 The lowest fee is a rule.** Between checks 4 and 5 of §5: `fee ≥ min_fee`, else `FeeTooLow`. Exempt, because the chain needs them and they are only valid
 while there is something to punish or to end: Evidence, ProposalEvidence, Unjail. A contract transaction must also pay for its gas (§16); the higher of the two counts, they are not added.
 
-**17.3 State.** `StateV4 { time: u64, gap: u64, turns: Vec<(Address, i128)> }`: the `time` of the newest block (ms; 0 after genesis), how many milliseconds the next block's reward pays for, and the credits of §17.8 in address order. The
-state root's last part becomes `encode((unbonding, minted, burned, v2.reward_pool, protocol, v3.receipts, v4))`; the rest of it, its prefix included, is as under protocol 3.
+**17.3 State.** `StateV5 { time: u64, gap: u64, turns: Vec<(Address, i128)> }`: the `time` of the newest block (ms; 0 after genesis), how many milliseconds the next block's reward pays for, and the credits of §17.8 in address order. The
+state root's last part becomes `encode((unbonding, minted, burned, v2.reward_pool, protocol, v3.receipts, v5))`; the rest of it, its prefix included, is as under protocol 3.
 
-**17.4 Reward for time.** `begin_block` also takes the block's `time`. Step 4 pays `v4.gap · 30,000` units in place of `BLOCK_REWARD`, shared as before. Then, for a block with time `t`:
-`gap = 0` if `v4.time = 0` (nothing to count from), else `min(t − v4.time, max_paid_ms)` with `max_paid_ms` = 60,000; and `v4.time = t`.
+**17.4 Reward for time.** `begin_block` also takes the block's `time`. Step 4 pays `v5.gap · 30,000` units in place of `BLOCK_REWARD`, shared as before. Then, for a block with time `t`:
+`gap = 0` if `v5.time = 0` (nothing to count from), else `min(t − v5.time, max_paid_ms)` with `max_paid_ms` = 60,000; and `v5.time = t`.
 
 So a leader is paid for the time between the two blocks *before* its own. The time it writes itself into its header decides what the *next* leader gets. That is on purpose: if a leader were paid up to
 its own time, one that sets its clock 15 s ahead (as far as the others vote for) would take on a busy chain the reward of the 14 blocks after it as well. The sum paid for a stretch of time is the same
 however many blocks it has; a chain that stands still is paid for one minute of it.
 
-**17.5 Time for contracts.** Host function `time: () → i64`, cost `GAS_HOST_CALL`: `v4.time / 1000`, the time of the block the call is in, in whole seconds since 1970; in a read-only call that of
+**17.5 Time for contracts.** Host function `time: () → i64`, cost `GAS_HOST_CALL`: `v5.time / 1000`, the time of the block the call is in, in whole seconds since 1970; in a read-only call that of
 the newest block. It never goes back. The leader chooses it, up to about 15 s ahead of the others' clocks (node policy, §13) and not before the last block: good for days, useless as a random number. A
 module that imports `time` cannot be instantiated under protocol 3.
 

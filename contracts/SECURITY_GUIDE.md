@@ -41,7 +41,7 @@ replacement for somebody else reading your code. **Nothing in this repository ha
 
 **Time**
 - `height()` counts blocks, not seconds. A quiet chain makes one every 30 s, a busy one every second, and anybody can make it busy. A deadline of 1,000 blocks can be 17 minutes.
-- `time()` (protocol 4, a draft) gives seconds, and the block's maker chooses it, up to about 15 seconds ahead, never before the block before. Good for days. Do not let anything depend on a few seconds.
+- `time()` (protocol 5, a draft) gives seconds, and the block's maker chooses it, up to about 15 seconds ahead, never before the block before. Good for days. Do not let anything depend on a few seconds.
 - Who proposes a block chooses the order in it, and transactions are public before. An order must say the least it accepts and until when (`swap`). Do not use the height, or anything else
   on the chain, as a random number: the proposer can choose.
 

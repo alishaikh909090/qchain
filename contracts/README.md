@@ -7,7 +7,7 @@ WebAssembly, deployed with one transaction and called with others. Testnet softw
 ## What a contract can do
 
 - keep key-value storage (keys up to 128 bytes, values up to 16 KiB);
-- see who called it, the coins sent with the call, its own balance and the block height (on a chain of protocol 4 also the time);
+- see who called it, the coins sent with the call, its own balance and the block height (on a chain of protocol 5 also the time);
 - pay out its own coins (`transfer`);
 - return bytes to the caller and record events in the transaction's receipt;
 - stop with an error (`abort`), which undoes everything the call did.
@@ -51,12 +51,12 @@ transfer about 160,000. Small contracts are cheaper to call.
 **What a call would cost** can be asked for free: `POST /api/try` with `{"contract", "method", "input": "<hex>", "caller", "amount"}` runs the call on a copy of the state and answers whether it
 works, why not, and how much gas it used. Nothing is kept, and it promises nothing about later. The wallet does it before every call.
 
-## The draft of protocol 4
+## The draft of protocol 5
 
-`qchain init --protocol 4` makes a chain with the rules that are planned for the public testnet (docs/PROTOCOL_SPEC.md §17). They can still change. The contracts here run on both, from the same
+`qchain init --protocol 5` makes a chain with the rules that are planned for the public testnet (docs/PROTOCOL_SPEC.md §17). They can still change. The contracts here run on both, from the same
 files. What is different for a contract:
 
-| | Protocol 3 | Protocol 4 (draft) |
+| | Protocol 3 | Protocol 5 (draft) |
 |---|---|---|
 | Coins in `value()`, `balance()`, `transfer`, arguments | whole coins | millionths of a coin (`--arg coins:2.5` on the command line writes them) |
 | `qchain_sdk::time()` | no; a contract that uses it cannot be deployed | seconds since 1970, chosen by the block's maker within about 15 s |

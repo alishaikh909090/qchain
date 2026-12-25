@@ -72,7 +72,7 @@ Consensus
   validator set (round-robin), so the order of fallback leaders is predictable.
 - **Protocols 1 to 3: a leader can choose who leads next, itself included, whatever its stake** (AUDIT_PREP F62). The choice depends on the previous block's hash, and
   whoever makes that block can try hashes until it likes the result. Such a validator can lead every block, take all rewards and fees, and keep transactions out; it
-  cannot make a wrong block or take coins. On such a chain the validators must trust each other in this. The draft of protocol 4 has a fixed order by stake instead, which everybody knows in
+  cannot make a wrong block or take coins. On such a chain the validators must trust each other in this. The draft of protocol 5 has a fixed order by stake instead, which everybody knows in
   advance, so the next leaders can be attacked by name (their addresses in the network are not published, but the peers know them).
 
 Cryptography

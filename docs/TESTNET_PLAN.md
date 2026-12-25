@@ -30,7 +30,7 @@ software safe for value, and coins on it have none.
 | 2 | Free read-only calls could stop finality (views ran on the consensus thread) | **Fixed in v0.19.2** (R1), tested live |
 | 3 | `fetch-genesis` did not check the genesis hash | **Fixed in v0.19.2** (`--sha3`) |
 | 4 | Every block stayed in memory and startup replayed the whole chain | **Fixed in v0.20–v0.21:** blocks and explorer indexes are on disk, memory for them is bounded (BENCHMARKS.md), and restarts resume from a verified snapshot (10,000 blocks: 0.23 s instead of 14.6 s). The state is in memory by default and grows with accounts and contracts; `--low-memory` keeps it on disk but is experimental and not for validators of a public chain before blocker 8 |
-| 5 | Contract calls are underpriced about 2x on a laptop (AUDIT_PREP O11) | Open: protocol change (protocol 4, ROADMAP.md), so decide before the public chain's genesis |
+| 5 | Contract calls are underpriced about 2x on a laptop (AUDIT_PREP O11) | Open: protocol change (protocol 5, ROADMAP.md), so decide before the public chain's genesis |
 | 6 | No fee priority or eviction in the mempool: it can be filled cheaply | Partly fixed (one pending tx per sender+nonce); ordering by fee is open |
 | 7 | Recovery after a long partition waited for TCP retransmission timers (46 s measured after 60 s) | **Fixed in v0.19.2** (heartbeat, F29): 5.2 s |
 | 8 | Reading contract storage is priced for memory, not disk: with the state on disk a hostile block can take seconds (O26) | Open: protocol change, together with 5 |
@@ -71,8 +71,8 @@ Item 6 is node policy and can come later, but strangers can fill the mempool unt
 1. Each operator: `qchain keygen --encrypt --dir ~/qchain --name val` on their own machine; publishes the
    `.pub` file and address in a pull request to a public testnet repository, signed from their GitHub
    account (identity = account, not a claim in a chat).
-2. Coordinator: `qchain init --pubkeys a.pub,b.pub,... --wallets faucet --protocol 4` with equal stake (once protocol 4 is
-   fixed; until then it is a draft, PROPOSAL_PROTOCOL4.md);
+2. Coordinator: `qchain init --pubkeys a.pub,b.pub,... --wallets faucet --protocol 5` with equal stake (once protocol 5 is
+   fixed; until then it is a draft, PROPOSAL_PROTOCOL5.md);
    publishes `genesis.bin` and its SHA3-256 in the same repository and announces the hash in a second
    channel.
 3. Each operator independently: `qchain fetch-genesis --http <seed> --sha3 <hash>` (refuses a mismatch)

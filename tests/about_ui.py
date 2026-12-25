@@ -8,7 +8,7 @@ import json,os,subprocess,time,urllib.request
 from playwright.sync_api import sync_playwright
 A=os.environ.get("API","http://127.0.0.1:8590"); S=os.environ.get("SHOTS"); D=os.environ["DIR"]; B=os.environ["B"]; NODE=os.environ.get("NODE","127.0.0.1:9590")
 def api(p,body=None): return json.load(urllib.request.urlopen(urllib.request.Request(A+"/api/"+p,data=body and json.dumps(body).encode())))
-C=api("status")["coin"] # units in a coin: 1, from protocol 4 on 1,000,000
+C=api("status")["coin"] # units in a coin: 1, from protocol 5 on 1,000,000
 T=lambda n: open(f"{D}/contracts/{n}").read().strip()
 def cli(*a):
     r=subprocess.run([B,a[0],"--dir",D,"--node",NODE,*a[1:]],capture_output=True,text=True); assert "SUCCEEDED" in r.stdout,r.stdout+r.stderr; return r.stdout

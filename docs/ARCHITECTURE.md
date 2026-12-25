@@ -17,12 +17,12 @@
 | `src/api.rs`, `explorer.html`, `wallet.html`, `wallet.js`, `src/web/` | HTTP API, block explorer, browser wallet. `wallet.js` is the wallet's cryptography, built from `wallet-src/`; `src/web/` has the pages' scripts, style and typefaces (Spline Sans, SIL Open Font License) |
 | `src/client.rs` | Wallet/ops CLI, hostile-client demos (`attack`, `equivocate`, `flood`) |
 | `src/main.rs`, `src/lib.rs` | The command line; the library that the binary, the examples and the fuzz targets share |
-| `src/rules.rs`, `src/turns.rs` | What differs between the protocols, as numbers; whose turn it is under protocol 4 |
+| `src/rules.rs`, `src/turns.rs` | What differs between the protocols, as numbers; whose turn it is under protocol 5 |
 | `src/codec.rs` | The binary encoding: the bytes that are hashed, signed, sent and stored |
 | `src/keystore.rs` | Encrypted key files (Argon2id, ChaCha20-Poly1305) |
 | `src/spv.rs` | Proof that a Bitcoin transaction is confirmed: merkle proof, header chain, work |
 | `src/demo.rs` | Offline scenario suite (`qchain selftest`) and the integration-style `cargo test` cases |
-| `src/under_protocol_3.rs`, `src/under_protocol_4.rs`, `src/protocol4_tests.rs` | The contract tests once under each protocol, and what only protocol 4 has |
+| `src/under_protocol_3.rs`, `src/under_protocol_5.rs`, `src/protocol5_tests.rs` | The contract tests once under each protocol, and what only protocol 5 has |
 | `src/contract_tests.rs`, `src/token_tests.rs`, `src/wallet_contract_tests.rs`, `src/market_contract_tests.rs` | Contracts end to end through blocks, hostile WebAssembly, limits, pinned gas costs; the token standard, multisig, time lock, escrow, collection and exchange against models |
 | `src/about.rs`, `src/web/about.js` | What a contract says about itself (contracts/ABOUT.md), read from its file for the API, the commands and the pages. Not consensus |
 | `src/local.rs` | A chain in memory for the tests of contract authors (contracts/template) |

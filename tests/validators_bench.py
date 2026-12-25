@@ -4,7 +4,7 @@
 All validators share ONE machine and the line between them is the loopback interface, so the time to final shows this machine (30 validators on two cores
 wait for each other), while bytes and processor time are what each validator would need on a machine of its own. Bytes are those of the loopback
 interface, with the TCP headers. Blocks carry nothing; what grows are the votes.
-usage: [SIZES="4 10 20 30"] [SECS=60] [QCHAIN_NEW_CHAIN_PROTOCOL=4] python3 tests/validators_bench.py      (ports 9500 to 9599 and 8650)"""
+usage: [SIZES="4 10 20 30"] [SECS=60] [QCHAIN_NEW_CHAIN_PROTOCOL=5] python3 tests/validators_bench.py      (ports 9500 to 9599 and 8650)"""
 import json, os, shutil, statistics, subprocess, tempfile, time, urllib.request
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 B = os.environ.get("B", ROOT + "/target/release/qchain")
