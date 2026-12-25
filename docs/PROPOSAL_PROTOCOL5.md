@@ -1,6 +1,6 @@
-# Proposal: what protocol 4 should change
+# Proposal: what protocol 5 should change
 
-Status on 2026-12-25: **decided along the recommendations and implemented as a draft in v0.29.0** (`qchain init --protocol 4`, PROTOCOL_SPEC §17). A draft can still change, and a chain made
+Status on 2026-12-25: **decided along the recommendations and implemented as a draft** (`qchain init --protocol 5`, PROTOCOL_SPEC §17): a first one in v0.29.0, which had the number 4, and with points 8 and 14 the second in v0.30.0. A draft can still change, and a chain made
 with it may then stop working; new chains are protocol 3 unless asked otherwise. Rules can only change on a new chain, so everything that needs new rules
 is decided together, once, before the public testnet's first block. Chains of protocols 1 to 3 keep their rules. The text below is the one the decisions were made on; the table says what came of it.
 
@@ -13,13 +13,13 @@ is decided together, once, before the public testnet's first block. Chains of pr
 | 5 | Six decimals | Yes. Commands, explorer and wallet show and read coins with a point |
 | 6 | The lowest fee is a rule | Yes: 0.1 coin, about what checking a signature costs at the price of gas. A million gas costs a coin, as before, and parts of a million cost parts of a coin |
 | 7 | ML-DSA check for contracts | No: nothing on the first public testnet needs it |
-| 8 | A deposit for what is stored | **Open.** Nobody could know how much to deposit without a trial run, and that exists only since v0.29.0. To be decided before the draft is fixed |
+| 8 | A deposit for what is stored | Yes, (b): a coin for a thousand bytes, kept for whoever stored them, back when the entry goes, whoever removes it. Never more than ten times the fee that was signed. The amount is a guess, like all prices here, and belongs with point 12 |
 | 9 | Unused gas comes back | No. Instead a free trial run (`POST /api/try`): the wallet tries each call first and buys a quarter more than it used |
 | 10 | A caller hears why | Yes: `return_read` after a failed call, at most 256 bytes |
-| 11 | How many validators | No rule changed; the limit stays 100. Measured: each validator sends 1.4 MB for a block with 10 of them, 5.8 MB with 20 and 11 MB with 30 (BENCHMARKS.md). Nearly all of it is votes passed on to peers that have them already, which is not a rule. So: at most about 10 for the first public testnet, until nodes pass votes on only where they are missing |
+| 11 | How many validators | No rule changed; the limit stays 100. Measured: each validator sends 1.4 MB for a block with 10 of them, 5.8 MB with 20 and 11 MB with 30 (BENCHMARKS.md). About half of it was votes passed on to peers that had them, the rest final blocks sent to peers that had them. Since v0.30.0 both go only where they are missing, on every chain and without new rules: 0.15, 0.37 and 0.76 MB. The next limit is the block itself, which carries every vote (200 kB with 30) |
 | 12 | Penalties | Unchanged, for a testnet whose coins have no value |
 | 13 | **Who leads next** (new) | Yes. While the draft was written it turned out that a leader can choose the next leader, itself, under protocols 1 to 3 (AUDIT_PREP F62). The draft has a fixed order by stake |
-| 14 | Waiting times in blocks (new) | **Open.** Coins taken out of stake come back after 20 blocks, 20 seconds on a busy chain and ten minutes on a quiet one, and only that long can cheating be punished. Now that the state knows the time, days would be possible. The numbers belong with point 12 |
+| 14 | Waiting times in blocks (new) | Yes, in time: coins taken out of stake come back after 7 days, jail is 10 minutes, a raised commission waits a day. Cheating can be punished for those 7 days, too |
 
 Each point has what is wrong today, the choices, and a recommendation. The answer is the owner's.
 
@@ -71,7 +71,7 @@ Recommended: measure 10, 20 and 30 validators first; start with a small set.
 
 **12. Penalties.** (O2.) The percentages for slashing and for the reporter are placeholders that nobody has analysed. Recommended: keep them for a testnet whose coins have no value, and say so; have them looked at before anything with value.
 
-## Not in protocol 4
+## Not in protocol 5
 
 - Mining. The chain is proof of stake, and a second way to agree would double what has to be right.
 - A second signature scheme beside ML-DSA. The format has room for one (`scheme`), so it does not need to be decided now.
@@ -80,6 +80,6 @@ Recommended: measure 10, 20 and 30 validators first; start with a small set.
 ## How it was planned to be built
 
 1. The answers to 1 to 12, written into PROTOCOL_SPEC as text first.
-2. Protocol 4 as a set of rules beside 1 to 3, chosen by the chain, never by a node's option. Old chains must replay with the same receipts and roots.
+2. Protocol 5 as a set of rules beside 1 to 3, chosen by the chain, never by a node's option. Old chains must replay with the same receipts and roots.
 3. New test vectors, a second implementation of the changed parts in JavaScript, the models and fuzz targets for each new rule, and the worst full block timed on Linux and on the laptop.
 4. A private chain for some days, with the friend's computer; then the public testnet (TESTNET_PLAN.md).

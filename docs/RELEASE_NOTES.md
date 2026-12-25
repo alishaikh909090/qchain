@@ -1,5 +1,24 @@
 # Release notes
 
+## v0.30.0 — votes go only where they are missing, and the second draft of the new rules (today's chains unchanged)
+
+Not audited. **Nothing changes in the rules of protocols 1 to 3**: same gas, encoding and messages, nodes run in one network with v0.19.2 and later, and no migration is needed from v0.21 or later. New chains are protocol 3
+unless asked otherwise.
+
+- **Much less traffic, on every chain** (AUDIT_PREP O17). Up to now each node sent every vote, every proposal and every final block to every peer, whether it had it or not. Now a node learns whose votes a peer gets from others and does not send
+  it those; a peer that lacks something says so within 0.3 s and gets it from about two others (`src/routes.rs`, PROTOCOL_SPEC §10). Sent by each validator for each block: with 4 validators 40 kB instead of 170, with 10 0.15 MB instead of 1.4,
+  with 30 0.76 MB instead of 11. With 20 and more validators it also takes half the processor time. It works between nodes that both have this version; an older peer is sent everything, as before.
+  - In later rounds, and whenever somebody signs for two blocks, everything goes to everybody at once as before, so that a double-sign is still found: a validator that told two nodes two different things was slashed after 1 s.
+  - The price: when connections break without warning, the next blocks take a few seconds longer than before, once. `QCHAIN_SEND_ALL=1` gives the old way.
+- **Protocol 5, the second draft** (`qchain init --protocol 5`; PROTOCOL_SPEC §17, reasons in PROPOSAL_PROTOCOL5.md). As the first one in v0.29.0, and:
+  - **A deposit for what contracts store:** a coin for a thousand bytes, taken from whoever signed the transaction, given back when the entry goes. Never more than ten times the fee that was signed. The wallet shows it before you sign.
+  - **Seven days instead of 20 blocks** until coins taken out of stake come back, and cheating can be punished for as long. Jail is ten minutes, a raised commission waits a day. Taking out less than the smallest delegation is refused.
+  - The first draft had the number 4. Its rules have changed, so this version refuses such a chain and does not run it by the wrong rules. Nobody is known to have one.
+- Wallet and explorer show the date on which coins come back, and the wallet says before the signature how long that takes. A trial run also happens when somebody writes down how much gas to buy.
+- `POST /api/try` answers with the deposit; `/api/status` has `unbonding`, `deposit_per_byte` and `deposits`; a contract's entries say whose deposit is kept for them. Under protocol 5 `release` is `release_ms`, and `from_height` is `from_ms`.
+- `qchain equivocate --other <node>`: the second of two contradicting signatures goes to another node, for tests.
+- **Checks:** CHECKS30
+
 ## v0.29.0 — the rules of protocol 4 as a draft, and a trial run of calls (today's chains unchanged)
 
 Not audited. **Nothing changes for chains of protocols 1 to 3**: same rules, gas, encoding and messages, nodes run in one network with v0.19.2 and later, and no migration is needed from v0.21 or later. New chains are protocol 3

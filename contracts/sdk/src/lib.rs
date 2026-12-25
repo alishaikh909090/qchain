@@ -99,7 +99,7 @@ pub fn height() -> u64 {
     unsafe { sys::height() as u64 }
 }
 
-/// The time of the block this call is in, in seconds since 1970. **Only on chains of protocol 4** (a draft): on others a contract that uses it cannot be
+/// The time of the block this call is in, in seconds since 1970. **Only on chains of protocol 5** (a draft): on others a contract that uses it cannot be
 /// deployed. The validator who makes the block chooses it, up to about 15 seconds ahead: good for days, useless as a random number.
 pub fn time() -> u64 {
     unsafe { sys::time() as u64 }
@@ -250,7 +250,7 @@ pub fn call(
     }
 }
 
-/// After `call` answered `CallError::Failed`: why, for example `insufficient token balance` or `out of gas`, at most 256 bytes. Empty on chains before protocol 4,
+/// After `call` answered `CallError::Failed`: why, for example `insufficient token balance` or `out of gas`, at most 256 bytes. Empty on chains before protocol 5,
 /// which do not say it. The words are the other contract's: show them, do not decide by them.
 pub fn call_error() -> alloc::string::String {
     let n = unsafe { sys::return_len() } as usize;

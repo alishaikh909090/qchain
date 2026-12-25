@@ -79,6 +79,7 @@ r disk-full-low env MODE=--low-memory bash tests/disk_full.sh
 r state-db bash tests/state_db.sh
 r state-low env MODE=--low-memory bash tests/state_db.sh
 r net-faults python3 tests/net_faults.py
+r routes python3 tests/routes.py
 r slow-line env MBIT=10 python3 tests/slow_link.py
 r clocks env MBIT=20 CLOCK=2.4 python3 tests/slow_link.py
 r relay python3 tests/evil_relay.py
@@ -91,9 +92,9 @@ r web-about bash tests/web_net.sh about_ui.py
 old token-index "${OLD241:-}" OLD241 env OLD="${OLD241:-}" bash tests/token_index.sh
 r web-contracts python3 tests/wallet_contracts_e2e.py
 old mixed "${OLD:-}" OLD env HOURS=0.17 EVERY=60 B="$B" B3="${OLD:-}" python3 tests/soak.py "$OUT/soak"
-# the draft of protocol 4: its own checks, and those above that touch its rules on chains made with it
-four() { local n=$1; shift; r "p4-$n" env QCHAIN_NEW_CHAIN_PROTOCOL=4 "$@"; }
-r p4-live python3 tests/protocol4_live.py
+# the draft of protocol 5: its own checks, and those above that touch its rules on chains made with it
+four() { local n=$1; shift; r "p5-$n" env QCHAIN_NEW_CHAIN_PROTOCOL=5 "$@"; }
+r p5-live python3 tests/protocol5_live.py
 four testnet ./testnet.sh
 four byzantine ./testnet-byzantine.sh
 four delegate ./testnet-delegate.sh
@@ -107,6 +108,7 @@ four state-db bash tests/state_db.sh
 four state-low env MODE=--low-memory bash tests/state_db.sh
 four backup python3 tests/backup.py
 four net-faults python3 tests/net_faults.py
+r routes python3 tests/routes.py
 four web bash tests/web_net.sh explorer_ui.py wallet_ui.py
 four web-tokens bash tests/web_net.sh token_ui.py
 four web-shared bash tests/web_net.sh shared_ui.py

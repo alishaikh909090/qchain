@@ -1,4 +1,4 @@
-//! Contracts (protocol 3, and 4 for inputs of odd length) under hostile input: arbitrary WebAssembly deployed and called, and
+//! Contracts (protocol 3, and 5 for inputs of odd length) under hostile input: arbitrary WebAssembly deployed and called, and
 //! random call sequences against the example contracts (counter, token, piggy bank, and a dripper
 //! that calls the token). Signatures are
 //! skipped (`apply_tx_sig_checked`): the target is the VM and the accounting around it.
@@ -64,19 +64,19 @@ struct Fixture {
     exchange: Address,
 }
 
-/// The protocol of this run: 3, or 4 for inputs of odd length.
+/// The protocol of this run: 3, or 5 for inputs of odd length.
 static PROTOCOL: AtomicU32 = AtomicU32::new(3);
 
-/// `fee` as under protocol 3. Under protocol 4 calls get twice the gas, since much costs up to twice as much, and pay for it.
+/// `fee` as under protocol 3. Under protocol 5 calls get twice the gas, since much costs up to twice as much, and pay for it.
 fn tx(k: &Keypair, nonce: u64, mut kind: TxKind, mut fee: u64) -> Tx {
-    if PROTOCOL.load(Relaxed) == 4 {
+    if PROTOCOL.load(Relaxed) == 5 {
         let mut bought = 0;
         if let TxKind::Call { gas, .. } | TxKind::Deploy { gas, .. } | TxKind::Upgrade { gas, .. } = &mut kind {
             fee -= vm::gas_fee(*gas).min(fee);
             *gas = (*gas * 2).min(vm::MAX_TX_GAS);
             bought = *gas;
         }
-        fee += rules(4).gas_fee(bought);
+        fee += rules(5).gas_fee(bought);
     }
     Tx {
         body: TxBody {
@@ -95,7 +95,7 @@ fn tx(k: &Keypair, nonce: u64, mut kind: TxKind, mut fee: u64) -> Tx {
 fn fixture() -> &'static Fixture {
     static F: [OnceLock<Fixture>; 2] = [const { OnceLock::new() }; 2];
     let protocol = PROTOCOL.load(Relaxed);
-    F[(protocol == 4) as usize].get_or_init(|| {
+    F[(protocol == 5) as usize].get_or_init(|| {
         let coin = rules(protocol).coin;
         let keys: Vec<Keypair> = (0..6u8).map(|i| Keypair::from_seed(&[i + 1; 32])).collect();
         let g = Genesis {
@@ -272,8 +272,17 @@ fn check_at(f: &Fixture, s: &mut State, t: &Tx, height: u64) {
         }
     }
     assert_eq!(f.supply + s.minted - s.burned, s.supply(), "supply conservation");
+    let entries = s.v3.storage.iter().flat_map(|(_, st)| st.iter().map(|(k, v)| (k.len(), v.len())).collect::<Vec<_>>());
+    let deposits: u64 = entries.map(|(k, v)| (k + v + 32) as u64 * s.rules().deposit_per_byte).sum();
+    assert_eq!(s.v5.deposits, deposits, "deposits are not what the entries take");
     let fresh: State = qchain::codec::from_slice(&qchain::codec::to_vec(&*s).unwrap()).unwrap();
     assert_eq!(state_root(&fresh), state_root(s), "incremental state root");
+}
+
+/// What a contract keeps, without whose deposit is kept for it (protocol 5).
+fn stored(s: &State, c: &Address) -> std::collections::BTreeMap<Vec<u8>, Vec<u8>> {
+    let st = s.v3.storage.get(c).unwrap_or_default();
+    st.iter().map(|(k, v)| (k.clone(), vm::kept(s.rules(), v).1.to_vec())).collect()
 }
 
 fn view(s: &State, c: &Address, method: &str, input: Vec<u8>) -> Vec<u8> {
@@ -349,7 +358,7 @@ fn timelock(f: &Fixture, mut r: R) {
         let kind = TxKind::Call { contract: f.timelock, method: method.into(), input, amount, gas: 1_000_000 };
         let nonce = s.acct(&user.address()).nonce;
         check_at(f, &mut s, &tx(user, nonce, kind, 1), height);
-        let st = s.v3.storage.get(&f.timelock).unwrap_or_default();
+        let st = stored(&s, &f.timelock);
         let num = |v: &[u8]| u64::from_le_bytes(v.try_into().unwrap());
         let owed: u64 = (st.iter().filter(|(k, _)| k.starts_with(b"l:")))
             .map(|(_, v)| num(&v[96..104]) - num(&v[104..112]))
@@ -407,9 +416,9 @@ fn escrow(f: &Fixture, mut r: R) {
             100..115 => ("decide", [id, (n as u64 * 5).to_le_bytes().to_vec()].concat()),
             _ => ("claim", id),
         };
-        let before = s.v3.storage.get(&f.escrow).unwrap_or_default();
+        let before = stored(&s, &f.escrow);
         deal(f, &mut s, &mut r, m, n, who, f.escrow, method, input, amount, height);
-        let after = s.v3.storage.get(&f.escrow).unwrap_or_default();
+        let after = stored(&s, &f.escrow);
         let me = f.keys[who].address();
         let mut worth = [0u64; 2];
         for (_, v) in after.iter().filter(|(k, _)| k.starts_with(b"d:")) {
@@ -418,7 +427,7 @@ fn escrow(f: &Fixture, mut r: R) {
         assert_eq!([s.acct(&f.escrow).balance, held(f, &s, &f.escrow)], worth, "holds something else than its deals");
         for (k, v) in before.iter().filter(|(k, _)| k.starts_with(b"d:")) {
             // a deal changes only by the people in it
-            assert!(after.get(k) == Some(v.to_vec()) || v[32..128].chunks(32).any(|a| a == me), "a stranger was served");
+            assert!(after.get(k) == Some(v) || v[32..128].chunks(32).any(|a| a == me), "a stranger was served");
         }
     }
 }
@@ -437,7 +446,7 @@ fn collection(f: &Fixture, mut r: R) {
             _ => ("set_owner", a.to_vec()),
         };
         deal(f, &mut s, &mut r, m, n, 3 + p as usize % 3, f.collection, method, input, 0, 2);
-        let st = s.v3.storage.get(&f.collection).unwrap_or_default();
+        let st = stored(&s, &f.collection);
         let one = |k: Vec<u8>| st.get(&k).map(|v| v.to_vec());
         let mut items = 0;
         for (k, v) in st.iter().filter(|(k, _)| k.starts_with(b"i:")) {
@@ -515,7 +524,7 @@ fn standard(f: &Fixture, mut r: R) {
             "allowance" => [a, b].concat(),
             "approve" => {
                 let key = [b"a:", &user.address()[..], &a].concat();
-                let now = s.v3.storage.get(&f.standard).unwrap_or_default();
+                let now = stored(&s, &f.standard);
                 let now = now.get(&key).map_or(vec![0; 8], |v| v.to_vec());
                 [&a[..], &now].concat()
             }
@@ -529,7 +538,7 @@ fn standard(f: &Fixture, mut r: R) {
         let nonce = s.acct(&user.address()).nonce;
         let kind = TxKind::Call { contract: f.standard, method: method.into(), input, amount: 0, gas };
         check(f, &mut s, &tx(user, nonce, kind, vm::gas_fee(gas)));
-        let st = s.v3.storage.get(&f.standard).unwrap_or_default();
+        let st = stored(&s, &f.standard);
         let num = |v: &[u8]| u64::from_le_bytes(v.try_into().unwrap()) as u128;
         let sum: u128 = st.iter().filter(|(k, _)| k.starts_with(b"b:")).map(|(_, v)| num(v)).sum();
         let supply = st.get(&b"supply".to_vec()).map_or(0, |v| num(&v));

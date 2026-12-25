@@ -117,7 +117,7 @@ $('b-g-make').onclick = act(async () => {
   const need = Number($('g-need').value), code = new Uint8Array(await (await fetch(MULTISIG_FILE)).arrayBuffer());
   if (!MULTISIG.includes(Q.sha3(toHex(code)))) throw new Error('This node gave another contract than the one this page knows. Nothing was made.');
   const gas = 2e6, x = await send({type: 'deploy', code, input: Q.encodeArgs(['u64:' + need, ...all.map((a) => 'addr:' + a)]), gas, admin: null}, 'Make this shared wallet?',
-    [['Must agree', `${need} of ${all.length}`, true], ...all.map((a, i) => [i ? 'Owner' : 'Owner (you)', party(a)])], {fee: gasFee(gas), warn: risk(need, all.length), yes: 'Make it', to: 'none'});
+    [['Must agree', `${need} of ${all.length}`, true], ...all.map((a, i) => [i ? 'Owner' : 'Owner (you)', party(a)]), depositRow()], {fee: gasFee(gas), warn: risk(need, all.length), yes: 'Make it', to: 'none'});
   if (!x) return;
   const a = Q.contractAddress(me, x.nonce); x.to = a;
   if (await outcome(x, () => `"${name}" is ready. Send its link to the other owners: they add it here too.`, 'The shared wallet was not made')) { keepShared(a, name); group = a; $('g-name').value = $('g-others').value = ''; $('g-make').open = false; await loadGroup(); $('g-one').scrollIntoView({block: 'nearest'}); }

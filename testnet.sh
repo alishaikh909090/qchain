@@ -20,8 +20,16 @@ port() { echo $((9100 + $1)); }
 N() { echo 127.0.0.1:$(port $1); }
 start() { # node i dials all lower-numbered nodes
   local peers=""; for ((j=0;j<$1;j++)); do peers+="$(N $j),"; done
-  $B node --dir $D --key ${KEYS[$1]} --listen $(N $1) --peers "${peers%,}" >> $D/log-${KEYS[$1]}.txt 2>&1 &
+  env "${SHIFT[@]}" $B node --dir $D --key ${KEYS[$1]} --listen $(N $1) --peers "${peers%,}" >> $D/log-${KEYS[$1]}.txt 2>&1 &
   echo $! > $D/pid$1
+}
+# From protocol 5 on jail lasts ten minutes and coins come back after seven days: these nodes stop and go on with clocks that are ahead
+SHIFT=(); FAKE=/usr/lib/x86_64-linux-gnu/faketime/libfaketime.so.1
+timed() { [ "${QCHAIN_NEW_CHAIN_PROTOCOL:-3}" -ge 5 ]; }
+later() { # later <how much ahead of the real time> <node> ...
+  [ -e $FAKE ] || { bad "libfaketime is not installed"; return; }
+  SHIFT=(LD_PRELOAD=$FAKE FAKETIME="$1" FAKETIME_DONT_FAKE_MONOTONIC=1); shift
+  for i in "$@"; do stop $i; done; sleep 2; for i in "$@"; do start $i; done; sleep 4
 }
 stop() { kill "$(cat $D/pid$1)" 2>/dev/null; }
 hr() { echo; echo "=== $* ==="; }
@@ -64,17 +72,22 @@ waitfor "JAILED" 150 && ok "offline val2 jailed" || bad "val2 not jailed"
 vals
 
 hr "6. val2 comes back  ->  syncs, auto-unjails when jail period ends"
+timed && later +11m 0 1 3 4
 start 2
 waitfor "val2.*active" 90 && ok "val2 back and active" || bad "val2 did not return"
 vals
 grep -h "Unjail\|ACTIVE" $D/log-val2.txt | tail -2
 
-hr "7. dave unstakes 50k  ->  locked for 20 blocks (still slashable), then returned"
+hr "7. dave unstakes 50k  ->  locked for 20 blocks, from protocol 5 on for 7 days (still slashable), then returned"
 bal() { $B balance --dir $D --node $(N 0) --who $1 | sed -n 's/.*balance=\([0-9]*\).*/\1/p'; }
 d1=$(bal dave)
 $B unstake --dir $D --node $(N 4) --from dave --amount 50000
 vals | grep -i "unbonding\|dave"
 vals | grep -qi unbonding && ok "50000 is unbonding (locked)" || bad "no unbonding entry"
+if timed; then
+  later +6d 0 1 2 3 4; sleep 8; vals | grep -q unbonding && ok "after six days still locked" || bad "back too early"
+  later +8d 0 1 2 3 4
+fi
 for ((s=0;s<60;s++)); do vals | grep -q unbonding || break; sleep 1; done
 d2=$(bal dave); echo "dave balance $d1 -> $d2"
 [ $((d2 - d1)) -ge 49999 ] && ok "unbonded coins returned (+$((d2 - d1)), includes block rewards)" || bad "coins not returned ($d1 -> $d2)"

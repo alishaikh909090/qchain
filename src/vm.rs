@@ -1,4 +1,4 @@
-//! Protocols 3 and 4: smart contracts. The numbers here are those of protocol 3; where protocol 4 has others they are in `rules`.
+//! Protocols 3 and 5: smart contracts. The numbers here are those of protocol 3; where protocol 5 has others they are in `rules`.
 //!
 //! A contract is a WebAssembly module run by the wasmi interpreter. Everything that decides the
 //! outcome of a contract transaction is a consensus rule, so:
@@ -73,6 +73,8 @@ pub const GAS_SHA3: u64 = 1_000;
 pub const GAS_SHA3_BYTE: u64 = 3;
 /// Gas given to a read-only (view) call made through a node's API.
 pub const VIEW_GAS: u64 = 5_000_000;
+/// Bytes that count for an entry's deposit besides those of its key and value.
+pub const DEPOSIT_ENTRY_BYTES: u64 = 64;
 /// Gas given to a trial of a call that changes something (`ViewSnapshot::trial`).
 pub const TRIAL_GAS: u64 = 10_000_000;
 
@@ -181,7 +183,7 @@ impl At {
     pub fn new(s: &crate::chain::State, height: u64) -> At {
         At {
             height,
-            time: s.v4.time / 1000,
+            time: s.v5.time / 1000,
             rules: s.rules(),
         }
     }
@@ -195,6 +197,8 @@ pub struct World {
     pub code: Code,
     pub storage: StorageMap,
     pub at: At,
+    /// who signed the transaction, and leaves the deposits for what it stores
+    pub sender: Address,
     pub read_only: bool,
     /// coin movements so far, in order (so they can be undone to a checkpoint)
     ledger: Vec<(Address, i128)>,
@@ -222,6 +226,7 @@ impl World {
         code: Code,
         storage: StorageMap,
         at: At,
+        sender: Address,
         read_only: bool,
     ) -> Box<World> {
         Box::new(World {
@@ -230,6 +235,7 @@ impl World {
             code,
             storage,
             at,
+            sender,
             read_only,
             ledger: vec![],
             totals: BTreeMap::new(),
@@ -260,6 +266,29 @@ impl World {
     /// Net coin movement per address (to apply when the transaction succeeds).
     pub fn deltas(&self) -> &BTreeMap<Address, i128> {
         &self.totals
+    }
+    /// Protocol 5: what the entries that this transaction wrote or removed change in deposits. Whom it gives how much back (or, below zero, takes from),
+    /// and by how much all deposits together grow.
+    pub fn deposits(&self) -> (BTreeMap<Address, i128>, i128) {
+        let (mut net, mut held) = (BTreeMap::<Address, i128>::new(), 0);
+        let each = self.at.rules.deposit_per_byte;
+        let mut seen = BTreeSet::new();
+        for (c, k, before) in self.undo.iter().filter(|_| each > 0) {
+            // the first time an entry is noted it is as it was before the transaction
+            if !seen.insert((c, k)) {
+                continue;
+            }
+            let now = self.storage.get(c).and_then(|s| s.get(k));
+            for (v, sign) in [(before, 1), (&now, -1)] {
+                let Some(v) = v else { continue };
+                let (payer, value) = kept(self.at.rules, v);
+                let coins = deposit(self.at.rules, k.len(), value.len()) as i128;
+                *net.entry(payer.expect("each > 0")).or_default() += sign * coins;
+                held -= sign * coins;
+            }
+        }
+        net.retain(|_, d| *d != 0);
+        (net, held)
     }
     pub fn take_events(&mut self) -> Vec<Event> {
         std::mem::take(&mut self.events)
@@ -339,7 +368,7 @@ struct Host {
     undo: Vec<(Vec<u8>, Option<Vec<u8>>)>,
     written: BTreeSet<Vec<u8>>,
     ret: Vec<u8>,
-    /// return value of the last contract this one called; if that failed, why (protocol 4)
+    /// return value of the last contract this one called; if that failed, why (protocol 5)
     last_return: Vec<u8>,
     /// Why a host function stopped the call (our own message, recorded in the receipt).
     fault: Option<String>,
@@ -469,9 +498,36 @@ fn mutating(c: &mut Caller<'_, Host>) -> Result<(), Error> {
     Ok(())
 }
 
+/// What a stored entry says: whose deposit is kept for it (from protocol 5 on the first 32 bytes), and the contract's value.
+pub fn kept<'a>(r: &Rules, stored: &'a [u8]) -> (Option<Address>, &'a [u8]) {
+    if r.deposit_per_byte == 0 {
+        return (None, stored);
+    }
+    let (payer, value) = stored.split_at(32);
+    (Some(payer.try_into().unwrap()), value)
+}
+
+/// Units kept while an entry is stored. Besides key and value it takes room for the payer and in the tree.
+pub fn deposit(r: &Rules, key: usize, value: usize) -> u64 {
+    (DEPOSIT_ENTRY_BYTES + key as u64 + value as u64) * r.deposit_per_byte
+}
+
 fn store_value(c: &mut Caller<'_, Host>, key: Vec<u8>, val: Option<Vec<u8>>) -> Option<Vec<u8>> {
     let h = c.data_mut();
+    let sender = h.world().sender;
+    let r = h.at.rules;
     let s = Arc::make_mut(&mut h.storage);
+    let val = val.map(|v| {
+        if r.deposit_per_byte == 0 {
+            return v;
+        }
+        // another value of the same size leaves the deposit as it is; else the old one goes back and the sender leaves the new one
+        let payer = match s.get(&key) {
+            Some(old) if old.len() == v.len() + 32 => old[..32].try_into().unwrap(),
+            _ => sender,
+        };
+        [&payer[..], &v].concat()
+    });
     let old = match val {
         Some(v) => s.insert(key.clone(), v),
         None => s.remove(&key),
@@ -586,6 +642,7 @@ fn linker(r: &'static Rules) -> &'static Linker<Host> {
                 let Some(v) = c.data().storage.get(&key) else {
                     return Ok(-1);
                 };
+                let v = kept(r, &v).1;
                 let n = v.len().min(cap as u32 as usize);
                 match r.gas_storage_read_byte {
                     // the node had to read and hash all of it, whatever the contract wants to see

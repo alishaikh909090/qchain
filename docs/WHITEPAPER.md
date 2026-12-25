@@ -1,4 +1,4 @@
-# qchain technical whitepaper (v0.29.0)
+# qchain technical whitepaper (v0.30.0)
 
 Status: research prototype. Not audited, not production-ready, no real value should ever depend on it.
 This document describes what the code in this repository does; anything not implemented is listed in
@@ -111,7 +111,7 @@ places after it in the (address-ordered) active set, so every validator leads on
 and f offline validators can waste at most f rounds in a row.
 
 This draw has a weakness that was found late (AUDIT_PREP F62): the maker of a block can try block hashes until the draw falls on itself, so one validator can lead every block. The draft of
-protocol 4 replaces the draw by a fixed order by stake (Tendermint's proposer priority; PROTOCOL_SPEC §17.8).
+protocol 5 replaces the draw by a fixed order by stake (Tendermint's proposer priority; PROTOCOL_SPEC §17.8).
 
 ### 4.2 Rounds
 
@@ -203,8 +203,8 @@ reward pool that is part of the supply. A delegation records the index when it l
 `amount x (index now - index then)` when it changes (delegate, undelegate, slash) or when its owner sends
 `ClaimRewards`. Block cost no longer grows with the number of delegators.
 
-In the draft of protocol 4 the reward counts time (30 coins a second) and not blocks, so that a busy chain does not make more
-coins than a quiet one (PROTOCOL_SPEC §17.4).
+In the draft of protocol 5 the reward counts time (30 coins a second) and not blocks, so that a busy chain does not make more
+coins than a quiet one (PROTOCOL_SPEC §17.4). Waiting times there are times, too: seven days until coins taken out of stake come back, and as long evidence is accepted (§17.10).
 
 The reward is a placeholder
 for a testnet; there is no inflation schedule or fee market design.
@@ -311,8 +311,8 @@ Details and raw output: `docs/BENCHMARKS.md`.
 blocks, memory levelled off at 24.5 MiB with an 8 MiB block cache; with the default 64 MiB it reached
 88 MiB and was still rising slowly. A restart took 0.23 s, against 14.6 s re-executing from genesis. Idle chains make one empty block per 30 s instead of one per second
 (`docs/STORAGE.md`, `docs/BENCHMARKS.md`). Each transaction crosses a connection about once, so four validators keep up over a
-4 Mbit/s home line (measured in a simulation of two homes). Votes are still relayed as full 3.3 KB signatures to every peer,
-so bandwidth per validator grows roughly with the square of the validator count. That must be addressed before a public network with many validators. The
+4 Mbit/s home line (measured in a simulation of two homes). Votes are full 3.3 KB signatures and every block carries one
+of each validator; since v0.30.0 nodes send them only where they are missing, about 0.8 MB for each block with 30 validators instead of 11 MB. The
 state is in memory by default and grows with accounts and contracts; keeping it on disk works but is experimental
 (`docs/TESTNET_PLAN.md`).
 

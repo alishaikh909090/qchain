@@ -1,4 +1,4 @@
-# qchain architecture (v0.29.0)
+# qchain architecture (v0.30.0)
 
 ## 1. Source map
 
@@ -17,12 +17,12 @@
 | `src/api.rs`, `explorer.html`, `wallet.html`, `wallet.js`, `src/web/` | HTTP API, block explorer, browser wallet. `wallet.js` is the wallet's cryptography, built from `wallet-src/`; `src/web/` has the pages' scripts, style and typefaces (Spline Sans, SIL Open Font License) |
 | `src/client.rs` | Wallet/ops CLI, hostile-client demos (`attack`, `equivocate`, `flood`) |
 | `src/main.rs`, `src/lib.rs` | The command line; the library that the binary, the examples and the fuzz targets share |
-| `src/rules.rs`, `src/turns.rs` | What differs between the protocols, as numbers; whose turn it is under protocol 4 |
+| `src/rules.rs`, `src/turns.rs` | What differs between the protocols, as numbers; whose turn it is under protocol 5 |
 | `src/codec.rs` | The binary encoding: the bytes that are hashed, signed, sent and stored |
 | `src/keystore.rs` | Encrypted key files (Argon2id, ChaCha20-Poly1305) |
 | `src/spv.rs` | Proof that a Bitcoin transaction is confirmed: merkle proof, header chain, work |
 | `src/demo.rs` | Offline scenario suite (`qchain selftest`) and the integration-style `cargo test` cases |
-| `src/under_protocol_3.rs`, `src/under_protocol_4.rs`, `src/protocol4_tests.rs` | The contract tests once under each protocol, and what only protocol 4 has |
+| `src/under_protocol_3.rs`, `src/under_protocol_5.rs`, `src/protocol5_tests.rs` | The contract tests once under each protocol, and what only protocol 5 has |
 | `src/contract_tests.rs`, `src/token_tests.rs`, `src/wallet_contract_tests.rs`, `src/market_contract_tests.rs` | Contracts end to end through blocks, hostile WebAssembly, limits, pinned gas costs; the token standard, multisig, time lock, escrow, collection and exchange against models |
 | `src/about.rs`, `src/web/about.js` | What a contract says about itself (contracts/ABOUT.md), read from its file for the API, the commands and the pages. Not consensus |
 | `src/local.rs` | A chain in memory for the tests of contract authors (contracts/template) |
@@ -69,13 +69,14 @@ Conflict ─► Evidence tx from the two signatures ─► mempool ─► includ
 Decide ─► certificate = stored precommits of that round ─► Chain::commit ─► Msg::Commit ─► new height
 ```
 
-Votes and proposals are relayed on first receipt. Since a full block is 1.6 MB and every peer has had its
+Votes and proposals are relayed on first receipt, since v0.30.0 only to peers that do not get them from others anyway. Since a full block is 1.6 MB and every peer has had its
 transactions already, nodes since v0.23.0 send each other blocks as lists of ids:
 
 ```
 new tx ─► HaveTxs(id) ─► peer lacks it ─► GetTxs ─► Txs ─► mempool ─► HaveTxs(id) to its peers
 proposal ─► CompactProposal (header, votes, ids) ─► put together from the mempool ─► GetBlockTxs for the rest ─► on_block
 stuck? ─► Here (height, round, votes and proposals held) every 1.5 s ─► peer sends what is missing
+vote of V from a peer ─► that peer has V's votes from elsewhere ─► the next ones are not sent to it ─► Here every 0.3 s ─► it lacks one ─► about two peers send it
 ```
 
 | File | Part |
@@ -84,11 +85,12 @@ stuck? ─► Here (height, round, votes and proposals held) every 1.5 s ─► 
 | `src/relay.rs` | which announced transactions to ask of which peer, and how many at once |
 | `src/outbox.rs` | what waits for one peer: transactions go last |
 | `src/here.rs` | what a node has of a height, and what was sent to whom when |
+| `src/routes.rs` | whose votes and proposals a peer gets from others, and who answers when it lacks some |
 
 To older peers a node sends whole blocks and transactions, and every 1.5 s its own recent votes, its proof-of-lock prevotes
 and the current proposal again; after 6 s without a new block every vote it holds for the current and previous
-round. Repeating is what makes the protocol live over a lossy network. Every vote still crosses every
-connection at least once, so the bandwidth grows with the validator count: a known limitation for large sets.
+round. Repeating is what makes the protocol live over a lossy network. Between nodes since v0.30.0 a vote no longer crosses
+every connection; to older ones it does. What nobody saves is that each block carries a vote of every validator.
 
 Late precommits for the block just committed are collected and (same round only) included in the next
 block's `last_commit` so downtime tracking sees them.

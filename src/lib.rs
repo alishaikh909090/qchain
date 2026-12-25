@@ -1,7 +1,7 @@
 //! qchain — post-quantum L1 blockchain prototype (library: everything the `qchain` binary and the fuzz
 //! targets in `fuzz/` use).
 
-// The contract tests run twice on purpose: under protocol 3 and under protocol 4 (`under_protocol_3`, `under_protocol_4`).
+// The contract tests run twice on purpose: under protocol 3 and under protocol 5 (`under_protocol_3`, `under_protocol_5`).
 #![cfg_attr(test, allow(clippy::duplicate_mod))]
 
 // Like the standard ones, but a reader that goes away (`| grep -q`, `| head`, a log program that ends) stops nothing: the
@@ -46,6 +46,7 @@ pub mod node;
 pub mod outbox;
 pub mod p2p;
 pub mod relay;
+pub mod routes;
 pub mod rules;
 pub mod scrub;
 pub mod smt;
@@ -61,7 +62,7 @@ pub mod turns;
 #[cfg(test)]
 mod under_protocol_3;
 #[cfg(test)]
-mod under_protocol_4;
+mod under_protocol_5;
 #[cfg(test)]
 mod vectors;
 pub mod vm;

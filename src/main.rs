@@ -107,7 +107,7 @@ enum Cmd {
         /// write key files UNENCRYPTED (throwaway local test networks only)
         #[arg(long)]
         plaintext: bool,
-        /// rule set for the new chain: 3 (contracts), 2 (reward index, no contracts), 1 (chains made up to v0.16) or 4 (DRAFT: its rules can still change, and a chain made with it may then stop working)
+        /// rule set for the new chain: 3 (contracts), 2 (reward index, no contracts), 1 (chains made up to v0.16) or 5 (DRAFT: its rules can still change, and a chain made with it may then stop working)
         #[arg(long)]
         protocol: Option<u32>,
     },
@@ -231,7 +231,7 @@ enum Cmd {
         from: String,
         #[arg(long)]
         to: String,
-        /// in coins, with a point if there is a part ("2.5", from protocol 4 on)
+        /// in coins, with a point if there is a part ("2.5", from protocol 5 on)
         #[arg(long)]
         amount: String,
         /// in coins; without it, the least that nodes ask for
@@ -413,7 +413,7 @@ enum Cmd {
         /// coins to send with the call
         #[arg(long, default_value = "0")]
         amount: String,
-        /// gas to buy; without it, enough for a contract that calls two others (2,000,000, from protocol 4 on 4,000,000)
+        /// gas to buy; without it, enough for a contract that calls two others (2,000,000, from protocol 5 on 4,000,000)
         #[arg(long)]
         gas: Option<u64>,
     },
@@ -468,6 +468,9 @@ enum Cmd {
         /// sign two different PROPOSALS as round leader instead of two prevotes
         #[arg(long)]
         proposal: bool,
+        /// send the second one to this node instead: then no node sees both until they tell each other
+        #[arg(long)]
+        other: Option<String>,
     },
     /// Throughput benchmark: pre-sign many transfers, submit them over several connections, time finality
     Bench {
@@ -558,8 +561,10 @@ fn main() {
             let protocol = protocol
                 .or_else(from_env)
                 .unwrap_or(qchain::chain::DEFAULT_PROTOCOL);
-            if !(1..=qchain::chain::LATEST_PROTOCOL).contains(&protocol) {
-                eprintln!("--protocol must be 1 to {}", qchain::chain::LATEST_PROTOCOL);
+            if !qchain::rules::known(protocol) {
+                eprintln!(
+                    "--protocol must be 1, 2, 3 or 5 (4 was the first draft, only in v0.29.0)"
+                );
                 std::process::exit(2)
             }
             if protocol > qchain::chain::DEFAULT_PROTOCOL {
@@ -705,11 +710,13 @@ fn main() {
             node,
             key,
             proposal,
+            other,
         } => {
+            let other = other.as_deref();
             if proposal {
-                client::equivocate_proposal(&dir, &node, &key)
+                client::equivocate_proposal(&dir, &node, other, &key)
             } else {
-                client::equivocate(&dir, &node, &key)
+                client::equivocate(&dir, &node, other, &key)
             }
         }
         Cmd::Bench {

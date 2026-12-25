@@ -283,7 +283,7 @@ dialog form{display:grid;gap:18px;padding:26px}
       </div>
 
       <div class="stack hide" id="t-stake" role="tabpanel" aria-labelledby="tab-stake">
-        <p>For people who run a qchain node all day with this wallet's key. The coins stand as a deposit: cheating costs all of it. Coins you take out stay locked for 20 blocks.</p>
+        <p>For people who run a qchain node all day with this wallet's key. The coins stand as a deposit: cheating costs all of it. Coins you take out stay locked for <span id="k-wait">20 blocks</span>.</p>
         <label>How many coins?<input id="k-amt" name="k-amt" inputmode="decimal" autocomplete="off" placeholder="0"><span class="hint">A validator needs at least 10,000 to take part.</span></label>
         <div class="btns"><button class="btn go" id="b-stake">Stake</button><button class="btn" id="b-unstake">Take out</button></div>
       </div>

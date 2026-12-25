@@ -20,12 +20,12 @@ mod wallet_contract_tests;
 const COUNTER: &[u8] = include_bytes!("../contracts/build/counter.wasm");
 const TOKEN: &[u8] = include_bytes!("../contracts/build/token.wasm");
 const PIGGY: &[u8] = include_bytes!("../contracts/build/piggybank.wasm");
-/// What the calls here buy. Under protocol 4 reading and calling cost more, and two calls into tokens do not fit into 2 million.
-pub(super) const GAS: u64 = if P >= 4 { 4_000_000 } else { 2_000_000 };
+/// What the calls here buy. Under protocol 5 reading and calling cost more, and two calls into tokens do not fit into 2 million.
+pub(super) const GAS: u64 = if P >= 5 { 4_000_000 } else { 2_000_000 };
 /// What that costs.
-pub(super) const FEE: u64 = if P >= 4 { GAS } else { 2 };
+pub(super) const FEE: u64 = if P >= 5 { GAS } else { 2 };
 /// The least a transaction without gas costs.
-pub(super) const LEAST: u64 = if P >= 4 { 100_000 } else { 1 };
+pub(super) const LEAST: u64 = if P >= 5 { 100_000 } else { 1 };
 /// The users' coins at the start.
 pub(super) fn start() -> u64 {
     1_000_000 * crate::rules::rules(P).coin
@@ -195,8 +195,11 @@ impl Net {
         assert!(o.ok, "{}", o.error);
         u64::from_le_bytes(o.ret.try_into().unwrap())
     }
+    /// The coins that are `a`'s: the ones it can spend and its deposits for what contracts keep (protocol 5). So a test need not say who
+    /// stored something first; that the deposits themselves are right is for `protocol5_tests`.
     pub(super) fn balance(&self, a: &Address) -> u64 {
-        self.c.state.acct(a).balance
+        let kept = crate::demo::deposits(&self.c.state);
+        self.c.state.acct(a).balance + kept.get(a).copied().unwrap_or(0)
     }
 }
 
@@ -569,8 +572,8 @@ fn gas_costs_are_pinned() {
     );
     assert_eq!((inc, inc2, view), PINNED_COUNTER_GAS);
 }
-/// The second and third read the counter's 8 bytes: 1 gas for each under protocol 3, 2 under protocol 4.
-const PINNED_COUNTER_GAS: (u64, u64, u64) = if P >= 4 {
+/// The second and third read the counter's 8 bytes: 1 gas for each under protocol 3, 2 under protocol 5.
+const PINNED_COUNTER_GAS: (u64, u64, u64) = if P >= 5 {
     (89_165, 89_181, 62_426)
 } else {
     (64_652, 64_660, 37_911)
@@ -659,7 +662,14 @@ fn envelope_check_agrees_with_full_execution() {
         assert_eq!(full, env);
         // and the envelope never leaves the sender with more than full execution does
         if full {
-            assert!(b.acct(&n.addr(u)).balance <= a.acct(&n.addr(u)).balance);
+            let left = |s: &State| {
+                crate::demo::deposits(s)
+                    .get(&n.addr(u))
+                    .copied()
+                    .unwrap_or(0)
+                    + s.acct(&n.addr(u)).balance
+            };
+            assert!(left(&b) <= left(&a)); // a deposit the envelope does not know: then the next one may fail in the block
         }
     }
 }
@@ -685,6 +695,7 @@ fn run_code_in(
         Default::default(),
         Default::default(),
         vm::At::new(&state, 1),
+        [1; 32],
         false,
     );
     let h = sha3(code);

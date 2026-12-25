@@ -1,4 +1,4 @@
-//! Whose turn it is, under protocol 4 (docs/PROTOCOL_SPEC.md §17.8).
+//! Whose turn it is, under protocol 5 (docs/PROTOCOL_SPEC.md §17.8).
 //!
 //! Up to protocol 3 the hash of the last block chooses the next leader (`chain::pick_proposer`). Whoever makes that block chooses its hash: another
 //! millisecond in the header is another hash, and a million of them take a second. So a leader could make itself the next one, again and again, whatever

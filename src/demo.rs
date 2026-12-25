@@ -533,8 +533,22 @@ fn anchor_test() {
     );
 }
 
+/// Whose deposits are kept for contract storage, counted entry by entry (needs the storage in memory).
+pub(crate) fn deposits(s: &State) -> std::collections::BTreeMap<Address, u64> {
+    let (r, mut m) = (s.rules(), std::collections::BTreeMap::new());
+    if r.deposit_per_byte > 0 {
+        for (k, v) in s.v3.storage.iter().flat_map(|(_, st)| st.iter()) {
+            let payer: Address = v[..32].try_into().unwrap();
+            // the payer's 32 bytes and 32 more for the entry itself
+            *m.entry(payer).or_default() += (k.len() + v.len() + 32) as u64 * r.deposit_per_byte;
+        }
+    }
+    m
+}
+
 pub(crate) fn invariants(c: &Chain, g_supply: u64) {
     let s = &c.state;
+    assert_eq!(deposits(s).values().sum::<u64>(), s.v5.deposits, "deposits");
     for (a, v) in &s.validators {
         let sum: u64 = s
             .delegations

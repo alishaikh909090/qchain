@@ -1,7 +1,7 @@
 //! Time lock: coins or tokens that somebody gets later, all at once or little by little (vesting). One contract serves everybody;
 //! each lock is on its own.
 //!
-//! Time is counted in BLOCKS, because a contract cannot ask for the date yet (docs/ROADMAP.md, protocol 4). A quiet chain makes a block
+//! Time is counted in BLOCKS, because a contract cannot ask for the date yet (docs/ROADMAP.md, protocol 5). A quiet chain makes a block
 //! every 30 seconds and a busy one every second, so nobody can say on which day a block will come. Good for "not before
 //! block 50,000", not for "on the first of March".
 //!

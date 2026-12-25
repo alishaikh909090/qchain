@@ -120,7 +120,7 @@ async function trial(k) {
     const r = await api('/api/try', {method: 'POST', body: JSON.stringify({contract: k.contract, method: k.method, input: toHex(k.input), amount: k.amount, caller: keys.address})});
     if (!r.ok) return {gas: k.gas, why: r.error.replace(/^abort: /, '')};
     const step = Math.max(MONEY.gas_per_unit, 10000);
-    return {gas: Math.min(Q.MAX_TX_GAS, Math.ceil((r.gas_used * 1.25 + 20000) / step) * step)};
+    return {deposit: r.deposit || 0, gas: Math.min(Q.MAX_TX_GAS, Math.ceil((r.gas_used * 1.25 + 20000) / step) * step)};
   } catch { return null; }
 }
 /** `exact`: somebody wrote down how much gas to buy. */
@@ -128,14 +128,16 @@ async function send(kind, label, rows, {fee = MONEY.min_fee, spends = 0, warn, y
   try {
     say('m-act', 'Asking the network…');
     await refresh(true);
-    const t = kind.type === 'call' && !exact && await trial(kind);
+    const t = kind.type === 'call' && await trial(kind);
     if (t) {
-      kind = {...kind, gas: t.gas}; fee = gasFee(t.gas);
+      if (!exact) { kind = {...kind, gas: t.gas}; fee = gasFee(t.gas); }
       if (t.why) warn = `Sent now, it would fail: ${t.why}. The fee is paid all the same.${warn ? ' ' + warn : ''}`;
     }
+    const dep = t && t.deposit || 0; // below zero: one comes back
+    spends += Math.max(0, dep);
     if (spends + fee > acct.balance) throw new Error(`Not enough coins: this needs ${money(spends + fee)}, you have ${money(acct.balance)}.`);
     say('m-act', '');
-    if (!await review(label, [...rows, ['Network fee', inCoins(fee)], ['You have after it', inCoins(acct.balance - spends - fee)]], warn, yes) || !seed) return;
+    if (!await review(label, [...rows, ['Network fee', inCoins(fee)], dep && [dep > 0 ? 'Deposit for storage' : 'Deposit you get back', inCoins(Math.abs(dep))], ['You have after it', inCoins(acct.balance - spends - fee + Math.max(0, -dep))]], warn, yes) || !seed) return;
     way(0, 'Signing…');
     await new Promise((r) => setTimeout(r, 30)); // lets the page draw before the signature takes the processor
     const nonce = acct.nonce + acct.pending;
@@ -319,14 +321,14 @@ const simple = (button, input, type, title, done, spends, warn) => {
   $(button).onclick = act(async () => {
     const a = whole(input), v = chosen(), d = type.endsWith('delegate');
     if (d && !v) throw new Error('There is no validator to choose.');
-    const t = await send({type, amount: a, ...(d ? {validator: v} : {})}, title(inCoins(a)), [['Amount', money(a), true], d && ['Validator', party(v)]], {spends: spends ? a : 0, warn});
+    const t = await send({type, amount: a, ...(d ? {validator: v} : {})}, title(inCoins(a)), [['Amount', money(a), true], d && ['Validator', party(v)], /^un/.test(type) && ['They come back', `after ${MONEY.unbonding}, without earning until then`]], {spends: spends ? a : 0, warn});
     if (await settle(t, done(inCoins(a)))) $(input).value = '';
   });
 };
 simple('b-stake', 'k-amt', 'stake', (c) => `Stake ${c}?`, (c) => `${c} staked.`, true, 'If a node with this key signs two different blocks, the whole stake is lost.');
-simple('b-unstake', 'k-amt', 'unstake', (c) => `Take out ${c}?`, (c) => `${c} come back after 20 blocks.`, false);
+simple('b-unstake', 'k-amt', 'unstake', (c) => `Take out ${c}?`, (c) => `${c} come back after ${MONEY.unbonding}.`, false);
 simple('b-deleg', 'd-amt', 'delegate', (c) => `Delegate ${c}?`, (c) => `${c} delegated.`, true);
-simple('b-undeleg', 'd-amt', 'undelegate', (c) => `Take back ${c}?`, (c) => `${c} come back after 20 blocks.`, false);
+simple('b-undeleg', 'd-amt', 'undelegate', (c) => `Take back ${c}?`, (c) => `${c} come back after ${MONEY.unbonding}.`, false);
 $('b-claim').onclick = act(async () => {
   const v = chosen(); if (!v) throw new Error('There is no validator to choose.');
   settle(await send({type: 'claim', validator: v}, 'Collect your earnings?', [['From validator', party(v)]]), 'Earnings collected.');
@@ -429,7 +431,7 @@ $('b-call').onclick = act(async () => {
 const fileGas = (code) => cGas() || Math.ceil(Math.max(2e6, 6e5 + 120 * code.length) / 1e6) * 1e6;
 $('b-deploy').onclick = act(async () => {
   const [name, code] = await wasm('c-wasm'), g = fileGas(code), mine = $('c-upg').checked;
-  const t = await send({type: 'deploy', code, input: cArgs(), gas: g, admin: mine ? keys.address : null}, 'Put this contract on the chain?', [['File', esc(name)], ['Size', fmt(code.length) + ' bytes'], ['Code can change', mine ? 'yes, by you' : 'never'], gasRow(g)], {fee: gasFee(g)});
+  const t = await send({type: 'deploy', code, input: cArgs(), gas: g, admin: mine ? keys.address : null}, 'Put this contract on the chain?', [['File', esc(name)], ['Size', fmt(code.length) + ' bytes'], ['Code can change', mine ? 'yes, by you' : 'never'], gasRow(g), depositRow()], {fee: gasFee(g)});
   if (t) { $('c-addr').value = Q.contractAddress(keys.address, t.nonce); receipt(t, 'Deploy of ' + name).then(() => askAbout()); }
 });
 async function mustBeAdmin(c) {
@@ -438,7 +440,7 @@ async function mustBeAdmin(c) {
 }
 $('b-upgrade').onclick = act(async () => {
   const c = cAddr(), [name, code] = await wasm('u-wasm'), g = fileGas(code); await mustBeAdmin(c);
-  receipt(await send({type: 'upgrade', contract: c, code, input: cArgs(), gas: g}, 'Replace the code?', [['Contract', party(c, true)], ['New file', esc(name)], ['Size', fmt(code.length) + ' bytes'], gasRow(g)], {fee: gasFee(g)}), 'Upgrade to ' + name);
+  receipt(await send({type: 'upgrade', contract: c, code, input: cArgs(), gas: g}, 'Replace the code?', [['Contract', party(c, true)], ['New file', esc(name)], ['Size', fmt(code.length) + ' bytes'], gasRow(g), depositRow()], {fee: gasFee(g)}), 'Upgrade to ' + name);
 });
 $('b-setadmin').onclick = act(async () => {
   const c = cAddr(), a = clean('u-admin'); if (!isAddr(a)) throw wrong('u-admin', 'The new admin\'s address needs 64 characters, 0 to 9 and a to f.');
@@ -527,7 +529,7 @@ async function loadVals() {
     const v = await api('/api/validators'), was = chosen();
     const l = v.validators.slice().sort((a, b) => b.stake - a.stake || (a.address < b.address ? -1 : 1)).map((x, i) => [x, i + 1]).filter(([x]) => x.status === 'active');
     $('d-val').innerHTML = l.map(([x, n], i) => `<label><input type="radio" name="d-val" value="${esc(x.address)}"${(was ? x.address === was : i === 0) ? ' checked' : ''}>${mark(x.address, 42)}
-      <span><b>Validator ${n}</b><small>${money(x.stake)} staked, keeps ${x.commission_bps / 100}% of the earnings${x.pending_commission ? `, ${x.pending_commission.bps / 100}% from block ${fmt(x.pending_commission.from_height)}` : ''}</small></span><span class="r" data-mine="${esc(x.address)}"></span></label>`).join('');
+      <span><b>Validator ${n}</b><small>${money(x.stake)} staked, keeps ${x.commission_bps / 100}% of the earnings${x.pending_commission ? `, ${x.pending_commission.bps / 100}% ${until(x.pending_commission, 'from').replace(/^at/, 'from')}` : ''}</small></span><span class="r" data-mine="${esc(x.address)}"></span></label>`).join('');
     drawMine();
   } catch {}
 }
@@ -549,7 +551,7 @@ $('field').innerHTML = mark(a, 290);
   tab(link ? 'shared' : con ? 'contract' : TABS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'send');
   if (link && !shared()[link[1]]) { $('g-add').open = true; $('g-addr').value = link[1]; }
   if (con) { $('c-addr').value = con[1]; askAbout(con[2] || true); }
-  const s = await api('/api/status'); chainId = s.chain_id; setMoney(s);
+  const s = await api('/api/status'); chainId = s.chain_id; setMoney(s); $('k-wait').textContent = MONEY.unbonding;
   $('b-faucet').classList.toggle('hide', !s.faucet); if (s.faucet) $('b-faucet').textContent = `Get ${money(s.faucet.amount)} free test coins`;
   show('main'); lastUse = Date.now();
   await Promise.all([refresh(), loadVals()]);

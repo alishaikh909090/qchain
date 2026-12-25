@@ -26,7 +26,9 @@ use crate::here::{Here, Item, Told, VoteId};
 use crate::outbox::{Outbox, outbox};
 use crate::p2p::{self, Msg};
 use crate::relay::Relay;
+use crate::routes::{self, Routes};
 use crate::rules::Rules;
+use rand_core::{OsRng, RngCore};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs::{self, File};
@@ -51,6 +53,12 @@ const MAX_ROUND: u32 = 100_000;
 /// After this long without finalizing, also re-gossip every vote of the recent rounds.
 const STALL_GOSSIP: Duration = Duration::from_millis(6000);
 const REBROADCAST: Duration = Duration::from_millis(1500);
+/// While a block is being decided the peers that ask at once are told this often what this node has.
+const SAY_AGAIN: Duration = Duration::from_millis(300);
+/// What came in this short ago may be on its way to the others, too: they are not asked yet whether they lack it.
+const ON_ITS_WAY: Duration = Duration::from_millis(150);
+/// A height that a peer is done with should be done here this much later.
+const SOON: Duration = Duration::from_millis(100);
 const SYNC_GRACE: Duration = Duration::from_millis(3000);
 const SYNC_BATCH: usize = 200;
 const MEMPOOL_MAX: usize = 10_000;
@@ -100,7 +108,7 @@ fn choose(pool: &[(u64, Address, bool)], n: usize) -> Vec<usize> {
     out
 }
 
-/// Does this tx meet the relay fee policy? (Protocol 4 has a lowest fee as a rule; it is the same.)
+/// Does this tx meet the relay fee policy? (Protocol 5 has a lowest fee as a rule; it is the same.)
 pub fn pays_relay_fee(tx: &Tx, r: &Rules) -> bool {
     tx.body.fee >= r.relay_fee || free_of_charge(&tx.body.kind)
 }
@@ -426,9 +434,12 @@ struct Peer {
     tx: Outbox,
     /// takes blocks without their transactions (`compact`) and ids of pending ones (`relay`)
     compact: bool,
+    /// asks at once for what it lacks, so it need not be sent what it gets from others (`routes`)
+    asks: bool,
+    routes: Routes,
     /// ids to tell it of at the next `announce`
     news: Vec<Hash>,
-    /// what it was sent of this height (`here`)
+    /// what it was sent of this height, also what it was sent when it said it lacks it (`here`)
     told: Told,
     /// when this peer last sent us anything / when we last pinged it
     last_rx: Instant,
@@ -516,18 +527,35 @@ fn token_reply(s: &ViewSnapshot, ask: TokenAsk) -> ApiReply {
     ok_json(v)
 }
 
-fn view_api_json(r: Result<crate::vm::Frame, &'static str>, height: u64) -> ApiReply {
+fn view_api_json(
+    r: Result<crate::vm::Frame, &'static str>,
+    deposit: Option<i64>,
+    height: u64,
+) -> ApiReply {
     match r {
         Ok(o) => crate::api::ok_json(serde_json::json!({
             "ok": o.ok,
             "return": hex::encode(&o.ret),
             "return_text": crate::api::printable(&o.ret),
             "gas_used": o.gas_used,
+            "deposit": deposit,
             "error": o.error,
             "height": height,
         })),
         Err(w) => crate::api::err(400, w),
     }
+}
+
+/// `v` with the end of a wait: `<name>_height` for one that ends with a block (`release` alone for coins on their way back), `<name>_ms` for one
+/// that ends at a time.
+fn with_wait(r: &Rules, mut v: serde_json::Value, name: &str, at: u64) -> serde_json::Value {
+    let key = match (r.knows_time, name) {
+        (true, _) => format!("{name}_ms"),
+        (false, "release") => name.into(),
+        (false, _) => format!("{name}_height"),
+    };
+    v[key] = at.into();
+    v
 }
 
 fn view_msg(r: Result<crate::vm::Frame, &'static str>, height: u64) -> Msg {
@@ -570,16 +598,22 @@ fn start_view_workers() -> SyncSender<Work> {
                         Err(_) => return,
                     };
                     let height = j.snap.height();
+                    let mut deposit = None;
                     let r = match j.trial {
                         None => j.snap.call(&j.contract, &j.method, j.input, j.caller),
-                        Some(n) => (j.snap).trial(&j.contract, &j.method, j.input, j.caller, n),
+                        Some(n) => (j.snap)
+                            .trial(&j.contract, &j.method, j.input, j.caller, n)
+                            .map(|(f, d)| {
+                                deposit = Some(d as i64);
+                                f
+                            }),
                     };
                     match j.reply {
                         ViewReply::Peer(p) => {
                             let _ = p.send(view_msg(r, height));
                         }
                         ViewReply::Api(a) => {
-                            let _ = a.send(view_api_json(r, height));
+                            let _ = a.send(view_api_json(r, deposit, height));
                         }
                     }
                 }
@@ -626,6 +660,14 @@ struct Node {
     pending_propose: Option<(u32, Option<(Hash, u32)>)>,
     last_commit: Instant,
     last_gossip: Instant,
+    /// when the peers that ask at once were last told what this node has
+    last_here: Instant,
+    /// when each vote and proposal of this height came in
+    heard: HashMap<Item, Instant>,
+    /// rounds in which somebody signed for two blocks, or seems to (`look_for_two`)
+    unusual: HashSet<u32>,
+    /// peers that work on a later height than this node, and since when; one after the other is asked for the block (`catch_up`)
+    ahead: (Instant, VecDeque<u64>),
     /// valid block bodies of this height, by hash
     props: HashMap<Hash, Block>,
     valid_cache: HashMap<Hash, bool>,
@@ -699,6 +741,12 @@ fn msg_cost(m: &Msg) -> f64 {
 fn takes_lists() -> bool {
     static YES: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *YES.get_or_init(|| std::env::var("QCHAIN_NO_COMPACT").map_or(true, |v| v != "1"))
+}
+
+/// `QCHAIN_SEND_ALL=1`: every vote and proposal to every peer, as up to v0.29 (`routes`; for measurements and tests).
+fn send_all() -> bool {
+    static YES: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *YES.get_or_init(|| std::env::var("QCHAIN_SEND_ALL").is_ok_and(|v| v == "1"))
 }
 
 fn sync_range(from: u64, have: usize) -> Option<(usize, usize)> {
@@ -824,23 +872,21 @@ impl Node {
             self.push(pid, p, m);
         }
     }
-    fn broadcast(&self, m: Msg, except: Option<u64>) {
-        for (pid, p) in &self.peers {
-            if Some(*pid) != except && p.node {
-                self.push(*pid, p, m.clone());
-            }
-        }
-    }
     /// A proposal to every node but the one it came from: as a list to those that take it if `list` (then this
     /// node must hold the block in `props`, to answer for its transactions), else whole.
     fn broadcast_proposal(&mut self, b: &Block, offer: &Offer, list: bool) {
         let (round, pol_round, sig, except) = offer;
         let (round, pol_round) = (*round, *pol_round);
-        let mut c = None;
+        let (mut c, mut to) = (None, vec![]);
         for (pid, p) in &self.peers {
             if Some(*pid) == *except || !p.node {
                 continue;
             }
+            // ours goes to all; another leader's to those that do not get it from others anyway
+            if except.is_some() && self.holds_back(p, round, &b.header.proposer) {
+                continue;
+            }
+            to.push(*pid);
             let m = if list && p.compact {
                 Msg::CompactProposal {
                     c: c.get_or_insert_with(|| Compact::of(b)).clone(),
@@ -858,25 +904,99 @@ impl Node {
             };
             self.push(*pid, p, m);
         }
-        self.mark_sent(Item::Proposal(round), *except);
+        let i = Item::Proposal(round);
+        self.heard.entry(i).or_insert_with(Instant::now);
+        self.mark_sent(i, &to);
     }
-    /// All peers that take lists, but for `except`, were sent this.
-    fn mark_sent(&mut self, i: Item, except: Option<u64>) {
+    /// These peers were sent this.
+    fn mark_sent(&mut self, i: Item, to: &[u64]) {
         let now = Instant::now();
-        for (pid, p) in &mut self.peers {
-            if p.node && p.compact && Some(*pid) != except {
+        for pid in to {
+            if let Some(p) = self.peers.get_mut(pid).filter(|p| p.compact) {
                 p.told.sent(i, now);
             }
         }
     }
+    /// Is what `who` signed for this round not sent to this peer until it says that it lacks it (`routes`)? Only in round 0: when that did not
+    /// do, nothing is saved any more.
+    fn holds_back(&self, p: &Peer, round: u32, who: &Address) -> bool {
+        p.asks
+            && round == 0
+            && !self.unusual.contains(&round)
+            && !p.routes.wanted(who, self.next_height())
+    }
     fn broadcast_vote(&mut self, sv: SignedVote, except: Option<u64>) {
-        self.mark_sent(Item::Vote(vote_id(&sv)), except);
-        self.broadcast(Msg::Vote(sv), except);
+        let ours = except.is_none();
+        let to: Vec<u64> = (self.peers.iter())
+            .filter(|(pid, p)| p.node && Some(**pid) != except)
+            // a vote for no block is rare, and may be the other half of a double-sign
+            .filter(|(_, p)| {
+                ours || sv.hash.is_none() || !self.holds_back(p, sv.round, &sv.validator)
+            })
+            .map(|(pid, _)| *pid)
+            .collect();
+        let i = Item::Vote(vote_id(&sv));
+        if sv.height == self.next_height() {
+            self.heard.entry(i).or_insert_with(Instant::now);
+        }
+        self.mark_sent(i, &to);
+        for pid in to {
+            self.send(pid, Msg::Vote(sv.clone()));
+        }
+    }
+    /// Somebody signed for another block than the one this node knows of this round: either the round has two, or that validator tells others
+    /// something else. Everything of such a round goes to everybody at once, so that whoever has the other half sees both.
+    fn look_for_two(&mut self, round: u32) {
+        let Some((known, pol_round, sig)) = self.round_props.get(&round).cloned() else {
+            return;
+        };
+        let votes = |s: &Self| -> Vec<SignedVote> {
+            let of_round = s.vstore.iter().filter(|((_, r, _), _)| *r == round);
+            of_round.flat_map(|(_, l)| l.clone()).collect()
+        };
+        let other = |v: &SignedVote| v.hash.is_some_and(|h| h != known);
+        if self.unusual.contains(&round) || !votes(self).iter().any(other) {
+            return;
+        }
+        self.unusual.insert(round);
+        let peers: Vec<u64> = (self.peers.iter())
+            .filter(|(_, p)| p.node && p.asks)
+            .map(|(pid, _)| *pid)
+            .collect();
+        let new = |s: &Self, pid: &u64, i: &Item| s.peers[pid].told.never(i);
+        for sv in votes(self) {
+            let i = Item::Vote(vote_id(&sv));
+            let to: Vec<u64> = peers.iter().copied().filter(|p| new(self, p, &i)).collect();
+            self.mark_sent(i, &to);
+            for pid in to {
+                self.send(pid, Msg::Vote(sv.clone()));
+            }
+        }
+        if let Some(b) = self.props.get(&known).cloned() {
+            let i = Item::Proposal(round);
+            let to: Vec<u64> = peers.iter().copied().filter(|p| new(self, p, &i)).collect();
+            self.mark_sent(i, &to);
+            for pid in to {
+                let (c, sig) = (Compact::of(&b), sig.clone());
+                let m = Msg::CompactProposal {
+                    c,
+                    round,
+                    pol_round,
+                    sig,
+                };
+                self.send(pid, m);
+            }
+        }
     }
     fn broadcast_commit(&mut self, b: Block, except: Option<u64>) {
-        let mut c = None;
+        let (mut c, mut to) = (None, vec![]);
         for (pid, p) in &self.peers {
             if Some(*pid) != except && p.node {
+                if p.asks {
+                    // it has the votes itself, or asks when it hears that this height is done (`new_height`)
+                    continue;
+                }
+                to.push(*pid);
                 let m = match p.compact {
                     true => Msg::CompactCommit(c.get_or_insert_with(|| Compact::of(&b)).clone()),
                     false => Msg::Commit(b.clone()),
@@ -884,7 +1004,7 @@ impl Node {
                 self.push(*pid, p, m);
             }
         }
-        self.mark_sent(Item::Final(b.header.height), except);
+        self.mark_sent(Item::Final(b.header.height), &to);
     }
     fn reply_client(&self, pid: u64, text: String) {
         if let Some(p) = self.peers.get(&pid)
@@ -1132,8 +1252,15 @@ impl Node {
         self.valid_cache.clear();
         self.valid_states.clear();
         self.round_props.clear();
+        self.heard.clear();
+        self.unusual.clear();
+        self.ahead.1.clear();
+        let state = &self.chain.state;
         for p in self.peers.values_mut() {
             p.told.new_height(h);
+            if h.is_multiple_of(64) {
+                p.routes.keep(|a| state.is_active(a));
+            }
         }
         self.proposed.clear();
         self.partial.clear();
@@ -1420,9 +1547,9 @@ impl Node {
                 self.log(format!("SLASHED validator {} for double-signing: entire stake burned/rewarded, tombstoned", short(a)));
             } else if v.jailed && !old.is_some_and(|o| o.jailed) {
                 self.log(format!(
-                    "JAILED validator {} for downtime (1% slashed, release at #{})",
+                    "JAILED validator {} for downtime (1% slashed, release at {})",
                     short(a),
-                    v.jail_release
+                    s.rules().when(v.jail_release)
                 ));
             } else if s.is_active(a) && !self.chain.prev_active.iter().any(|(x, _)| x == a) {
                 self.log(format!(
@@ -1519,6 +1646,9 @@ impl Node {
             self.broadcast_commit(b, from);
         }
         self.new_height(false);
+        if announce {
+            self.say_here(from);
+        }
         true
     }
 
@@ -1678,6 +1808,8 @@ impl Node {
             }
             None => {
                 self.round_props.insert(round, (hash, pol, sig.clone()));
+                (self.heard).insert(Item::Proposal(round), Instant::now());
+                self.look_for_two(round);
             }
         }
         if self.proposed.contains(&round) {
@@ -1906,6 +2038,8 @@ impl Node {
             };
         if valid {
             self.props.insert(hash, block.clone());
+        } else {
+            self.unusual.insert(round); // the leader may have sent others a good one
         }
         self.broadcast_proposal(&block, &offer, valid);
         self.tell_engine(round, hash, pol, valid);
@@ -1938,6 +2072,12 @@ impl Node {
                 .is_some_and(|vi| sv.verify_with(&vi.pk, self.chain.chain_id))
         {
             self.key_used_elsewhere(sv.height);
+        }
+        if sv.height == tip_h || sv.height == tip_h + 1 {
+            // whoever sends this has it from somebody else, and will have the next ones
+            if let Some(p) = self.peers.get_mut(&from).filter(|p| p.asks) {
+                p.routes.elsewhere(sv.validator);
+            }
         }
         // late precommit for the block we just finalized: feeds the next block's last_commit
         if sv.height == tip_h && sv.kind == VoteKind::Precommit {
@@ -1979,7 +2119,16 @@ impl Node {
             .get(&key)
             .is_some_and(|l| l.iter().any(|x| x.hash == sv.hash))
         {
-            return; // already have exactly this vote
+            // already have exactly this vote. Say so, once: with the vote itself, since whoever sends it has no need of it
+            let i = Item::Vote(vote_id(&sv));
+            if let Some(p) = self.peers.get_mut(&from).filter(|p| p.asks)
+                && p.routes.tell(sv.validator)
+                && p.told.never(&i)
+            {
+                p.told.sent(i, Instant::now());
+                self.send(from, Msg::Vote(sv));
+            }
+            return;
         }
         let Some(vi) = self
             .chain
@@ -2046,7 +2195,9 @@ impl Node {
         if l.len() < 16 {
             l.push(sv.clone());
         }
+        let round = sv.round;
         self.broadcast_vote(sv, Some(from));
+        self.look_for_two(round);
         self.drive(acts);
     }
 
@@ -2114,6 +2265,38 @@ impl Node {
         }
     }
 
+    /// Tell the peers that ask at once what this node has now, all but `except`.
+    fn say_here(&mut self, except: Option<u64>) {
+        self.last_here = Instant::now();
+        let to = |(pid, p): &(&u64, &Peer)| {
+            p.node && p.asks && Some(**pid) != except && p.tx.waiting() == 0
+        };
+        if self.peers.iter().any(|x| to(&x)) {
+            let m = Msg::Here(self.here());
+            for (pid, p) in self.peers.iter().filter(to) {
+                self.push(*pid, p, m.clone());
+            }
+        }
+    }
+    /// A peer is done with this height. If this node is not soon, too, it asks that peer: a `Here` that names nothing is answered with the block.
+    fn catch_up(&mut self, now: Instant) {
+        if now.duration_since(self.ahead.0) < SOON {
+            return;
+        }
+        if let Some(pid) = self.ahead.1.pop_front() {
+            self.ahead.0 = now;
+            let height = self.next_height();
+            let (votes, proposals) = (vec![], vec![]);
+            let m = Msg::Here(Here {
+                height,
+                round: 0,
+                votes,
+                proposals,
+            });
+            self.send(pid, m);
+        }
+    }
+
     fn here(&self) -> Here {
         let active: Vec<Address> = self.active_order();
         let votes = self.vstore.values().flatten().map(vote_id);
@@ -2145,9 +2328,30 @@ impl Node {
         // asked first: a message is built only when it goes out
         let due = |i: &Item| p.told.due(i, now);
         let (mut out, tip) = (vec![], self.chain.tip());
+        let (mut knows, mut lacked) = (vec![], vec![]);
+        // what others signed goes to a peer that asks for it at once from some of those that have it, not from all
+        let others = self.peers.values().filter(|p| p.node && p.asks).count() - p.asks as usize;
+        let mine = |i: &Item| {
+            let long = |at: &Instant| now.duration_since(*at) >= ON_ITS_WAY;
+            self.heard.get(i).is_some_and(long) && routes::answers(others, OsRng.next_u64())
+        };
+        if w.height > h && p.asks {
+            if self.ahead.1.is_empty() {
+                self.ahead.0 = now;
+            }
+            if self.ahead.1.len() < 8 && !self.ahead.1.contains(&pid) {
+                self.ahead.1.push_back(pid);
+            }
+        }
         if w.height < h {
             let i = Item::Final(tip.header.height);
-            if tip.header.height > 0 && due(&i) {
+            // one that has nothing of its height asks this node for the block (`catch_up`); else it told everybody what it has, and some answer
+            let asks_us = w.votes.is_empty() && w.proposals.is_empty();
+            let some = || {
+                self.last_commit.elapsed() >= ON_ITS_WAY
+                    && routes::answers(others, OsRng.next_u64())
+            };
+            if tip.header.height > 0 && due(&i) && (!p.asks || asks_us || some()) {
                 out.push((i, Msg::CompactCommit(Compact::of(tip))));
             }
         } else if w.height == h {
@@ -2160,9 +2364,26 @@ impl Node {
                     out.push((Item::Vote(v), Msg::Vote(sv.clone())));
                 }
             }
+            for (v, sv) in self.vstore.values().flatten().map(|sv| (vote_id(sv), sv)) {
+                let i = Item::Vote(v);
+                if !p.asks || sv.validator == self.me || out.iter().any(|o| o.0 == i) {
+                    continue;
+                }
+                if w.has(&v, &active) {
+                    if p.told.never(&i) {
+                        knows.push(sv.validator);
+                    }
+                } else if sv.round + 1 >= w.round && due(&i) && mine(&i) {
+                    lacked.push(sv.validator);
+                    out.push((i, Msg::Vote(sv.clone())));
+                }
+            }
             for r in self.rounds_to_repeat() {
-                if due(&Item::Proposal(r))
+                let i = Item::Proposal(r);
+                let leader = self.eng.proposer(r);
+                if due(&i)
                     && !w.proposals.contains(&r)
+                    && (!p.asks || leader == self.me || mine(&i))
                     && let Some((hash, pol, sig)) = self.round_props.get(&r)
                     && let Some(b) = self.props.get(hash)
                 {
@@ -2172,8 +2393,17 @@ impl Node {
                         pol_round: *pol,
                         sig: sig.clone(),
                     };
-                    out.push((Item::Proposal(r), m));
+                    lacked.push(leader);
+                    out.push((i, m));
                 }
+            }
+        }
+        if let Some(p) = self.peers.get_mut(&pid) {
+            for a in knows {
+                p.routes.elsewhere(a);
+            }
+            for a in lacked {
+                p.routes.lacked(&a, h);
             }
         }
         for (i, m) in out {
@@ -2187,7 +2417,8 @@ impl Node {
     fn tick(&mut self) {
         if let Some(v) = self.chain.state.validators.get(&self.me) {
             let h = self.next_height();
-            if v.jailed && !v.tombstoned && h >= v.jail_release && self.unjail_sent + 5 < h {
+            let over = self.chain.state.clock(h) >= v.jail_release;
+            if v.jailed && !v.tombstoned && over && self.unjail_sent + 5 < h {
                 self.unjail_sent = h;
                 self.log("jail period over, submitting Unjail".into());
                 self.submit_own(TxKind::Unjail);
@@ -2262,6 +2493,10 @@ impl Node {
             self.last_gossip = Instant::now();
             self.gossip();
         }
+        if !self.heard.is_empty() && self.last_here.elapsed() > SAY_AGAIN {
+            self.say_here(None);
+        }
+        self.catch_up(Instant::now());
         if !self.active() {
             return;
         }
@@ -2486,6 +2721,8 @@ impl Node {
                     Peer {
                         tx,
                         compact: false,
+                        asks: false,
+                        routes: Routes::default(),
                         news: vec![],
                         told: Told::default(),
                         addr,
@@ -2588,7 +2825,9 @@ impl Node {
                     self.log(format!("peer {} connected (PQ handshake ok)", short(&a)));
                     self.send(pid, Msg::GetPeers);
                     if takes_lists() {
-                        self.send(pid, Msg::Peers(vec![crate::compact::FEATURE.into()]));
+                        let mut can = vec![crate::compact::FEATURE.to_string()];
+                        can.extend((!send_all()).then(|| routes::FEATURE.into()));
+                        self.send(pid, Msg::Peers(can));
                     }
                 }
                 if height > self.chain.height() {
@@ -2610,6 +2849,7 @@ impl Node {
                     && let Some(p) = self.peers.get_mut(&pid)
                 {
                     p.compact = true;
+                    p.asks = !send_all() && list.iter().any(|a| a == routes::FEATURE);
                     // what is pending already, for a peer that just started or was cut off
                     let old = self.mempool.iter().map(|(id, _)| *id);
                     p.news = old.collect();
@@ -2905,6 +3145,9 @@ impl Node {
                     "decimals": r.decimals,
                     "min_fee": r.relay_fee,
                     "gas_per_unit": r.gas_per_unit,
+                    "unbonding": r.unbonding(),
+                    "deposit_per_byte": r.deposit_per_byte,
+                    "deposits": s.v5.deposits,
                     "crypto": {"signatures": "ML-DSA-65 (FIPS 204)", "kem": "ML-KEM-768 (FIPS 203) + X25519", "hash": "SHA3-256"},
                 }))
             }
@@ -3016,7 +3259,7 @@ impl Node {
                             "stake": v.stake,
                             "delegated": v.delegated,
                             "commission_bps": v.commission_bps,
-                            "pending_commission": v.pending_commission.map(|(b, at)| serde_json::json!({"bps": b, "from_height": at})),
+                            "pending_commission": v.pending_commission.map(|(b, at)| with_wait(s.rules(), serde_json::json!({"bps": b}), "from", at)),
                             "power_pct": if active.contains(a) && total > 0 { v.stake as f64 * 100.0 / total as f64 } else { 0.0 },
                             "missed": v.missed,
                             "status": v.status(s.rules()),
@@ -3024,14 +3267,26 @@ impl Node {
                         })
                     })
                     .collect();
-                let ub: Vec<_> = s.unbonding.iter().map(|u| serde_json::json!({"owner": hex::encode(u.owner), "amount": u.amount, "release": u.release})).collect();
+                let ub: Vec<_> = s
+                    .unbonding
+                    .iter()
+                    .take(API_LIST_MAX)
+                    .map(|u| {
+                        with_wait(
+                            s.rules(),
+                            serde_json::json!({"owner": hex::encode(u.owner), "amount": u.amount}),
+                            "release",
+                            u.release,
+                        )
+                    })
+                    .collect();
                 let dl: Vec<_> = s
                     .delegations
                     .iter()
                     .map(|((v, d), amt)| serde_json::json!({"validator": hex::encode(v), "delegator": hex::encode(d), "amount": amt}))
                     .collect();
                 ok_json(
-                    serde_json::json!({"height": self.chain.height(), "total_stake": total, "validators": list, "unbonding": ub, "delegations": dl, "recent_window": window.min(self.chain.blocks.len().saturating_sub(1))}),
+                    serde_json::json!({"height": self.chain.height(), "total_stake": total, "validators": list, "unbonding": ub, "unbonding_entries": s.unbonding.len(), "delegations": dl, "recent_window": window.min(self.chain.blocks.len().saturating_sub(1))}),
                 )
             }
             ApiReq::AccountTxs(a) => {
@@ -3099,7 +3354,7 @@ impl Node {
                     "pending": self.pending(&a),
                     "delegations": s.delegations.iter().filter(|((_, d), _)| *d == a).map(|((v, _), amt)| serde_json::json!({"validator": hex::encode(v), "amount": amt, "unclaimed_rewards": s.pending_reward(v, &a)})).collect::<Vec<_>>(),
                     "protocol": s.protocol,
-                    "unbonding": s.unbonding.iter().filter(|u| u.owner == a).map(|u| serde_json::json!({"amount": u.amount, "release": u.release})).collect::<Vec<_>>(),
+                    "unbonding": s.unbonding.iter().filter(|u| u.owner == a).take(API_LIST_MAX).map(|u| with_wait(s.rules(), serde_json::json!({"amount": u.amount}), "release", u.release)).collect::<Vec<_>>(),
                     "height": self.chain.height(),
                 }))
             }
@@ -3125,6 +3380,7 @@ impl Node {
                 // on disk (--low-memory) entries are stored by hash and cannot be listed by contract
                 let listed = !s.v3.storage.is_on_disk();
                 let st = (listed.then(|| s.v3.storage.get(&a)).flatten()).unwrap_or_default();
+                let r = s.rules();
                 let code = s.v3.code.get(&info.code_hash);
                 let about = code.as_ref().and_then(|c| crate::about::of(c));
                 let code = code.map(|c| c.len()).unwrap_or(0);
@@ -3141,12 +3397,17 @@ impl Node {
                     "known": crate::about::known(&info.code_hash).map(|(name, version)| serde_json::json!({"name": name, "version": version})),
                     "storage_listed": listed,
                     "storage_entries": listed.then(|| st.len()),
-                    "storage_bytes": listed.then(|| st.iter().map(|(k, v)| k.len() + v.len()).sum::<usize>()),
-                    "storage": st.iter().take(API_LIST_MAX).map(|(k, v)| serde_json::json!({
-                        "key": hex::encode(k),
-                        "key_text": crate::api::printable(k),
-                        "value": hex::encode(v),
-                    })).collect::<Vec<_>>(),
+                    "storage_bytes": listed.then(|| st.iter().map(|(k, v)| k.len() + crate::vm::kept(r, v).1.len()).sum::<usize>()),
+                    "deposit": listed.then(|| st.iter().map(|(k, v)| crate::vm::deposit(r, k.len(), crate::vm::kept(r, v).1.len())).sum::<u64>()),
+                    "storage": st.iter().take(API_LIST_MAX).map(|(k, v)| {
+                        let (payer, value) = crate::vm::kept(r, v);
+                        serde_json::json!({
+                            "key": hex::encode(k),
+                            "key_text": crate::api::printable(k),
+                            "value": hex::encode(value),
+                            "deposit_of": payer.map(hex::encode),
+                        })
+                    }).collect::<Vec<_>>(),
                     "height": self.chain.height(),
                 }))
             }
@@ -4326,6 +4587,10 @@ pub fn run(dir: &Path, mut o: NodeOpts) {
         pending_propose: None,
         last_commit: Instant::now(),
         last_gossip: Instant::now(),
+        last_here: Instant::now(),
+        heard: HashMap::new(),
+        unusual: HashSet::new(),
+        ahead: (Instant::now(), VecDeque::new()),
         props: HashMap::new(),
         valid_cache: HashMap::new(),
         valid_states: HashMap::new(),

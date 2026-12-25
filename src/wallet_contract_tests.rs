@@ -30,12 +30,12 @@ pub(super) fn refused(
     why: &str,
 ) {
     let before = n.c.state.v3.storage[t].clone();
-    let had = n.c.state.acct(t).balance;
+    let had = n.balance(t);
     let r = n.call(u, t, method, input, coins);
     assert!(!r.ok, "{method} should be refused: {why}");
     assert_eq!(r.error, format!("abort: {why}"), "{method}");
     assert_eq!(n.c.state.v3.storage[t], before);
-    assert_eq!(n.c.state.acct(t).balance, had);
+    assert_eq!(n.balance(t), had);
 }
 pub(super) fn pay(n: &mut Net, u: usize, to: &Address, amount: u64) {
     let tx = n.tx(u, TxKind::Transfer { to: *to, amount }, LEAST);
@@ -152,8 +152,8 @@ fn multisig_pays_only_when_enough_agree() {
     );
     done(&mut n, 2, &w, "approve", &again);
     done(&mut n, 1, &w, "execute", &u64le(0)); // any owner, also one who did not approve
-    assert_eq!(n.c.state.acct(&to).balance, 600);
-    assert_eq!(n.c.state.acct(&w).balance, 400);
+    assert_eq!(n.balance(&to), 600);
+    assert_eq!(n.balance(&w), 400);
     // once and never again
     for m in ["execute", "revoke"] {
         refused(&mut n, 0, &w, m, &u64le(0), 0, "no such open proposal");
@@ -174,10 +174,7 @@ fn multisig_pays_only_when_enough_agree() {
     );
     pay(&mut n, 2, &w, 100);
     done(&mut n, 0, &w, "execute", &u64le(1));
-    assert_eq!(
-        (n.c.state.acct(&to).balance, n.c.state.acct(&w).balance),
-        (1_100, 0)
-    );
+    assert_eq!((n.balance(&to), n.balance(&w)), (1_100, 0));
     // the last approval taken back: the proposal is gone
     done(&mut n, 2, &w, "propose_pay", &args(&[&to], &[1]));
     done(&mut n, 2, &w, "revoke", &u64le(2));
@@ -383,7 +380,7 @@ fn multisig_changes_its_owners() {
     let ap = approve(&n, &w, 2);
     done(&mut n, 0, &w, "approve", &ap);
     done(&mut n, 0, &w, "execute", &u64le(2));
-    assert_eq!(n.c.state.acct(&w).balance, 0);
+    assert_eq!(n.balance(&w), 0);
 }
 
 #[test]
@@ -441,10 +438,7 @@ fn multisig_holds_tokens_and_calls_contracts() {
     );
     agree(&mut n, 2);
     done(&mut n, 0, &w, "execute", &u64le(2));
-    assert_eq!(
-        (n.c.state.acct(&piggy).balance, n.c.state.acct(&w).balance),
-        (400, 600)
-    );
+    assert_eq!((n.balance(&piggy), n.balance(&w)), (400, 600));
     done(
         &mut n,
         0,
@@ -488,7 +482,7 @@ fn multisig_holds_tokens_and_calls_contracts() {
     );
     agree(&mut n, 7);
     done(&mut n, 0, &w, "execute", &u64le(7));
-    let had = n.c.state.acct(&b).balance;
+    let had = n.balance(&b);
     done(
         &mut n,
         0,
@@ -498,7 +492,7 @@ fn multisig_holds_tokens_and_calls_contracts() {
     );
     agree(&mut n, 8); // bob pays for this
     done(&mut n, 0, &w, "execute", &u64le(8));
-    assert_eq!(n.c.state.acct(&b).balance, had - FEE + 5);
+    assert_eq!(n.balance(&b), had - FEE + 5);
 }
 
 /// 1,000 random calls by three people, of whom two or three are owners at a time, against a model.
@@ -631,8 +625,8 @@ fn multisig_random_use_matches_the_model() {
             pay(&mut n, u, &w, 1_000);
             coins += 1_000;
         }
-        assert_eq!(n.c.state.acct(&w).balance, coins, "step {step}");
-        assert_eq!(n.c.state.acct(&to).balance, paid, "step {step}");
+        assert_eq!(n.balance(&w), coins, "step {step}");
+        assert_eq!(n.balance(&to), paid, "step {step}");
         let now: Vec<Address> = own.iter().map(|i| all[*i]).collect();
         assert_eq!(n.view(&w, "owners_of", b"").ret, owners(need, &now));
         for (id, p) in &open {
@@ -677,7 +671,7 @@ fn timelock_all_at_once() {
     let r = n.call(0, &t, "lock_coins", &lock_input(&b, end, end, end, 0), 700);
     assert!(r.ok, "{}", r.error);
     assert_eq!(num(&r.ret), 0);
-    assert_eq!(n.c.state.acct(&t).balance, 700);
+    assert_eq!(n.balance(&t), 700);
     let v = n.view(&t, "lock", &u64le(0)).ret;
     assert_eq!(num(&v[..8]), 0);
     assert_eq!(v[8..40], [0; 32]);
@@ -715,10 +709,10 @@ fn timelock_all_at_once() {
         0,
         "nothing can be taken yet",
     );
-    let had = n.c.state.acct(&b).balance;
+    let had = n.balance(&b);
     let r = done(&mut n, 1, &t, "claim", &u64le(0)); // in block `end`, not one earlier
     assert_eq!((num(&r.ret), n.c.height()), (700, end));
-    assert_eq!(n.c.state.acct(&b).balance, had + 700 - FEE);
+    assert_eq!(n.balance(&b), had + 700 - FEE);
     refused(
         &mut n,
         1,
@@ -767,10 +761,10 @@ fn timelock_little_by_little_and_cancelled() {
         "only who made the lock can do this",
     );
     until(&mut n, s + 20);
-    let had = n.c.state.acct(&a).balance;
+    let had = n.balance(&a);
     // in block s + 20: 666 have grown and stay, 334 go back
     assert_eq!(num(&done(&mut n, 0, &t, "cancel", &u64le(0)).ret), 334);
-    assert_eq!(n.c.state.acct(&a).balance, had + 334 - FEE);
+    assert_eq!(n.balance(&a), had + 334 - FEE);
     refused(
         &mut n,
         0,
@@ -782,7 +776,7 @@ fn timelock_little_by_little_and_cancelled() {
     );
     assert_eq!(num(&n.view(&t, "lock", &u64le(0)).ret[..8]), 666 - 366);
     assert_eq!(num(&done(&mut n, 1, &t, "claim", &u64le(0)).ret), 300);
-    assert_eq!(n.c.state.acct(&t).balance, 0);
+    assert_eq!(n.balance(&t), 0);
     // cancelled before the cliff: nothing had grown, the lock is gone
     let s = n.c.height() + 1;
     n.call(
@@ -975,7 +969,7 @@ fn timelock_random_use_matches_the_model() {
     for step in 0..500 {
         let (u, h) = (d.pick(3) as usize, n.c.height() + 1);
         let id = next.saturating_sub(1 + d.pick(8));
-        let coins: Vec<u64> = who.iter().map(|a| n.c.state.acct(a).balance).collect();
+        let coins: Vec<u64> = who.iter().map(|a| n.balance(a)).collect();
         let mut change = [0i64; 3];
         let (method, input, value, want) = match d.pick(10) {
             0..=3 => {
@@ -1066,7 +1060,7 @@ fn timelock_random_use_matches_the_model() {
         }
         change[u] -= gas_fee(GAS) as i64;
         for i in 0..3 {
-            let now = n.c.state.acct(&who[i]).balance;
+            let now = n.balance(&who[i]);
             assert_eq!(
                 now as i64,
                 coins[i] as i64 + change[i],
@@ -1082,7 +1076,7 @@ fn timelock_random_use_matches_the_model() {
             let of = locks.values().filter(|l| l.tok == tokens);
             of.map(|l| l.amount - l.taken).sum()
         };
-        assert_eq!(n.c.state.acct(&t).balance, owed(false), "step {step}");
+        assert_eq!(n.balance(&t), owed(false), "step {step}");
         assert_eq!(
             n.view_u64(&tok, "balance_of", &t),
             owed(true),

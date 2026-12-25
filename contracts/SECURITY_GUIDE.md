@@ -39,9 +39,14 @@ replacement for somebody else reading your code. **Nothing in this repository ha
   sending it to many in one call.
 - **Lists that others can make longer** cost gas to read. Never loop over a list without a limit; answer in pages, as `items_of` does.
 
+**Deposits (protocol 5, a draft)**
+- Whoever signs a call leaves a deposit for what it stores, a coin for a thousand bytes, and gets it back when the entry goes. So remove what is no longer needed, and say in the description who pays for what stays.
+- A call fails if the signer cannot leave the deposit. Do not count on a call that stores something for somebody who has no coins left.
+- An entry that keeps its size keeps its payer. Values of a fixed size (8 bytes for a number, not text) keep a contract from moving deposits back and forth.
+
 **Time**
 - `height()` counts blocks, not seconds. A quiet chain makes one every 30 s, a busy one every second, and anybody can make it busy. A deadline of 1,000 blocks can be 17 minutes.
-- `time()` (protocol 4, a draft) gives seconds, and the block's maker chooses it, up to about 15 seconds ahead, never before the block before. Good for days. Do not let anything depend on a few seconds.
+- `time()` (protocol 5, a draft) gives seconds, and the block's maker chooses it, up to about 15 seconds ahead, never before the block before. Good for days. Do not let anything depend on a few seconds.
 - Who proposes a block chooses the order in it, and transactions are public before. An order must say the least it accepts and until when (`swap`). Do not use the height, or anything else
   on the chain, as a random number: the proposer can choose.
 
