@@ -103,7 +103,7 @@ Consensus and network
     bash deploy/test-setup.sh                 # the server setup kit: encrypted keys, genesis hash, the unit's command line
     bash tests/wire-proof.sh                  # what is on the wire between two nodes (tests/wire_proof.py), and one changed bit
     sudo python3 tests/abuse.py               # strangers without a coin flood, lie, go slow and fill up places (needs: cargo build --release --examples)
-    sudo python3 tests/many_peers.py          # thousands of addresses, each in its own network, flood a node and try to cut a new one off
+    sudo MANY=50000 python3 tests/many_peers.py   # up to 50,000 addresses, each its own network, flood a node and try to cut a new one off (examples/floodpool)
     python3 tests/proof_economics.py          # rewards, slashing, jailing and supply recomputed to the coin
     python3 tests/proof_anchor.py             # the anchor format against python-bitcoinlib
     HOURS=3 python3 tests/soak.py OUT         # hours of load with kills, pauses and damaged files; all chains executed again after

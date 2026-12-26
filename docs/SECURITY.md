@@ -130,7 +130,7 @@ Anchoring
   still be fed a long-range fork.
 
 Networking
-- Tested since v0.34 with attackers from up to 5,000 addresses, each in its own /16 group, on one machine (AUDIT_PREP F64 to F75 and "Thousands of addresses"): floods, endless and slow requests, silent guests, invented nodes, a stolen address, wrong evidence. Validators went on finalizing (0.73 blocks/s with 5,000 against 0.90 without), memory stayed bounded (163 MB), a fresh node still joined, and invented addresses never reached its saved book. Not tested: tens of thousands of addresses, several machines at once, or a line filled
+- Tested since v0.34 with attackers from up to 50,000 addresses, each in its own /16 group, on one machine (AUDIT_PREP F64 to F75 and "Thousands of addresses"): floods, endless and slow requests, silent guests, invented nodes, a stolen address, wrong evidence. Under sustained handshake churn from 50,000 distinct addresses the validators went on finalizing (about 0.87 blocks/s against 0.90 without, when the co-located attacker is not taking the node's two cores), memory stayed bounded (about 50 MB), a fresh node still joined, and invented addresses never reached its saved book. Not tested: hundreds of thousands of addresses, several machines at once, or a line filled
   from outside, against which no program on the machine helps. Put a public API behind a proxy (DEPLOY.md), and do not publish the validators' addresses: let them talk through nodes that are no validators.
 - Peer discovery is gossip-based and unauthenticated; an eclipse attack (all of a node's peers attacker-controlled)
   can delay a node and feed it a stale but valid chain until it meets an honest peer. Use several seeds: they are never forgotten,
