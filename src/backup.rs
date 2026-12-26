@@ -251,7 +251,9 @@ impl<T: Read> Reader<T> {
                 if digest != said {
                     return Err("the backup is damaged: its digest is wrong".into());
                 }
-                if u64::from_be_bytes(n) != self.blocks || (self.blocks > 0 && tip != self.tip) {
+                // without a block the writer puts zeros here: one content, one file
+                let last = if self.blocks > 0 { self.tip } else { [0; 32] };
+                if u64::from_be_bytes(n) != self.blocks || tip != last {
                     return Err("the backup is damaged: its end does not fit its blocks".into());
                 }
                 if self.blocks > 0 && !self.certified {
@@ -1324,6 +1326,29 @@ mod tests {
             let e = read(&bytes).unwrap_err();
             assert!(e.contains(why), "{e}");
         }
+    }
+
+    /// Found by the fuzz target `backup_read`: without blocks the hash at the end was not looked at, so one content had many files.
+    #[test]
+    fn a_backup_without_blocks_has_one_form() {
+        let a = Keypair::generate();
+        let g = Genesis {
+            chain_id: CID,
+            validators: vec![(a.pk.clone(), 100_000)],
+            alloc: vec![(a.address(), 1)],
+        };
+        let head = Head {
+            created_ms: 1,
+            made_by: "test".into(),
+            genesis: genesis_to_bytes(&g, 3),
+        };
+        let mut bytes = Writer::new(vec![], &head).unwrap().finish().unwrap().0;
+        assert!(read(&bytes).is_ok());
+        let n = bytes.len() - 32;
+        bytes[n - 1] = 1;
+        let digest = crate::crypto::sha3(&bytes[..n]);
+        bytes[n..].copy_from_slice(&digest);
+        assert!(read(&bytes).unwrap_err().contains("does not fit"));
     }
 
     /// The hold ends only with a block that is later than anything the validator can have signed for.

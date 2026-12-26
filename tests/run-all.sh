@@ -16,7 +16,7 @@ say() { echo "$*" | tee -a "$S"; }
 r() { # name, command...
   local n=$1 t c; shift
   [ "$ONLY" = "  " ] || [[ "$ONLY" == *" $n "* ]] || return 0
-  t=$(date +%s); timeout 3600 "$@" > "$OUT/$n.log" 2>&1; c=$?
+  t=$(date +%s); OUT="$OUT/$n.d" timeout 3600 "$@" > "$OUT/$n.log" 2>&1; c=$?
   [ $c = 0 ] || FAILED=$((FAILED + 1))
   say "$([ $c = 0 ] && echo ok || echo "FAILED ($c)") $n, $(($(date +%s) - t)) s: $(last "$OUT/$n.log")"
   pkill -x 'qchain.*'; sleep 1
@@ -81,6 +81,7 @@ r state-db bash tests/state_db.sh
 r state-low env MODE=--low-memory bash tests/state_db.sh
 r net-faults python3 tests/net_faults.py
 r routes python3 tests/routes.py
+r abuse python3 tests/abuse.py
 r fees python3 tests/fees.py
 r slow-line env MBIT=10 python3 tests/slow_link.py
 r clocks env MBIT=20 CLOCK=2.4 python3 tests/slow_link.py
@@ -88,6 +89,7 @@ r relay python3 tests/evil_relay.py
 r web bash tests/web_net.sh explorer_ui.py wallet_ui.py
 r web-tokens bash tests/web_net.sh token_ui.py
 r web-shared bash tests/web_net.sh shared_ui.py
+r web-apps bash tests/web_net.sh apps_ui.py
 r web-file bash tests/web_net.sh wallet_file_ui.py
 r template bash tests/template.sh
 r source-check bash tests/source_check.sh
@@ -115,6 +117,7 @@ four net-faults python3 tests/net_faults.py
 four web bash tests/web_net.sh explorer_ui.py wallet_ui.py
 four web-tokens bash tests/web_net.sh token_ui.py
 four web-shared bash tests/web_net.sh shared_ui.py
+four web-apps bash tests/web_net.sh apps_ui.py
 four web-file bash tests/web_net.sh wallet_file_ui.py
 four web-about bash tests/web_net.sh about_ui.py
 r fuzz env SECS="$QCHAIN_FUZZ_SECS" bash fuzz/run-all.sh

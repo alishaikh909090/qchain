@@ -12,7 +12,7 @@
 use crate::chain::{Account, Block, SignedVote, Tx, Unbond, ValInfo};
 use crate::compact::Compact;
 use crate::crypto::*;
-use chacha20poly1305::aead::{Aead, KeyInit};
+use chacha20poly1305::aead::{Aead, AeadInPlace, KeyInit};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
 use fips203::ml_kem_768;
 use fips203::traits::{Decaps, Encaps, KeyGen, SerDes};
@@ -20,9 +20,19 @@ use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpStream};
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 const MAX_FRAME: usize = 16 << 20;
+/// Longest message from somebody who has not said that it is a node (a wallet, a command). The largest they send is a contract of 64 KiB.
+pub const MAX_CLIENT_FRAME: usize = 256 << 10;
+/// A frame larger than this must arrive without long pauses and in `BIG_WITHIN`, because it takes memory meanwhile.
+pub const BIG_FRAME: usize = 1 << 20;
+const PAUSE: Duration = Duration::from_secs(20);
+const BIG_WITHIN: Duration = Duration::from_secs(180);
+/// A handshake has to be done in this time, not only each of its messages: a byte now and then kept one of the few places for as long as somebody
+/// liked (AUDIT_PREP F66).
+const HANDSHAKE: Duration = Duration::from_secs(10);
 
 /// Everything nodes and clients say to each other.
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -146,24 +156,44 @@ fn err(m: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, m.to_string())
 }
 
-fn write_frame(s: &mut TcpStream, data: &[u8]) -> io::Result<()> {
+fn write_frame(mut s: &TcpStream, data: &[u8]) -> io::Result<()> {
     let mut buf = Vec::with_capacity(4 + data.len());
     buf.extend_from_slice(&(data.len() as u32).to_be_bytes());
     buf.extend_from_slice(data);
     s.write_all(&buf)
 }
 
+/// Reads a stream until a point in time, however slowly the bytes come.
+struct Until<'a>(&'a TcpStream, Instant, Duration);
+impl Read for Until<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let left = self.1.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "too slow"));
+        }
+        self.0.set_read_timeout(Some(left.min(self.2)))?;
+        self.0.read(buf)
+    }
+}
+
 /// Handshake messages are a few KB (ML-KEM key + ML-DSA key/signature); anything bigger before
 /// authentication is hostile, so unauthenticated peers can't make us allocate megabytes.
 const MAX_HS_FRAME: usize = 16 * 1024;
 
-fn read_frame(s: &mut TcpStream, max: usize) -> io::Result<Vec<u8>> {
+fn read_frame(s: &mut impl Read, max: usize) -> io::Result<Vec<u8>> {
+    let len = frame_len(s, max)?;
+    frame_body(s, len)
+}
+fn frame_len(s: &mut impl Read, max: usize) -> io::Result<usize> {
     let mut len = [0u8; 4];
     s.read_exact(&mut len)?;
     let len = u32::from_be_bytes(len) as usize;
     if len > max {
         return Err(err("frame too large"));
     }
+    Ok(len)
+}
+fn frame_body(s: &mut impl Read, len: usize) -> io::Result<Vec<u8>> {
     // grow the buffer as bytes arrive: a peer that announces 16 MiB and then trickles (or sends
     // nothing) holds only what it actually sent, not 16 MiB per connection
     let mut buf = Vec::with_capacity(len.min(64 * 1024));
@@ -184,20 +214,33 @@ fn nonce(n: u64) -> Nonce {
 }
 
 pub struct Writer {
-    s: TcpStream,
+    // both halves share the one file handle of the connection
+    s: Arc<TcpStream>,
     aead: ChaCha20Poly1305,
     n: u64,
 }
 
 impl Writer {
     pub fn send(&mut self, m: &Msg) -> io::Result<()> {
-        let pt = crate::codec::to_vec(m).map_err(|_| err("encode"))?;
-        let ct = self
-            .aead
-            .encrypt(&nonce(self.n), pt.as_ref())
+        let f = self.seal(m)?;
+        self.put(f)
+    }
+    /// The message as it goes out next, in one piece of memory.
+    pub fn seal(&mut self, m: &Msg) -> io::Result<Vec<u8>> {
+        // length, message, tag
+        let mut f = vec![0u8; 4];
+        crate::codec::append(m, &mut f).map_err(|_| err("encode"))?;
+        let tag = (self.aead)
+            .encrypt_in_place_detached(&nonce(self.n), &[], &mut f[4..])
             .map_err(|_| err("encrypt"))?;
+        f.extend_from_slice(&tag);
+        let len = (f.len() - 4) as u32;
+        f[..4].copy_from_slice(&len.to_be_bytes());
         self.n += 1;
-        write_frame(&mut self.s, &ct)
+        Ok(f)
+    }
+    pub fn put(&mut self, sealed: Vec<u8>) -> io::Result<()> {
+        (&*self.s).write_all(&sealed)
     }
     pub fn close(&self) {
         let _ = self.s.shutdown(Shutdown::Both);
@@ -205,7 +248,7 @@ impl Writer {
 }
 
 pub struct Reader {
-    s: TcpStream,
+    s: Arc<TcpStream>,
     aead: ChaCha20Poly1305,
     n: u64,
 }
@@ -213,13 +256,32 @@ pub struct Reader {
 impl Reader {
     /// Any modified, reordered, replayed or injected frame fails AEAD and kills the connection.
     pub fn recv(&mut self) -> io::Result<Msg> {
-        let ct = read_frame(&mut self.s, MAX_FRAME)?;
+        self.recv_max(MAX_FRAME, |_| ()).map(|(m, _)| m)
+    }
+    /// The next message, of at most `max` bytes, and its size. `big` is called before a large one is read, and what it returns is kept until
+    /// that is done: so few are read at the same time.
+    pub fn recv_max<G>(
+        &mut self,
+        max: usize,
+        big: impl FnOnce(usize) -> G,
+    ) -> io::Result<(Msg, usize)> {
+        let len = frame_len(&mut &*self.s, max.min(MAX_FRAME))?;
+        let ct = if len > BIG_FRAME {
+            let _held = big(len);
+            let before = self.s.read_timeout()?;
+            let ct = frame_body(&mut Until(&self.s, Instant::now() + BIG_WITHIN, PAUSE), len)?;
+            self.s.set_read_timeout(before)?;
+            ct
+        } else {
+            frame_body(&mut &*self.s, len)?
+        };
         let pt = self
             .aead
             .decrypt(&nonce(self.n), ct.as_ref())
             .map_err(|_| err("AEAD auth failed"))?;
         self.n += 1;
-        de(&pt).ok_or_else(|| err("bad message"))
+        let m = de(&pt).ok_or_else(|| err("bad message"))?;
+        Ok((m, len))
     }
     pub fn set_timeout(&self, d: Option<Duration>) {
         let _ = self.s.set_read_timeout(d);
@@ -263,14 +325,14 @@ fn transcript2(hs1: &[u8], hs2: &Hs2) -> Hash {
     sha3(&m)
 }
 
-fn finish(s: TcpStream, send: Key, recv: Key) -> io::Result<(Reader, Writer)> {
+fn finish(s: Arc<TcpStream>, send: Key, recv: Key) -> io::Result<(Reader, Writer)> {
     s.set_read_timeout(None)?;
     // a write that cannot make progress for this long fails, so a connection whose packets are
     // being dropped (broken link, partition) is closed instead of blocking its writer forever
     s.set_write_timeout(Some(Duration::from_secs(20)))?;
     s.set_nodelay(true)?;
     let r = Reader {
-        s: s.try_clone()?,
+        s: s.clone(),
         aead: ChaCha20Poly1305::new(&recv),
         n: 0,
     };
@@ -283,12 +345,21 @@ fn finish(s: TcpStream, send: Key, recv: Key) -> io::Result<(Reader, Writer)> {
 }
 
 /// Dialing side. Returns channel halves and the peer's verified ML-DSA public key.
-pub fn connect(
-    mut s: TcpStream,
+pub fn connect(s: TcpStream, me: &Keypair, chain_id: u32) -> io::Result<(Reader, Writer, Vec<u8>)> {
+    let c = connect_if(s, me, chain_id, |_| true)?;
+    Ok(c.expect("wanted"))
+}
+
+/// `connect`, but `wanted` is asked once the other side has proved who it is and before this side says who it is. If not, the connection ends there.
+pub fn connect_if(
+    s: TcpStream,
     me: &Keypair,
     chain_id: u32,
-) -> io::Result<(Reader, Writer, Vec<u8>)> {
-    s.set_read_timeout(Some(Duration::from_secs(10)))?;
+    wanted: impl FnOnce(&[u8]) -> bool,
+) -> io::Result<Option<(Reader, Writer, Vec<u8>)>> {
+    let s = Arc::new(s);
+    let mut from = Until(&s, Instant::now() + HANDSHAKE, HANDSHAKE);
+    s.set_write_timeout(Some(HANDSHAKE))?;
     let (ek, dk) = ml_kem_768::KG::try_keygen().map_err(|_| err("kem keygen"))?;
     let x_sk = x25519_ephemeral();
     let x_pub = x25519_dalek::PublicKey::from(&x_sk).to_bytes();
@@ -301,12 +372,15 @@ pub fn connect(
         nonce: n,
     })
     .unwrap();
-    write_frame(&mut s, &hs1)?;
+    write_frame(&s, &hs1)?;
 
-    let hs2: Hs2 = de(&read_frame(&mut s, MAX_HS_FRAME)?).ok_or_else(|| err("bad hs2"))?;
+    let hs2: Hs2 = de(&read_frame(&mut from, MAX_HS_FRAME)?).ok_or_else(|| err("bad hs2"))?;
     let t2 = transcript2(&hs1, &hs2);
     if !verify(&hs2.id_pk, &t2, &hs2.sig, CTX_P2P_RESP) {
         return Err(err("responder signature invalid"));
+    }
+    if !wanted(&hs2.id_pk) {
+        return Ok(None);
     }
     let ct =
         <[u8; ml_kem_768::CT_LEN]>::try_from(hs2.kem_ct.as_slice()).map_err(|_| err("ct len"))?;
@@ -318,7 +392,7 @@ pub fn connect(
     }
     let t3 = sha3(&[&t2[..], &me.pk[..]].concat());
     write_frame(
-        &mut s,
+        &s,
         &crate::codec::to_vec(&Hs3 {
             id_pk: me.pk.clone(),
             sig: me.sign(&t3, CTX_P2P_INIT),
@@ -328,17 +402,19 @@ pub fn connect(
 
     let (i2r, r2i) = session(&kem_ss, x_ss.as_bytes(), &t2);
     let (r, w) = finish(s, i2r, r2i)?;
-    Ok((r, w, hs2.id_pk))
+    Ok(Some((r, w, hs2.id_pk)))
 }
 
 /// Listening side.
 pub fn accept(
-    mut s: TcpStream,
+    s: impl Into<Arc<TcpStream>>,
     me: &Keypair,
     chain_id: u32,
 ) -> io::Result<(Reader, Writer, Vec<u8>)> {
-    s.set_read_timeout(Some(Duration::from_secs(10)))?;
-    let hs1_raw = read_frame(&mut s, MAX_HS_FRAME)?;
+    let s: Arc<TcpStream> = s.into();
+    let mut from = Until(&s, Instant::now() + HANDSHAKE, HANDSHAKE);
+    s.set_write_timeout(Some(HANDSHAKE))?;
+    let hs1_raw = read_frame(&mut from, MAX_HS_FRAME)?;
     let hs1: Hs1 = de(&hs1_raw).ok_or_else(|| err("bad hs1"))?;
     if hs1.chain_id != chain_id {
         return Err(err("wrong chain id"));
@@ -358,9 +434,9 @@ pub fn accept(
     };
     let t2 = transcript2(&hs1_raw, &hs2);
     hs2.sig = me.sign(&t2, CTX_P2P_RESP);
-    write_frame(&mut s, &crate::codec::to_vec(&hs2).unwrap())?;
+    write_frame(&s, &crate::codec::to_vec(&hs2).unwrap())?;
 
-    let hs3: Hs3 = de(&read_frame(&mut s, MAX_HS_FRAME)?).ok_or_else(|| err("bad hs3"))?;
+    let hs3: Hs3 = de(&read_frame(&mut from, MAX_HS_FRAME)?).ok_or_else(|| err("bad hs3"))?;
     let t3 = sha3(&[&t2[..], &hs3.id_pk[..]].concat());
     if !verify(&hs3.id_pk, &t3, &hs3.sig, CTX_P2P_INIT) {
         return Err(err("initiator signature invalid"));
@@ -413,17 +489,69 @@ mod tests {
             let (mut c, _) = proxy.accept().unwrap();
             let mut u = TcpStream::connect(sa).unwrap();
             let hs1 = read_frame(&mut c, MAX_HS_FRAME).unwrap();
-            write_frame(&mut u, &hs1).unwrap();
+            write_frame(&u, &hs1).unwrap();
             let mut hs2 = read_frame(&mut u, MAX_HS_FRAME).unwrap();
             // Hs2 = id_pk (8 + 1952 bytes), then kem_ct (8 + 1088 bytes): flip a ciphertext bit
             hs2[8 + ml_dsa_65_pk_len() + 8 + 500] ^= 1;
-            write_frame(&mut c, &hs2).unwrap();
+            write_frame(&c, &hs2).unwrap();
             std::thread::sleep(Duration::from_millis(300));
         });
         let e = connect(TcpStream::connect(pa).unwrap(), &Keypair::generate(), 7)
             .err()
             .expect("handshake must fail");
         assert!(e.to_string().contains("signature invalid"), "{e}");
+    }
+
+    /// A handshake that comes a byte at a time ends after `HANDSHAKE`, not when the other side likes.
+    #[test]
+    fn a_slow_handshake_ends() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut c = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        let (s, _) = l.accept().unwrap();
+        std::thread::spawn(move || {
+            c.write_all(&2000u32.to_be_bytes()).unwrap();
+            while c.write_all(&[0]).is_ok() {
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        });
+        let begin = Instant::now();
+        assert!(accept(s, &Keypair::generate(), 7).is_err());
+        let took = begin.elapsed();
+        assert!((9..13).contains(&took.as_secs()), "{took:?}");
+    }
+
+    /// The dialing side can stop once it knows whom it has reached; a message from somebody unknown has a limit.
+    #[test]
+    fn who_is_there_and_how_much_he_may_say() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = l.local_addr().unwrap();
+        let resp = Keypair::generate();
+        let pk = resp.pk.clone();
+        let t = std::thread::spawn(move || {
+            let a = accept(l.accept().unwrap().0, &resp, 7).is_err();
+            let (mut r, _, _) = accept(l.accept().unwrap().0, &resp, 7).unwrap();
+            let mut held = 0;
+            let (m, n) = r.recv_max(MAX_CLIENT_FRAME, |_| held += 1).unwrap();
+            assert!(matches!(m, Msg::GetStatus) && n < 100);
+            let (_, n) = r.recv_max(MAX_FRAME, |_| held += 1).unwrap();
+            assert!(n > BIG_FRAME);
+            (
+                a,
+                r.recv_max(MAX_CLIENT_FRAME, |_| held += 1).is_err(),
+                held,
+            )
+        });
+        let (me, mut seen) = (Keypair::generate(), vec![]);
+        let c = connect_if(TcpStream::connect(at).unwrap(), &me, 7, |pk| {
+            seen = pk.to_vec();
+            false
+        });
+        assert!(c.unwrap().is_none() && seen == pk);
+        let (_r, mut w, _) = connect(TcpStream::connect(at).unwrap(), &me, 7).unwrap();
+        w.send(&Msg::GetStatus).unwrap();
+        w.send(&Msg::Ack("x".repeat(2 << 20))).unwrap();
+        w.send(&Msg::Ack("x".repeat(300 << 10))).unwrap();
+        assert_eq!(t.join().unwrap(), (true, true, 1));
     }
 
     fn ml_dsa_65_pk_len() -> usize {

@@ -1,4 +1,4 @@
-# qchain architecture (v0.33.0)
+# qchain architecture (v0.34.0)
 
 ## 1. Source map
 
@@ -15,6 +15,9 @@
 | `src/p2p.rs` | PQ handshake, encrypted framed transport, wire messages (`Msg`) |
 | `src/anchor.rs` | Bitcoin checkpoint payload, raw-tx parser, `checkpoints.txt` loader |
 | `src/api.rs`, `explorer.html`, `wallet.html`, `wallet.js`, `src/web/` | HTTP API, block explorer, browser wallet. `wallet.js` is the wallet's cryptography, built from `wallet-src/`; `src/web/` has the pages' scripts, style and typefaces (Spline Sans, SIL Open Font License) |
+| `src/http.rs`, `src/reads.rs` | The HTTP server: what strangers may send, how much and how slowly. Answers from stored blocks, on threads of their own |
+| `src/net.rs`, `src/peers.rs`, `src/inbox.rs` | Connections and their limits; which nodes this one knows and calls, and who goes when there is no room; in which order what comes in is worked off |
+| `examples/intruder.rs`, `tests/abuse.py` | Strangers who want to stop a node, and the test that they cannot |
 | `src/client.rs` | Wallet/ops CLI, hostile-client demos (`attack`, `equivocate`, `flood`) |
 | `src/main.rs`, `src/lib.rs` | The command line; the library that the binary, the examples and the fuzz targets share |
 | `src/rules.rs`, `src/turns.rs` | What differs between the protocols, as numbers; whose turn it is under protocol 5 |
@@ -148,13 +151,13 @@ added: it would put a Bitcoin signing key and a Bitcoin RPC credential inside a 
 ## 7. Networking limits
 
 Inbound connections 128, outbound 16, per-peer rate limit 500 msg/s (nodes) / 50 msg/s (clients) with a
-60 s ban on exceed, send queue 4096 messages (slow peers are dropped), mempool 10,000 txs (`--mempool`; then the one worth least goes) / 64 per sender,
+60 s ban on exceed, send queue 4096 messages and 32 MB (slow peers are dropped), 64 messages or 512 KB of a stranger waiting to be read, mempool 10,000 txs (`--mempool`; then the one worth least goes) / 64 per sender,
 frames 16 KB before the handshake completes and 16 MB after (buffers grow as bytes arrive), sync batches
-of 200 blocks and at most 8 MiB, future-round state bounded per validator. Costly requests count for more
+of 200 blocks and at most 2 MiB, one at a time for each peer and two for each address, future-round state bounded per validator. Costly requests count for more
 in the rate limit (`View` 10, `GetBlocks` 20, `GetValidators` 5). Per-IP limits count IPv6 per /64.
 
 Threads: one event loop owns the chain, the consensus engine and the mempool; every connection
-has a reader and a writer thread; four HTTP threads forward requests to the event loop; two view workers
+has a reader and a writer thread; every web visitor's connection has one, and four requests are answered at a time; two threads read stored blocks for the API and for peers that sync; two view workers
 answer read-only contract calls on an O(1) `ViewSnapshot` of the state, so no request can hold the event
 loop for a contract's worth of gas. A heartbeat in the event loop pings node peers quiet for 5 s and drops
 those silent for 15 s (sockets also have a 20 s write timeout), so a link that drops packets is redialed. One more thread reads

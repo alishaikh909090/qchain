@@ -1,4 +1,4 @@
-# qchain: post-quantum proof-of-stake L1 prototype (v0.33.0)
+# qchain: post-quantum proof-of-stake L1 prototype (v0.34.0)
 
 > Research prototype. **Not audited, not production-ready.** Read `docs/SECURITY.md` for assumptions and known limitations before relying on anything here.
 
@@ -29,6 +29,8 @@ in the same metered interpreter, so their results are final like any transfer.
 - Use: `qchain deploy`, `qchain call`, `qchain view` (free read), the wallet's Contracts tab, or the HTTP API (`/api/contract`, `/api/receipt`, `/api/view`, and `/api/try`, a free trial of a call); the explorer shows each contract's code, storage and calls. A contract that describes itself (`contracts/ABOUT.md`) gets a form for each method, and its transactions are shown by name
 - Tokens (QTS-1) are in the wallet like coins: balances, sending, history. Anyone can make a token with any name, so those somebody sends you are kept apart until you take them
 - Shared wallets (the contract `multisig`) are a tab of the wallet: make one for up to 16 owners, ask, agree, pay. The page hashes what it shows and approves only that
+- Swapping (the contract `exchange`) is a tab, too: a pool of coins and a token, or of two tokens, with the price while you type, the least you accept, and your part of the pool. Collections (`collection`) are another: make things from files, check that a file is the right one, give them away
+- Addresses are handed out with some capital letters, so that a typing mistake is seen in the wallet, the search and the command line; small letters alone still work
 - Gas: fee ≥ 1 coin per 1,000,000 gas, at most 20 M per transaction and 100 M per block; a failing call pays its fee and changes nothing else
 - Deterministic by construction: pinned interpreter (wasmi 2.0.6), eager compilation, no floating point, 1 MiB memory, receipts in the state root (rules in `docs/PROTOCOL_SPEC.md` §16)
 - State root (protocol 3): Merkle trees over every growing map, so a block costs hashing for what it changed, not for the whole state (1,000,000 accounts: 5 ms per block instead of 175 ms)
@@ -100,6 +102,7 @@ Consensus and network
     python3 tests/evil_relay.py               # a peer that changes blocks on the way (needs: cargo build --release --example evil_relay)
     bash deploy/test-setup.sh                 # the server setup kit: encrypted keys, genesis hash, the unit's command line
     bash tests/wire-proof.sh                  # what is on the wire between two nodes (tests/wire_proof.py), and one changed bit
+    sudo python3 tests/abuse.py               # strangers without a coin flood, lie, go slow and fill up places (needs: cargo build --release --examples)
     python3 tests/proof_economics.py          # rewards, slashing, jailing and supply recomputed to the coin
     python3 tests/proof_anchor.py             # the anchor format against python-bitcoinlib
     HOURS=3 python3 tests/soak.py OUT         # hours of load with kills, pauses and damaged files; all chains executed again after
@@ -126,6 +129,7 @@ Pages, documents, fuzzing
     bash tests/web_net.sh token_ui.py   # tokens in both pages: sending, false names, invented events
     bash tests/web_net.sh wallet_file_ui.py  # the wallet as a file, with a node that lies
     bash tests/web_net.sh shared_ui.py  # a shared wallet used by three people, and a node that lies to one of them
+    bash tests/web_net.sh apps_ui.py    # swapping and collections used by two people, a price that moves, and addresses with a typing mistake
     bash tests/web_net.sh about_ui.py   # contracts that describe themselves, as forms in both pages, and one whose words try to be HTML
     bash tests/template.sh              # the project for contract authors builds and passes its tests from an empty folder
     python3 tests/protocol5_live.py     # the draft of protocol 5 on a live network: every leader and every new coin recomputed in Python

@@ -7,7 +7,7 @@ You need: 1-3 small Linux VPS (1 vCPU / 1 GB is plenty, about $5/month each), a 
     # on the server
     curl https://sh.rustup.rs -sSf | sh && source ~/.cargo/env
     git clone https://github.com/alishaikh909090/qchain && cd qchain && cargo build --release
-    ./target/release/qchain --version      # now 0.33.0; which versions work together: "Versions" below
+    ./target/release/qchain --version      # now 0.34.0; which versions work together: "Versions" below
     sudo cp target/release/qchain /usr/local/bin/
 
     # create the network ONCE (on your own machine is safer; keep keys/ private)
@@ -35,7 +35,23 @@ The unit (`deploy/qchain-node.service`) runs as an unprivileged `qchain` user wi
 no new privileges and no capabilities (`systemd-analyze security` rates it 3.0, "OK"). Settings are in
 `/etc/qchain/node.env`. A rehearsal of the whole flow on one machine: `deploy/test-setup.sh`.
 
-Put Caddy or nginx in front of 127.0.0.1:8080 for HTTPS (`explorer.yourdomain.com`).
+Put Caddy or nginx in front of 127.0.0.1:8080 for HTTPS (`explorer.yourdomain.com`). The node must see the name the visitor asked for and his address, or all visitors share one limit and
+one portion of free coins:
+
+    # Caddyfile: nothing else is needed, Caddy sends both by itself
+    explorer.yourdomain.com {
+        reverse_proxy 127.0.0.1:8080
+    }
+
+    # nginx, inside the server block that has your certificate
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+
+The node believes these headers only from a proxy on the same computer, and of `X-Forwarded-For` only the last address, which the proxy wrote itself.
 
 ### Safer genesis: nobody but you holds your validator key
 
@@ -92,7 +108,7 @@ Your node finds the rest of the network from the seed by itself.
   Without the passphrase the key is lost: write it down offline.
 - Back up `keys/<name>.seed` (offline, encrypted). Do not back up/restore `consensus.bin` independently of the key.
 - **Versions:** nodes from v0.19.2 on run in one network if the chain's protocol is one they know (`/api/status` shows it), so upgrade one node at a time.
-  v0.23.0 or newer on every node is much better on home lines, and v0.24.1 where clocks differ by seconds. Read the release notes before each upgrade.
+  v0.23.0 or newer on every node is much better on home lines, v0.24.1 where clocks differ by seconds, and v0.34.0 where strangers can reach the node: before, one of them could stop it (AUDIT_PREP F64 to F75). Read the release notes before each upgrade.
 - Check health with `qchain status`; with >1/3 of stake offline the chain halts by design and resumes when the
   validators return.
 

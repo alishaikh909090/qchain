@@ -29,12 +29,12 @@ class Net:
         c, o = run("init", "--plaintext", "--dir", self.d, "--validators", 4, "--wallets", wallets)
         assert c == 0, o
 
-    def start(self, i, *opt, d=None, key=None, fresh_log=False):
+    def start(self, i, *opt, d=None, key=None, fresh_log=False, listen=None, external=None, seeds=None):
         log = f"{self.d}/log{i}.txt"
         f = open(log, "w" if fresh_log else "a")
         self.p[i] = subprocess.Popen(
-            [Q, "node", "--dir", d or self.d, "--key", key or f"val{i}", "--listen", f"127.0.0.1:{P+i}", "--seeds",
-             f"127.0.0.1:{P},127.0.0.1:{P+1},127.0.0.1:{P+2}", "--http", f"127.0.0.1:{P+100+i}", *opt], stdout=f, stderr=f, env=env)
+            [Q, "node", "--dir", d or self.d, "--key", key or f"val{i}", "--listen", listen or f"127.0.0.1:{P+i}", "--seeds",
+             seeds or f"127.0.0.1:{P},127.0.0.1:{P+1},127.0.0.1:{P+2}", "--http", f"127.0.0.1:{P+100+i}", *(["--external", external] if external else []), *opt], stdout=f, stderr=f, env=env)
         running.add(self.p[i])
 
     def stop(self, i, sig=signal.SIGTERM):

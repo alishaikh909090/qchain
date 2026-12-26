@@ -2501,13 +2501,7 @@ impl Chain {
 
     /// One block with its certificate restored.
     pub fn block_full(&self, h: usize) -> Option<Block> {
-        let mut b = self.blocks.get(h)?;
-        if h >= 1
-            && let Some(next) = self.blocks.get(h + 1)
-        {
-            b.votes = next.last_commit.clone();
-        }
-        Some(b)
+        self.blocks.full(h)
     }
 
     /// Blocks with certificates restored (block i's votes = block i+1's last_commit).

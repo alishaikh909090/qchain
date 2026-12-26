@@ -1,4 +1,4 @@
-# qchain technical whitepaper (v0.33.0)
+# qchain technical whitepaper (v0.34.0)
 
 Status: research prototype. Not audited, not production-ready, no real value should ever depend on it.
 This document describes what the code in this repository does; anything not implemented is listed in
@@ -270,9 +270,9 @@ publication.
 Authenticated encrypted TCP (see §2). Peer discovery from seeds, peers remembered across restarts, per-peer
 token-bucket rate limits with temporary identity bans, inbound/outbound connection caps, bounded send queues,
 bounded decoder for untrusted bytes, a 16 KB frame cap before authentication and 16 MB after. Nodes sync by
-requesting batches of blocks (at most 8 MiB per reply) and re-verifying every block and
+requesting batches of blocks (at most 2 MiB per reply) and re-verifying every block and
 certificate from genesis. A block travels as a list of transaction ids, since its peers have most of the transactions already, and only what is
-missing is asked for. A heartbeat pings a node peer that has been quiet for 5 s and drops one
+missing is asked for. Active validators and the operator's own seeds are listened to first, and what a stranger may have waiting is limited, so that a flood cannot keep the validators' votes away. A heartbeat pings a node peer that has been quiet for 5 s and drops one
 silent for 15 s, so a link that drops packets is redialed instead of waiting for TCP's retransmission backoff.
 Read-only contract calls are answered by worker threads on an O(1) snapshot of the state, never on the
 consensus thread.

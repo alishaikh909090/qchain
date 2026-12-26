@@ -609,6 +609,7 @@ fn main() {
         } => {
             qchain::store::Store::set_db_cache_mb(db_cache_mb as usize);
             qchain::statedb::NodeCache::set_mb(state_cache_mb as usize);
+            qchain::net::no_memory_file();
             node::run(
                 &dir,
                 node::NodeOpts {

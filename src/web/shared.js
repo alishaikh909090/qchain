@@ -95,7 +95,7 @@ function clearGroup() {
 }
 
 /* ---------- making one, adding one ---------- */
-const people2 = (id) => $(id).value.toLowerCase().split(/[\s,;]+/).filter(Boolean);
+const people2 = (id) => $(id).value.split(/[\s,;]+/).filter(Boolean).map(Q.readAddress);
 /** The choice of how many must agree, for `n` owners; more than half is suggested. */
 function needs(id, n, now) {
   const e = $(id), was = now || Number(e.value) || 0; if (e.dataset.n === String(n) && !now) return;
@@ -104,7 +104,7 @@ function needs(id, n, now) {
 const risk = (need, n) => n > 1 && need === 1 ? 'Each owner can take everything alone.' : need === n && n > 1 ? 'If one owner loses the key, nobody can ever move the money again.' : n === 1 ? 'With one owner it is no safer than an ordinary wallet.' : '';
 const hint = (sel, out, n) => { $(out).textContent = risk(Number($(sel).value), n); };
 function checkPeople(id, l) {
-  for (const a of l) if (!isAddr(a)) throw wrong(id, `"${short(a, 12, 6)}" is not an address: it needs 64 characters, 0 to 9 and a to f.`);
+  for (const a of l) if (!isAddr(a)) throw wrong(id, `"${short(a, 12, 6)}" is not an address: ${/^[0-9a-f]{64}$/i.test(a) ? 'it has a typing mistake, its capitals do not fit.' : 'it needs 64 characters, 0 to 9 and a to f.'}`);
   if (new Set(l).size !== l.length) throw wrong(id, 'An owner is named twice.');
   if (l.length > 16) throw wrong(id, 'A shared wallet has at most 16 owners.');
 }
@@ -123,7 +123,7 @@ $('b-g-make').onclick = act(async () => {
   if (await outcome(x, () => `"${name}" is ready. Send its link to the other owners: they add it here too.`, 'The shared wallet was not made')) { keepShared(a, name); group = a; $('g-name').value = $('g-others').value = ''; $('g-make').open = false; await loadGroup(); $('g-one').scrollIntoView({block: 'nearest'}); }
 });
 $('b-g-add').onclick = act(async () => {
-  const a = clean('g-addr').replace(/^.*#shared-/, ''); if (!isAddr(a)) throw wrong('g-addr', 'The address needs 64 characters, 0 to 9 and a to f. The link works too.');
+  const a = pasted('g-addr', 'shared'); if (!isAddr(a)) throw wrong('g-addr', notAddr(a) + ' The link works too.');
   const g = await readGroup(a);
   if (!g.owners.includes(keys.address)) throw wrong('g-addr', 'You are not one of its owners.');
   keepShared(a, shared()[a] || $('g-addname').value.trim().slice(0, 40) || 'Shared wallet'); group = a; groupData = g; $('g-addr').value = $('g-addname').value = ''; $('g-add').open = false; drawGroup(); say('m-act', 'Added. Its owners and rules are shown above.', 'ok');
@@ -145,7 +145,7 @@ $('g-what').onchange = () => { $('g-amt').value = ''; };
 $('g-amt').addEventListener('input', () => commas($('g-amt')));
 $('b-g-pay').onclick = act(async () => {
   const to = clean('g-to'), t = groupToken(), g = groupData;
-  if (!isAddr(to)) throw wrong('g-to', 'The address needs 64 characters, 0 to 9 and a to f.');
+  if (!isAddr(to)) throw wrong('g-to', notAddr(to));
   if (to === g.address) throw wrong('g-to', 'That is the shared wallet itself.');
   const n = t ? tokenAmount(t, 'g-amt') : whole('g-amt'), text = t ? `${units(n, t.decimals)} ${tokenName(t)}` : inCoins(n), have = t ? BigInt(t.balance) : BigInt(g.coins);
   if (BigInt(n) > have) throw wrong('g-amt', `It has only ${t ? `${units(t.balance, t.decimals)} ${tokenName(t)}` : inCoins(g.coins)}.`);

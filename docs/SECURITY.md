@@ -1,4 +1,4 @@
-# Security assumptions and known limitations (v0.33.0)
+# Security assumptions and known limitations (v0.34.0)
 
 qchain is a research prototype. It has **not** been independently audited. Nothing here is a claim of
 production readiness. This file lists what the design assumes and what is known to be missing.
@@ -77,7 +77,7 @@ Consensus
 Cryptography
 - Key files are encrypted at rest unless `--plaintext` is given (Argon2id 64 MiB/3 passes + ChaCha20-Poly1305; `encrypt-key`
   converts an old one), but plain files are still accepted (the node prints a warning). The decrypted seed stays in process memory and
-  is not zeroized. A weak passphrase can still be guessed offline from a stolen file; 12 characters is the minimum.
+  is not zeroized; on Unix a crash writes no memory to a file (v0.34). A weak passphrase can still be guessed offline from a stolen file; 12 characters is the minimum.
 - Signatures are 3.3 KB; certificates of N validators are N x 3.3 KB (see `COMPRESSION.md`).
 - X25519 is classical; the hybrid is only as strong as ML-KEM against a quantum attacker, by design.
 - Handshake identities are not tied to the validator set: any key may connect; authorization is by signed
@@ -88,6 +88,9 @@ Cryptography
   The page is served by the node it talks to, so that node's operator (or anyone on a plain-HTTP path) can
   serve JavaScript that steals keys: use HTTPS and a node you trust. The encrypted vault is stored per origin,
   so a new address (a new tunnel URL) shows an empty wallet; the 24 recovery words restore it.
+- **Swapping** (v0.34): the wallet uses a pool only if its code is the example `exchange` and nobody can replace it, works out itself what an order brings, and signs for the least the order may bring, so a node that lies about the pool can make you
+  refuse a good price and not take more than that. It cannot tell a real token from one with the same name: compare the contract addresses. Nobody outside has checked the contract.
+- Addresses are handed out with capitals that show a typing mistake (v0.34). Written in small letters they are taken without that check.
 - The wallet as a file (`wallet/qchain-wallet.html`, v0.33) is not served by a node and cannot be changed by one. Its rules (a content security policy with the hashes of its scripts) let no other script run. It checks what the node says
   about the coins against the protocol's numbers, and the network against the one chosen first; that first time it has to believe the node. It has no proof of balances or of what happened to a transaction. Whoever can change files on your computer can change it,
   and in Chrome pages opened from the disk share one storage, so another file opened there can read the locked key and try passwords on it (PBKDF2-SHA256 and AES-256-GCM): take a long one.
@@ -127,12 +130,16 @@ Anchoring
   still be fed a long-range fork.
 
 Networking
+- Tested since v0.34 with attackers from up to 18 addresses on one machine (AUDIT_PREP F64 to F75): floods, endless and slow requests, silent guests, invented nodes, a stolen address, wrong evidence. Not tested: thousands of addresses, or a line filled
+  from outside, against which no program on the machine helps. Put a public API behind a proxy (DEPLOY.md), and do not publish the validators' addresses: let them talk through nodes that are no validators.
 - Peer discovery is gossip-based and unauthenticated; an eclipse attack (all of a node's peers attacker-controlled)
-  can delay a node and feed it a stale but valid chain until it meets an honest peer. Use several seeds.
-- IP-based rate limits/bans are per identity; an attacker with many identities can still open up to the inbound cap.
+  can delay a node and feed it a stale but valid chain until it meets an honest peer. Use several seeds: they are never forgotten,
+  and with them and the nodes that have answered before, invented addresses no longer cut a node off (F65).
+- Rate limits and bans are per identity; three banned identities ban their address for ten minutes. When all 128 places are taken, one from the address with the most goes.
   Limits count IPv4 per address and IPv6 per /64.
 - Read-only contract calls run on two worker threads, not the consensus thread; when both are busy
-  the node answers "busy". Other API requests still run on the consensus thread, at most four at a time.
+  the node answers "busy". Since v0.34 two more threads read stored blocks. Short questions about the current state are answered by the consensus thread, at
+  most four at a time and after the validators' messages. Run a public API on a node that is no validator all the same.
 - A link that drops packets is detected by a heartbeat (ping after 5 s quiet, drop after 15 s silent) and
   redialed; recovery after a partition therefore takes seconds, not TCP's retransmission backoff.
 - The transport authenticates whoever answers, not a pinned key: an on-path attacker can read or delay gossip
@@ -173,4 +180,4 @@ Storage and long runs
 
 ## Reporting
 
-This is a prototype. If you find a flaw, open an issue in the repository you received it from.
+This is a prototype on a test network, so there is no reward and nobody's money at stake. How to report a flaw: SECURITY.md in the root folder of the repository.

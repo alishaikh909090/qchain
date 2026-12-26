@@ -41,7 +41,11 @@ class W {
   vec(b) { return this.u64(b.length).raw(b); }
   done() { let n = 0; for (const a of this.p) n += a.length; const o = new Uint8Array(n); let i = 0; for (const a of this.p) { o.set(a, i); i += a.length; } return o; }
 }
-const addr32 = (h) => { const b = unhex(h); if (b.length !== 32) throw new Error('address must be 64 hex characters'); return b; };
+/** An address as it is handed out: some letters are capitals, which ones follows from the address, so that a typing mistake is seen. */
+export const withCheck = (a) => { const h = hex(sha3_256(enc.encode('qchain/address/' + a))); return a.replace(/[a-f]/g, (c, i) => parseInt(h[i], 16) > 7 ? c.toUpperCase() : c); };
+/** What somebody typed, in small letters. A mix of small and capital letters must be the right one: else it is given back as it is. */
+export const readAddress = (t) => { t = t.trim(); const a = t.toLowerCase(); return /^[0-9a-f]{64}$/.test(a) && t !== a && t !== t.toUpperCase() && t !== withCheck(a) ? t : a; };
+const addr32 = (h) => { if (readAddress(h) === h.trim() && /[A-F]/.test(h)) throw new Error('an address has a typing mistake: its capitals do not fit'); const b = unhex(h); if (b.length !== 32) throw new Error('address must be 64 hex characters'); return b; };
 const amt = (n) => { if (!Number.isSafeInteger(n) || n <= 0) throw new Error('amount must be a positive whole number'); return n; };
 const amt0 = (n) => { if (!Number.isSafeInteger(n) || n < 0) throw new Error('amount must be a whole number'); return n; };
 const bytes = (b) => b instanceof Uint8Array ? b : unhex(b || '');
@@ -54,6 +58,8 @@ export const gasFee = (gas) => Math.ceil(gas / GAS_PER_COIN);
 /** Address of the contract `deployer` (hex) creates with its transaction number `nonce`. */
 /** SHA3-256, as hex, of hex. */
 export const sha3 = (h) => hex(sha3_256(unhex(h)));
+/** SHA3-256, as hex, of bytes (a whole file). */
+export const sha3Bytes = (b) => hex(sha3_256(b));
 export function contractAddress(deployer, nonce) {
   return hex(sha3_256(new W().raw(enc.encode('qchain/contract/v1')).raw(addr32(deployer)).u64(nonce).done()));
 }

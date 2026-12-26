@@ -1,6 +1,6 @@
 [package]
 name = "qchain"
-version = "0.33.0"
+version = "0.34.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/alishaikh909090/qchain"
@@ -23,7 +23,6 @@ serde_json = "1.0.154"
 redb = "=5.0.1"
 sha2 = "0.10"
 sha3 = "0.12.0"
-tiny_http = "0.12.0"
 # Contract VM. Pinned exactly: its fuel costs are consensus rules (see src/vm.rs).
 # portable-dispatch: an interpreter loop. The default dispatch chains instructions as tail calls and
 # relies on the optimizer to turn them into jumps; where it does not (debug builds, some targets),
@@ -56,7 +55,3 @@ opt-level = 3
 
 [dev-dependencies]
 wat = "1.264.0"
-
-# one changed condition, so that connections that come together are all answered: vendor/README.md
-[patch.crates-io]
-tiny_http = { path = "vendor/tiny_http" }

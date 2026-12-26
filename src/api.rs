@@ -1,6 +1,6 @@
 //! HTTP JSON API + block explorer page + faucet endpoint.
-//! Read-only except POST /api/faucet. Requests are forwarded to the node loop, so the API
-//! always reflects exactly the node's finalized state.
+//! Only `/api/tx` and `/api/faucet` change something. Requests are forwarded to the node loop, so the API
+//! always reflects exactly the node's finalized state. The server itself is `http`.
 //!
 //!   GET  /                    explorer (single page)
 //!   GET  /api/status          chain + node status
@@ -23,19 +23,20 @@
 
 use crate::chain::{Block, Tx, TxKind};
 use crate::crypto::*;
+use crate::http::{self, Method, Reply, Request};
+use crate::inbox::Door;
 use crate::node::Ev;
 use std::collections::HashMap;
-use std::net::IpAddr;
-use std::sync::mpsc::{Sender, channel};
-use std::sync::{Arc, Mutex};
-use std::thread;
+use std::net::{IpAddr, TcpListener};
+use std::sync::Mutex;
+use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 
 const EXPLORER: &str = include_str!("explorer.html");
 const WALLET: &str = include_str!("wallet.html");
 /// Style, scripts and typefaces of the two pages, all from this node: a page that holds keys loads nothing
 /// from another site. The typefaces' names carry a number, as browsers keep them for a year.
-const FILES: [(&str, &str, &[u8]); 11] = [
+const FILES: [(&str, &str, &[u8]); 14] = [
     ("/wallet.js", JS, include_bytes!("wallet.js")),
     ("/ui/ui.css", CSS, include_bytes!("web/ui.css")),
     ("/ui/ui.js", JS, include_bytes!("web/ui.js")),
@@ -48,11 +49,23 @@ const FILES: [(&str, &str, &[u8]); 11] = [
     ),
     ("/ui/about.js", JS, include_bytes!("web/about.js")),
     ("/ui/shared.js", JS, include_bytes!("web/shared.js")),
+    ("/ui/apps.js", JS, include_bytes!("web/apps.js")),
     // the contract the wallet puts on the chain for a shared wallet
     (
         "/ui/multisig-1.wasm",
         "application/wasm",
         include_bytes!("../contracts/build/multisig.wasm"),
+    ),
+    // and for a pool or a collection
+    (
+        "/ui/exchange-1.wasm",
+        "application/wasm",
+        include_bytes!("../contracts/build/exchange.wasm"),
+    ),
+    (
+        "/ui/collection-1.wasm",
+        "application/wasm",
+        include_bytes!("../contracts/build/collection.wasm"),
     ),
     ("/ui/sans-1.woff2", WOFF2, include_bytes!("web/sans.woff2")),
     ("/ui/mono-1.woff2", WOFF2, include_bytes!("web/mono.woff2")),
@@ -121,6 +134,7 @@ pub fn wallet_file() -> String {
         "/ui/wallet-page.js",
         "/ui/about.js",
         "/ui/shared.js",
+        "/ui/apps.js",
     ] {
         let js = text(name);
         assert!(!js.contains("</script") && !js.contains("<!--"), "{name}");
@@ -231,10 +245,7 @@ pub fn err(status: u16, msg: &str) -> ApiReply {
 }
 
 pub fn parse_addr(s: &str) -> Option<Address> {
-    hex::decode(s.trim().trim_matches('"'))
-        .ok()?
-        .try_into()
-        .ok()
+    read_address(s.trim().trim_matches('"')).ok()
 }
 
 pub fn tx_json(t: &Tx) -> serde_json::Value {
@@ -380,15 +391,10 @@ pub fn block_full(b: &Block) -> serde_json::Value {
     v
 }
 
-fn route(
-    method: &tiny_http::Method,
-    url: &str,
-    body: String,
-    ip: String,
-) -> Result<ApiReq, ApiReply> {
+fn route(method: Method, url: &str, body: String, ip: String) -> Result<ApiReq, ApiReply> {
     let (path, query) = url.split_once('?').unwrap_or((url, ""));
     let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
-    use tiny_http::Method::*;
+    use Method::{Get, Post};
     match (method, parts.as_slice()) {
         (Get, ["api", "status"]) => Ok(ApiReq::Status),
         (Get, ["api", "blocks"]) => {
@@ -406,7 +412,7 @@ fn route(
         (Get, ["api", "tx", id]) => parse_addr(id)
             .map(ApiReq::TxById)
             .ok_or_else(|| err(400, "bad transaction id (64 hex chars)")),
-        (Get, ["api", "search", q]) => Ok(ApiReq::Search(q.trim().to_lowercase())),
+        (Get, ["api", "search", q]) => Ok(ApiReq::Search(q.trim().to_string())),
         (Get, ["api", "block", h]) => h
             .parse()
             .map(ApiReq::Block)
@@ -524,15 +530,11 @@ fn route(
 /// Requests per second allowed per client IP (loopback exempt), with a burst of API_BURST. The node
 /// answers API calls on its consensus thread, so one client must not be able to keep it busy.
 const API_RATE: f64 = 20.0;
-/// Largest request body read.
-const MAX_POST_BYTES: u64 = 256 * 1024;
 const API_BURST: f64 = 60.0;
-const API_THREADS: usize = 4;
 
 struct RateLimit(Mutex<HashMap<IpAddr, (f64, Instant)>>);
 impl RateLimit {
-    fn allow(&self, ip: Option<IpAddr>) -> bool {
-        let Some(ip) = ip else { return false };
+    fn allow(&self, ip: IpAddr) -> bool {
         if ip.is_loopback() {
             return true;
         }
@@ -553,22 +555,11 @@ impl RateLimit {
     }
 }
 
-pub fn serve(addr: &str, ev: Sender<Ev>) {
-    let server = Arc::new(
-        tiny_http::Server::http(addr)
-            .unwrap_or_else(|e| crate::node::port_taken("--http", addr, e.to_string())),
-    );
-    let limit = Arc::new(RateLimit(Mutex::new(HashMap::new())));
-    for _ in 0..API_THREADS {
-        let (server, limit, ev) = (server.clone(), limit.clone(), ev.clone());
-        thread::spawn(move || {
-            while let Ok(rq) = server.recv() {
-                if handle(rq, &limit, &ev).is_err() {
-                    break; // node gone
-                }
-            }
-        });
-    }
+pub fn serve(addr: &str, most: usize, ev: Door<Ev>) {
+    let l = TcpListener::bind(addr)
+        .unwrap_or_else(|e| crate::node::port_taken("--http", addr, e.to_string()));
+    let limit = RateLimit(Mutex::new(HashMap::new()));
+    http::serve(l, most, move |rq, from| handle(rq, from, &limit, &ev));
 }
 
 /// The key per-address limits are counted under: the IPv4 address, or the /64 of an IPv6 address
@@ -590,91 +581,75 @@ pub fn limit_key(ip: IpAddr) -> IpAddr {
     }
 }
 
-/// The client's address (as a limit key, see `limit_key`). A request that arrives from this machine (loopback) and carries a
-/// `CF-Connecting-IP` header came through a local tunnel such as `cloudflared`, which forwards every
-/// visitor from 127.0.0.1; the header then names the visitor, so rate limits and the faucet's per-IP
-/// cooldown apply per visitor instead of to everyone at once. The header is ignored on any other
-/// connection, so a remote client cannot pick its own address.
-fn client_ip(rq: &tiny_http::Request) -> Option<IpAddr> {
-    let peer = limit_key(rq.remote_addr().map(|a| a.ip())?);
-    if !peer.is_loopback() {
-        return Some(peer);
+/// The client's address (as a limit key, see `limit_key`). A request that arrives from this machine (loopback) may come through a proxy or tunnel here,
+/// which brings every visitor from 127.0.0.1. A header then names the visitor, so rate limits and the faucet's cooldown count for each visitor and
+/// not for all together (nginx and Caddy were not known up to v0.33, AUDIT_PREP F72). Of `X-Forwarded-For` only the last address counts: that is the
+/// one the proxy itself saw, while anybody can send the ones before it. Cloudflare's tunnel sends that too, and `CF-Connecting-IP`. On any other
+/// connection the headers are ignored, so a remote client cannot pick its own address.
+fn client_ip(rq: &Request, from: IpAddr) -> IpAddr {
+    if !from.is_loopback() {
+        return from;
     }
-    let forwarded = rq
-        .headers()
-        .iter()
-        .find(|h| h.field.equiv("CF-Connecting-IP"))
-        .and_then(|h| h.value.as_str().trim().parse::<IpAddr>().ok())
-        .map(limit_key);
-    Some(forwarded.unwrap_or(peer))
+    let last = |name| {
+        let l = rq.headers.iter().rfind(|(n, _)| n == name)?;
+        l.1.rsplit(',').next()?.trim().parse::<IpAddr>().ok()
+    };
+    let named = ["x-forwarded-for", "cf-connecting-ip", "x-real-ip"]
+        .into_iter()
+        .find_map(last);
+    named.map_or(from, limit_key)
 }
 
 /// True unless the request carries an Origin header for a different host. Browsers send Origin on
 /// cross-site POSTs; tools such as curl and the qchain CLI send none.
-fn same_origin(rq: &tiny_http::Request) -> bool {
-    let header = |name: &'static str| {
-        rq.headers()
-            .iter()
-            .find(|h| h.field.equiv(name))
-            .map(|h| h.value.as_str().to_string())
-    };
-    match header("Origin") {
+fn same_origin(rq: &Request) -> bool {
+    match rq.header("origin") {
         None => true,
         Some(o) => {
             let host = o.split("://").nth(1).unwrap_or("").trim_end_matches('/');
-            header("Host").is_some_and(|h| h.eq_ignore_ascii_case(host))
+            (rq.header("host")).is_some_and(|h| h.eq_ignore_ascii_case(host))
         }
     }
 }
 
-fn handle(mut rq: tiny_http::Request, limit: &RateLimit, ev: &Sender<Ev>) -> Result<(), ()> {
-    let peer = client_ip(&rq);
-    let url = rq.url().to_string();
-    let is_get = *rq.method() == tiny_http::Method::Get;
+fn handle(rq: &Request, from: IpAddr, limit: &RateLimit, ev: &Door<Ev>) -> Reply {
+    let peer = client_ip(rq, from);
+    let url = rq.url.as_str();
+    let method = match rq.method {
+        Method::Head => Method::Get, // the server leaves the body away
+        m => m,
+    };
+    let is_get = method == Method::Get;
     // a wallet that is a file of its own (`wallet_file`) sends these. Whoever may read may also ask what a call would do, and a
     // transaction carries its signature
-    let anywhere = matches!(url.as_str(), "/api/tx" | "/api/view" | "/api/try");
+    let anywhere = matches!(url, "/api/tx" | "/api/view" | "/api/try");
+    let page = |ctype, body: &[u8]| ApiReply {
+        status: 200,
+        ctype,
+        body: body.to_vec(),
+    };
     let reply = if !limit.allow(peer) {
         err(429, "too many requests; slow down")
-    } else if !is_get && !anywhere && !same_origin(&rq) {
+    } else if !is_get && !anywhere && !same_origin(rq) {
         // a web page on another site must not make visitors' browsers call the faucet (it would
         // spend the faucet from each visitor's IP address, getting round the per-IP cooldown)
         err(403, "cross-site requests are not accepted")
     } else if url == "/" || url.starts_with("/?") {
-        ApiReply {
-            status: 200,
-            ctype: "text/html; charset=utf-8",
-            body: EXPLORER.as_bytes().to_vec(),
-        }
+        page("text/html; charset=utf-8", EXPLORER.as_bytes())
     } else if url == "/wallet" || url.starts_with("/wallet?") {
-        ApiReply {
-            status: 200,
-            ctype: "text/html; charset=utf-8",
-            body: WALLET.as_bytes().to_vec(),
-        }
+        page("text/html; charset=utf-8", WALLET.as_bytes())
     } else if let Some((_, ctype, body)) = FILES.iter().find(|f| f.0 == url) {
-        ApiReply {
-            status: 200,
-            ctype,
-            body: body.to_vec(),
-        }
+        page(ctype, body)
     } else {
-        let mut body = String::new();
-        // a contract deploy carries up to 64 KiB of code (128 KiB as hex) plus key and signature
-        let _ = std::io::Read::read_to_string(
-            &mut std::io::Read::take(rq.as_reader(), MAX_POST_BYTES),
-            &mut body,
-        );
-        let ip = peer.map(|a| a.to_string()).unwrap_or_default();
-        match route(rq.method(), &url, body, ip) {
+        let body = String::from_utf8_lossy(&rq.body).into_owned();
+        match route(method, url, body, peer.to_string()) {
             Err(e) => e,
             Ok(req) => {
                 let (tx, rx) = channel();
-                if ev.send(Ev::Api { req, reply: tx }).is_err() {
-                    return Err(());
-                }
-                rx.recv_timeout(Duration::from_secs(5))
-                    .unwrap_or_else(|_| err(503, "node busy"))
+                let sent = ev.send_api(Ev::Api { req, reply: tx });
+                (sent.ok())
+                    .and_then(|_| rx.recv_timeout(Duration::from_secs(5)).ok())
+                    .unwrap_or_else(|| err(503, "node busy"))
             }
         }
     };
@@ -683,24 +658,28 @@ fn handle(mut rq: tiny_http::Request, limit: &RateLimit, ev: &Sender<Ev>) -> Res
         // pages and data change with every block and every upgrade: always revalidate
         _ => "no-cache",
     };
-    let mut resp = tiny_http::Response::from_data(reply.body)
-        .with_status_code(reply.status)
-        .with_header(tiny_http::Header::from_bytes("Content-Type", reply.ctype).unwrap())
-        .with_header(tiny_http::Header::from_bytes("Cache-Control", keep).unwrap())
+    let mut headers = vec![
+        ("Content-Type", reply.ctype),
+        ("Cache-Control", keep),
         // the wallet page holds keys: no framing by other sites (clickjacking), no MIME sniffing
-        .with_header(tiny_http::Header::from_bytes("X-Frame-Options", "DENY").unwrap())
-        .with_header(tiny_http::Header::from_bytes("Content-Security-Policy", PAGE_RULES).unwrap())
-        .with_header(tiny_http::Header::from_bytes("X-Content-Type-Options", "nosniff").unwrap())
-        .with_header(tiny_http::Header::from_bytes("Referrer-Policy", "no-referrer").unwrap());
+        ("X-Frame-Options", "DENY"),
+        ("Content-Security-Policy", PAGE_RULES),
+        ("X-Content-Type-Options", "nosniff"),
+        ("Referrer-Policy", "no-referrer"),
+    ];
     if is_get || anywhere {
         // public read API: any site may read it. The faucet is same-origin only,
         // so a web page a visitor happens to open cannot spend it in their name.
-        resp = resp.with_header(
-            tiny_http::Header::from_bytes("Access-Control-Allow-Origin", "*").unwrap(),
-        );
+        headers.push(("Access-Control-Allow-Origin", "*"));
     }
-    let _ = rq.respond(resp);
-    Ok(())
+    Reply {
+        status: reply.status,
+        headers: headers
+            .into_iter()
+            .map(|(n, v)| (n, v.to_string()))
+            .collect(),
+        body: reply.body,
+    }
 }
 
 #[cfg(test)]
@@ -711,45 +690,59 @@ mod tests {
     fn api_rate_limit_per_ip() {
         let l = RateLimit(Mutex::new(HashMap::new()));
         let a: IpAddr = "198.51.100.1".parse().unwrap();
-        let allowed = (0..200).filter(|_| l.allow(Some(a))).count();
+        let allowed = (0..200).filter(|_| l.allow(a)).count();
         assert!(
             (API_BURST as usize..API_BURST as usize + 5).contains(&allowed),
             "burst then refused: {allowed}"
         );
         assert!(
-            l.allow(Some("198.51.100.2".parse().unwrap())),
+            l.allow("198.51.100.2".parse().unwrap()),
             "others unaffected"
         );
         assert!(
-            (0..1000).all(|_| l.allow(Some("127.0.0.1".parse().unwrap()))),
+            (0..1000).all(|_| l.allow("127.0.0.1".parse().unwrap())),
             "loopback exempt"
         );
-        assert!(!l.allow(None), "no peer address: refused");
     }
 
-    /// A browser opens several connections at once and keeps them open. Each must be answered, on a node that has just started too.
     #[test]
-    fn burst_of_connections_is_answered() {
-        use std::io::{Read, Write};
-        use std::net::{TcpListener, TcpStream};
-        let free = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = free.local_addr().unwrap();
-        drop(free);
-        let (tx, _rx) = channel();
-        serve(&addr.to_string(), tx);
-        thread::sleep(Duration::from_millis(300)); // the library's threads are idle now
-        let mut open: Vec<TcpStream> = (0..24).map(|_| TcpStream::connect(addr).unwrap()).collect();
-        for c in &mut open {
-            c.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-            c.write_all(b"GET /ui/ui.css HTTP/1.1\r\nHost: x\r\n\r\n")
-                .unwrap();
-        }
-        for (i, c) in open.iter_mut().enumerate() {
-            let mut start = [0u8; 15];
-            c.read_exact(&mut start)
-                .unwrap_or_else(|e| panic!("connection {i} was not answered: {e}"));
-            assert_eq!(&start, b"HTTP/1.1 200 OK");
-        }
+    fn whose_request_it_is() {
+        let rq = |headers: &[(&str, &str)]| Request {
+            method: Method::Get,
+            url: "/".into(),
+            headers: headers
+                .iter()
+                .map(|(n, v)| (n.to_string(), v.to_string()))
+                .collect(),
+            body: vec![],
+        };
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        let (here, far) = (ip("127.0.0.1"), ip("203.0.113.1"));
+        let nginx = [("x-forwarded-for", "1.1.1.1, 198.51.100.7")];
+        assert_eq!(client_ip(&rq(&nginx), here), ip("198.51.100.7"));
+        assert_eq!(client_ip(&rq(&nginx), far), far, "not from a proxy here");
+        // a visitor of nginx who says that he comes through Cloudflare
+        let both = [
+            ("cf-connecting-ip", "9.9.9.9"),
+            ("x-forwarded-for", "198.51.100.7"),
+        ];
+        assert_eq!(client_ip(&rq(&both), here), ip("198.51.100.7"));
+        let two = [
+            ("x-forwarded-for", "1.1.1.1"),
+            ("x-forwarded-for", "198.51.100.7"),
+        ];
+        assert_eq!(client_ip(&rq(&two), here), ip("198.51.100.7"));
+        let cf = [("cf-connecting-ip", "2001:db8:1:2:3::4")];
+        assert_eq!(client_ip(&rq(&cf), here), ip("2001:db8:1:2::"));
+        assert_eq!(
+            client_ip(&rq(&[("x-real-ip", "198.51.100.8")]), here),
+            ip("198.51.100.8")
+        );
+        assert_eq!(client_ip(&rq(&[]), here), here);
+        assert_eq!(
+            client_ip(&rq(&[("x-forwarded-for", "unknown")]), here),
+            here
+        );
     }
 
     /// The pages load nothing from other sites and have no script written into them: with `PAGE_RULES` a browser
@@ -793,17 +786,28 @@ mod tests {
         }
     }
 
-    /// The wallet knows a shared wallet by the hash of its code. If the contract is built anew, the page must know the new hash (and keep
+    /// The wallet knows shared wallets, pools and collections by the hash of their code. If a contract is built anew, the page must know the new hash (and keep
     /// the old one: those on the chain do not change).
     #[test]
-    fn pages_know_the_shared_wallet() {
+    fn pages_know_the_contracts_they_use() {
         let get = |name: &str| FILES.iter().find(|f| f.0 == name).unwrap().2;
-        let hash = hex::encode(sha3(get("/ui/multisig-1.wasm")));
         let js = std::str::from_utf8(get("/ui/ui.js")).unwrap();
-        assert!(
-            js.contains(&format!("'{hash}'")),
-            "MULTISIG in ui.js needs {hash}"
-        );
+        for (list, file) in [
+            ("MULTISIG", "/ui/multisig-1.wasm"),
+            ("EXCHANGE", "/ui/exchange-1.wasm"),
+            ("COLLECTION", "/ui/collection-1.wasm"),
+        ] {
+            let hash = hex::encode(sha3(get(file)));
+            // the list and the name of the file stand in one line
+            let line = js
+                .lines()
+                .find(|l| l.contains(&format!("{list} = [")))
+                .unwrap();
+            assert!(
+                line.contains(&format!("'{hash}'")) && line.contains(file),
+                "{list} in ui.js needs {hash}"
+            );
+        }
     }
 
     #[test]
@@ -835,7 +839,7 @@ mod tests {
         }
         assert_eq!(
             (f.matches("<script>").count(), f.matches("'sha256-").count()),
-            (5, 5)
+            (6, 6)
         );
         let rules = f
             .split("Content-Security-Policy\" content=\"")
@@ -891,7 +895,7 @@ mod tests {
         // a whole /64 shares one bucket
         let l = RateLimit(Mutex::new(HashMap::new()));
         let allowed = (0..200u16)
-            .filter(|i| l.allow(Some(k(&format!("2001:db8:1:2::{i:x}")))))
+            .filter(|i| l.allow(k(&format!("2001:db8:1:2::{i:x}"))))
             .count();
         assert!(allowed <= API_BURST as usize + 5, "{allowed}");
     }

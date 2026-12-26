@@ -12,9 +12,10 @@
 //!   - a validator restored from a backup signs nothing until that is safe (`backup::Hold`).
 //!
 //! Public-network hardening:
-//!   - peer discovery: nodes advertise their listen address and exchange peer lists
-//!   - inbound connection cap, bounded per-peer send queues (slow peers get dropped)
-//!   - per-peer message rate limit; offenders are disconnected and their identity banned
+//!   - connections, handshakes and the address book: `net`, `peers`
+//!   - what validators send comes before what strangers send, and nobody can make more wait here than his share: `inbox`
+//!   - bounded per-peer send queues (slow peers get dropped): `outbox`
+//!   - per-peer message rate limit; a wrong signature or block costs a lot of it; offenders are disconnected and banned
 //!   - per-sender mempool cap
 
 use crate::api::{ApiReply, ApiReq};
@@ -23,9 +24,13 @@ use crate::compact::{Compact, Partial};
 use crate::consensus::{Action, Engine, Snapshot, Timeout, VoteKind, VoteResult, timeout_ms};
 use crate::crypto::*;
 use crate::here::{Here, Item, Told, VoteId};
-use crate::outbox::{Outbox, outbox};
-use crate::p2p::{self, Msg};
+use crate::inbox::{Flow, Nothing, inbox};
+use crate::net::{self, Net};
+use crate::outbox::Outbox;
+use crate::p2p::Msg;
+use crate::peers::{Book, Guest, valid, who_goes};
 use crate::pool::Pool;
+use crate::reads::{Reads, SYNC_BATCH, Summaries, sync_reply};
 use crate::relay::Relay;
 use crate::routes::{self, Routes};
 use crate::rules::Rules;
@@ -34,10 +39,9 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, TcpListener};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::mpsc::{RecvTimeoutError, Sender, SyncSender, channel, sync_channel};
+use std::sync::mpsc::{Sender, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -61,7 +65,6 @@ const ON_ITS_WAY: Duration = Duration::from_millis(150);
 /// A height that a peer is done with should be done here this much later.
 const SOON: Duration = Duration::from_millis(100);
 const SYNC_GRACE: Duration = Duration::from_millis(3000);
-const SYNC_BATCH: usize = 200;
 pub const MEMPOOL_MAX: usize = 10_000;
 
 /// A pending transaction that this node has for this long goes into its block when validators with 2/3 of the
@@ -100,61 +103,19 @@ const ANNOUNCE_EVERY: Duration = Duration::from_millis(30);
 const DONE_IDS: usize = 20_000;
 /// About as many bytes of transactions in one message: a vote may have to wait for one.
 const TXS_BYTES: usize = 40_000;
-const MAX_INBOUND: usize = 128;
-/// Inbound connections (including ones still in the handshake) one IP address may hold, so a
-/// single host cannot take every inbound slot or make the node do many handshakes in parallel.
-const MAX_INBOUND_PER_IP: usize = 8;
 /// Longest list the HTTP API returns (account history, recent transactions).
-const API_LIST_MAX: usize = 100;
-/// Longest list of token movements.
-const TOKEN_MOVES_MAX: usize = 50;
-/// Contract receipts a node keeps for its API (the chain itself only keeps the newest block's).
-/// Inbound handshakes allowed per IP: a burst of HS_BURST, then one per HS_REFILL. The responder
-/// does an ML-KEM encapsulation and an ML-DSA signature (~0.3 ms) for every valid first message, so
-/// without a rate one host could keep a node busy signing. Loopback is exempt.
-const HS_BURST: f64 = 6.0;
-const HS_REFILL: Duration = Duration::from_secs(2);
-/// At most this many inbound handshakes in progress at once, from all addresses together.
-const MAX_CONCURRENT_HANDSHAKES: usize = 32;
-
-/// Token bucket per IP for inbound handshakes.
-#[derive(Default)]
-struct HsLimiter {
-    buckets: HashMap<std::net::IpAddr, (f64, Instant)>,
-}
-impl HsLimiter {
-    fn allow(&mut self, ip: std::net::IpAddr, now: Instant) -> bool {
-        if ip.is_loopback() {
-            return true;
-        }
-        if self.buckets.len() > 50_000 {
-            // forget hosts whose bucket has refilled anyway
-            let full = HS_REFILL.mul_f64(HS_BURST);
-            self.buckets
-                .retain(|_, (_, t)| now.duration_since(*t) < full);
-        }
-        let (tokens, last) = self.buckets.entry(ip).or_insert((HS_BURST, now));
-        let refill = now.duration_since(*last).as_secs_f64() / HS_REFILL.as_secs_f64();
-        *tokens = (*tokens + refill).min(HS_BURST);
-        *last = now;
-        if *tokens >= 1.0 {
-            *tokens -= 1.0;
-            true
-        } else {
-            false
-        }
-    }
-}
-const MAX_OUTBOUND: usize = 16;
-/// A learned (non-seed) address that fails this many dial attempts in a row gives its outbound slot
-/// back. Without this, addresses handed to us by any peer held all MAX_OUTBOUND slots forever, so one
-/// early peer could leave a node unable to dial anyone else.
-const MAX_DIAL_FAILURES: u32 = 10;
-const MAX_KNOWN_PEERS: usize = 1000;
-const BAN_TIME: Duration = Duration::from_secs(60);
+const API_LIST_MAX: usize = crate::reads::LIST_MAX;
 /// token bucket: (refill per second, burst)
 const RATE_NODE: (f64, f64) = (500.0, 2000.0);
 const RATE_CLIENT: (f64, f64) = (50.0, 200.0);
+/// What it costs to send something that no honest node or wallet sends: a signature that is wrong took about 0.15 ms to check, a block with a wrong
+/// certificate some more. Everybody checks before he passes on (AUDIT_PREP F64).
+const COST_BAD_SIGNATURE: f64 = 25.0;
+const COST_BAD_BLOCK: f64 = 100.0;
+const BAD_SIGNATURE: &str = "bad signature";
+const BAD_EVIDENCE: &str = "BadEvidence(\"signature invalid\")";
+/// A node with fewer peers than this asks them for others now and then.
+const ENOUGH_PEERS: usize = 16;
 pub const FAUCET_AMOUNT: u64 = 20_000;
 pub const FAUCET_COOLDOWN_BLOCKS: u64 = 100;
 
@@ -208,22 +169,22 @@ pub fn seed_is_plain(dir: &Path, name: &str) -> bool {
         .is_ok_and(|t| !crate::keystore::is_encrypted(&t))
 }
 
-/// A peer address worth dialing: parses, has a port, isn't 0.0.0.0.
-pub fn valid_peer_addr(a: &str) -> bool {
-    a.parse::<SocketAddr>()
-        .is_ok_and(|s| s.port() != 0 && !s.ip().is_unspecified())
-}
-
 pub enum Ev {
     Up {
         pid: u64,
         tx: Outbox,
         pk: Vec<u8>,
         dial: bool,
+        /// this node called one that its operator named
+        seed: bool,
+        ip: IpAddr,
+        flow: Arc<Flow>,
     },
     In {
         pid: u64,
         msg: Msg,
+        /// bytes on the line
+        len: usize,
     },
     Down {
         pid: u64,
@@ -232,139 +193,6 @@ pub enum Ev {
         req: ApiReq,
         reply: Sender<ApiReply>,
     },
-}
-
-static NEXT_PID: AtomicU64 = AtomicU64::new(1);
-
-/// Networking state shared between the node loop and connection/dialer threads.
-struct Net {
-    /// Who this node says it is to its peers: its key, but a key made for the occasion while it holds back after a restore.
-    /// Peers keep one connection per identity. If the old machine still ran with this node's key, the two would push
-    /// each other out, and this one would see too little of what the other signs.
-    id: Mutex<Arc<Keypair>>,
-    chain_id: u32,
-    ev: Sender<Ev>,
-    connected: Mutex<HashSet<String>>,
-    dialing: Mutex<HashSet<String>>,
-    /// addresses the operator configured (--seeds, peers.txt at start): dialed forever
-    seeds: HashSet<String>,
-    self_addrs: Mutex<HashSet<String>>,
-    banned: Mutex<HashMap<Address, Instant>>,
-    inbound: AtomicUsize,
-    inbound_by_ip: Mutex<HashMap<std::net::IpAddr, usize>>,
-    hs_limiter: Mutex<HsLimiter>,
-    handshakes: AtomicUsize,
-}
-
-impl Net {
-    fn id(&self) -> Arc<Keypair> {
-        self.id.lock().unwrap().clone()
-    }
-    fn is_banned(&self, a: &Address) -> bool {
-        self.banned
-            .lock()
-            .unwrap()
-            .get(a)
-            .is_some_and(|t| *t > Instant::now())
-    }
-    /// Start a persistent dialer for `addr` (reconnects while not connected).
-    fn ensure_dialer(self: &Arc<Self>, addr: String) {
-        if !valid_peer_addr(&addr) || self.self_addrs.lock().unwrap().contains(&addr) {
-            return;
-        }
-        {
-            let mut d = self.dialing.lock().unwrap();
-            if d.len() >= MAX_OUTBOUND || !d.insert(addr.clone()) {
-                return;
-            }
-        }
-        let net = self.clone();
-        thread::spawn(move || {
-            let mut failures = 0;
-            loop {
-                if net.self_addrs.lock().unwrap().contains(&addr) {
-                    break;
-                }
-                if net.connected.lock().unwrap().contains(&addr) {
-                    failures = 0;
-                } else {
-                    let ok =
-                        TcpStream::connect_timeout(&addr.parse().unwrap(), Duration::from_secs(5))
-                            .is_ok_and(|s| run_conn(s, Some(addr.clone()), net.clone()));
-                    failures = if ok { 0 } else { failures + 1 };
-                    if failures >= MAX_DIAL_FAILURES && !net.seeds.contains(&addr) {
-                        break; // give the slot back; the address may be learned and tried again later
-                    }
-                }
-                thread::sleep(Duration::from_millis(2000));
-            }
-            net.dialing.lock().unwrap().remove(&addr);
-        });
-    }
-}
-
-/// Run one connection until it ends. Returns whether the handshake succeeded with another node.
-fn run_conn(s: TcpStream, dial_addr: Option<String>, net: Arc<Net>) -> bool {
-    let dial = dial_addr.is_some();
-    let id = net.id();
-    let hs = if dial {
-        p2p::connect(s, &id, net.chain_id)
-    } else {
-        if net.handshakes.fetch_add(1, Ordering::Relaxed) >= MAX_CONCURRENT_HANDSHAKES {
-            net.handshakes.fetch_sub(1, Ordering::Relaxed);
-            return false; // busy: drop the connection before doing any work for it
-        }
-        let r = p2p::accept(s, &id, net.chain_id);
-        net.handshakes.fetch_sub(1, Ordering::Relaxed);
-        r
-    };
-    let (mut r, mut w, pk) = match hs {
-        Ok(x) => x,
-        Err(e) => {
-            // log every rejected inbound handshake, and outbound ones that failed a protocol
-            // check (bad signature, bad KEM ciphertext, ...), not plain connection drops
-            if !dial || e.kind() == std::io::ErrorKind::InvalidData {
-                println!(
-                    "  handshake rejected{}: {e}",
-                    dial_addr
-                        .as_deref()
-                        .map(|a| format!(" (dialing {a})"))
-                        .unwrap_or_default()
-                );
-            }
-            return false;
-        }
-    };
-    let addr = address_of(&pk);
-    if addr == id.address() {
-        if let Some(a) = dial_addr {
-            net.self_addrs.lock().unwrap().insert(a); // dialed ourselves; never again
-        }
-        return false;
-    }
-    if net.is_banned(&addr) {
-        return false;
-    }
-    let pid = NEXT_PID.fetch_add(1, Ordering::Relaxed);
-    let (tx, rx) = outbox();
-    if net.ev.send(Ev::Up { pid, tx, pk, dial }).is_err() {
-        return false;
-    }
-    thread::spawn(move || {
-        for m in rx {
-            if w.send(&m).is_err() {
-                break;
-            }
-        }
-        w.close();
-    });
-    while let Ok(msg) = r.recv() {
-        if net.ev.send(Ev::In { pid, msg }).is_err() {
-            break;
-        }
-    }
-    let _ = net.ev.send(Ev::Down { pid });
-    true
 }
 
 /// A node peer that has sent nothing for PEER_PING is asked for its status (every version answers
@@ -416,9 +244,16 @@ struct Peer {
     last_rx: Instant,
     last_ping: Instant,
     addr: Address,
+    ip: IpAddr,
+    /// this node opened the connection
+    dial: bool,
+    seed: bool,
+    since: Instant,
+    flow: Arc<Flow>,
+    /// how often it was asked for old blocks and has not answered: from whoever owes none they are not taken
+    owes: u32,
     /// Sent Hello = a node (gets gossip). Otherwise a client (gets Acks).
     node: bool,
-    listen: Option<String>,
     tokens: f64,
     refill: Instant,
 }
@@ -457,8 +292,49 @@ enum TokenAsk {
     One(Address, Option<Address>),
     /// all tokens the index knows for an address
     Of(Address, Arc<crate::store::Store>),
-    /// rows of movements, with the tokens that occur in them
-    In(Vec<serde_json::Value>, Vec<Address>),
+}
+
+/// Questions about stored blocks (`reads`), answered by threads of their own.
+enum Asked {
+    Api(ApiReq, Sender<ApiReply>),
+    /// movements of tokens, of an address or of one token
+    Moves(Box<ViewSnapshot>, Address, bool, Sender<ApiReply>),
+    /// old blocks for a peer from this height on
+    Sync(u64, Outbox),
+}
+/// Blocks whose time says how fast the chain is.
+const TIMES: usize = 101;
+const READERS: usize = 2;
+/// Questions that wait for a reader; past this the node answers "busy" at once.
+const READ_QUEUE: usize = 64;
+
+fn start_readers() -> SyncSender<(Reads, Asked)> {
+    let (tx, rx) = sync_channel::<(Reads, Asked)>(READ_QUEUE);
+    let rx = Arc::new(Mutex::new(rx));
+    for _ in 0..READERS {
+        let rx = rx.clone();
+        thread::spawn(move || {
+            loop {
+                let next = rx.lock().unwrap().recv();
+                let Ok((r, what)) = next else { return };
+                match what {
+                    Asked::Api(rq, to) => {
+                        let a = r.answer(&rq);
+                        let _ = to.send(a.unwrap_or_else(|| crate::api::err(404, "not found")));
+                    }
+                    Asked::Moves(s, of, by_token, to) => {
+                        let _ = to.send(r.token_moves(&s, &of, by_token));
+                    }
+                    Asked::Sync(from, to) => match sync_reply(&r.blocks, from) {
+                        // a peer that is too slow for this is dropped at the next message
+                        Some(l) => drop(to.send(Msg::Blocks(l))),
+                        None => to.promise_blocks(false),
+                    },
+                }
+            }
+        });
+    }
+    tx
 }
 
 enum Work {
@@ -485,13 +361,6 @@ fn token_reply(s: &ViewSnapshot, ask: TokenAsk) -> ApiReply {
                 }
             }
             serde_json::json!({"tokens": list, "total": all.len()})
-        }
-        TokenAsk::In(rows, tokens) => {
-            let known: serde_json::Map<_, _> = describe_all(s, &tokens, None)
-                .into_iter()
-                .map(|x| (x["address"].as_str().unwrap_or("").to_string(), x))
-                .collect();
-            serde_json::json!({"transfers": rows, "tokens": known})
         }
     };
     v["height"] = serde_json::json!(s.height());
@@ -600,6 +469,10 @@ struct Node {
     key: Arc<Keypair>,
     net: Arc<Net>,
     views: SyncSender<Work>,
+    reads: SyncSender<(Reads, Asked)>,
+    summaries: Arc<Summaries>,
+    /// times of the newest blocks, for `/api/status`
+    times: VecDeque<u64>,
     advertise: Option<String>,
     chain: Chain,
     genesis_bytes: Vec<u8>,
@@ -616,7 +489,8 @@ struct Node {
     idle_block: Duration,
     peers: HashMap<u64, Peer>,
     kick: RefCell<Vec<u64>>,
-    known_peers: BTreeSet<String>,
+    /// when a peer was last asked for other nodes, and how often
+    asked_for_peers: (Instant, u32),
     /// pending transactions
     mempool: Pool,
     /// ids of those that had to go or were not taken because there are too many: not fetched again before the next block
@@ -690,14 +564,26 @@ struct Node {
     faucet_given: HashMap<String, u64>,
 }
 
-/// Blocks to send for a peer's `GetBlocks { from }`: `from` (at least 1) up to SYNC_BATCH blocks
-/// plus one extra, whose last_commit is the certificate of the last block wanted. `from` is chosen
-/// by the peer: any u64 must be safe here (u64::MAX once overflowed `start + SYNC_BATCH` and the
-/// overflow check killed the node).
+/// Longest message of each kind that a node or wallet of any version sends. Only blocks and transactions are large.
+fn most_bytes(m: &Msg) -> usize {
+    match m {
+        Msg::Proposal { .. }
+        | Msg::Commit(_)
+        | Msg::Blocks(_)
+        | Msg::BlockTxs { .. }
+        | Msg::Txs(..) => usize::MAX,
+        Msg::Tx(_) => 256 << 10,
+        // a list of 1,000 transactions, and two times 100 votes
+        Msg::CompactProposal { .. } | Msg::CompactCommit(_) => 1 << 20,
+        _ => 64 << 10,
+    }
+}
+
 /// Rate-limit tokens a message costs: requests that make the node do or send much more than they
 /// cost the sender count for more (a 5M-gas view, a batch of blocks, the whole validator list).
-fn msg_cost(m: &Msg) -> f64 {
-    match m {
+/// Large ones cost by their size, too: reading 100 KB takes the node about as long as a small message.
+fn msg_cost(m: &Msg, len: usize) -> f64 {
+    let kind = match m {
         Msg::View { .. } => 10.0,
         Msg::GetBlocks { .. } | Msg::GetBlockTxs { .. } => 20.0,
         // as many as single `Tx` messages would cost; ids and requests for a few are cheap
@@ -707,6 +593,11 @@ fn msg_cost(m: &Msg) -> f64 {
         Msg::Here(_) => 3.0,
         Msg::GetValidators => 5.0,
         _ => 1.0,
+    };
+    // old blocks are only taken when they were asked for (`Peer::owes`)
+    match m {
+        Msg::Blocks(_) => kind,
+        _ => kind + (len / 100_000) as f64,
     }
 }
 
@@ -722,37 +613,8 @@ fn send_all() -> bool {
     *YES.get_or_init(|| std::env::var("QCHAIN_SEND_ALL").is_ok_and(|v| v == "1"))
 }
 
-fn sync_range(from: u64, have: usize) -> Option<(usize, usize)> {
-    let start = usize::try_from(from.max(1)).ok()?;
-    let end = start.saturating_add(SYNC_BATCH + 1).min(have);
-    (start < end).then_some((start, end))
-}
-
-/// Bytes of blocks in one sync reply. `Msg::Blocks` must fit one frame (p2p MAX_FRAME, 16 MiB);
-/// counting blocks alone let a batch of busy blocks (~1 MB each) exceed it, so a node behind a
-/// loaded chain could never catch up (review finding R2, v0.19.2).
-const SYNC_BYTES: usize = 8 << 20;
-
-/// The blocks to answer `GetBlocks { from }` with: `sync_range`, cut to SYNC_BYTES, but always at
-/// least two when there are two (the second carries the first one's certificate). Two blocks of
-/// the largest possible size (1,000 transactions plus 1 MiB of contract bytes, about 6.5 MB each)
-/// still fit one frame.
-fn sync_reply(blocks: &crate::blocklog::BlockLog, from: u64) -> Option<Vec<Block>> {
-    let (start, end) = sync_range(from, blocks.len())?;
-    let mut out = vec![];
-    let mut bytes = 0usize;
-    for b in blocks.range(start, end) {
-        let n = crate::codec::to_vec(&b)
-            .map(|x| x.len())
-            .unwrap_or(usize::MAX);
-        if out.len() >= 2 && bytes.saturating_add(n) > SYNC_BYTES {
-            break;
-        }
-        bytes = bytes.saturating_add(n);
-        out.push(b);
-    }
-    Some(out)
-}
+/// Answers with old blocks that connections of one address may have on their way (of strangers).
+const SYNCS_PER_IP: usize = 2;
 
 /// Atomically replace tip.bin (newest block, with its votes): temporary file, fsync, rename, then
 /// fsync the directory so the rename itself survives a power cut.
@@ -1006,25 +868,53 @@ impl Node {
     }
     fn drop_peer(&mut self, pid: u64) {
         self.relay.gone(pid);
-        if let Some(p) = self.peers.remove(&pid)
-            && let Some(l) = &p.listen
-        {
-            self.net.connected.lock().unwrap().remove(l);
+        if let Some(p) = self.peers.remove(&pid) {
+            let mut on = self.net.online.lock().unwrap();
+            if let Some(n) = on.get_mut(&p.addr) {
+                *n -= 1;
+                if *n == 0 {
+                    on.remove(&p.addr);
+                }
+            }
         }
     }
-
-    fn learn_peer(&mut self, a: String) {
-        if Some(&a) == self.advertise.as_ref()
-            || !valid_peer_addr(&a)
-            || self.known_peers.len() >= MAX_KNOWN_PEERS
-        {
-            return;
+    /// Ask a peer for blocks from this height on.
+    fn get_blocks(&mut self, pid: u64, from: u64) {
+        if let Some(p) = self.peers.get_mut(&pid) {
+            p.owes += 1;
         }
-        if self.known_peers.insert(a.clone()) {
-            let list: Vec<&str> = self.known_peers.iter().map(|s| s.as_str()).collect();
-            let _ = fs::write(self.data.join("peers.txt"), list.join("\n"));
+        self.send(pid, Msg::GetBlocks { from });
+    }
+    /// Active validators come first, and those the operator named.
+    fn put_in_order(&self) {
+        let active: HashSet<Address> = self.active_order().into_iter().collect();
+        for p in self.peers.values() {
+            p.flow.set_first(p.seed || active.contains(&p.addr));
         }
-        self.net.ensure_dialer(a);
+    }
+    /// More came in than there is room for: some have to go.
+    fn make_room(&mut self) {
+        let active: HashSet<Address> = self.active_order().into_iter().collect();
+        loop {
+            let guests: Vec<Guest> = (self.peers.iter())
+                .filter(|(_, p)| !p.dial)
+                .map(|(pid, p)| Guest {
+                    pid: *pid,
+                    ip: p.ip,
+                    stays: active.contains(&p.addr) || p.ip.is_loopback(),
+                    node: p.node,
+                    quiet: p.last_rx.elapsed(),
+                    since: p.since,
+                })
+                .collect();
+            if guests.len() <= self.net.limits.inbound {
+                return;
+            }
+            let Some(pid) = who_goes(&guests) else { return };
+            let who = short(&self.peers[&pid].addr);
+            self.log_some("peers sent away", format!("no room: peer {who} has to go"));
+            self.drop_peer(pid);
+        }
     }
 
     // ---------- own transactions (evidence, unjail, faucet) ----------
@@ -1244,6 +1134,7 @@ impl Node {
         self.heard.clear();
         self.unusual.clear();
         self.ahead.1.clear();
+        self.put_in_order();
         let state = &self.chain.state;
         for p in self.peers.values_mut() {
             p.told.new_height(h);
@@ -1378,7 +1269,7 @@ impl Node {
         if !ids.is_empty() {
             self.asked_for_bad.1 = self.asked_for_bad.1.wrapping_add(1);
             let pid = ids[self.asked_for_bad.1 % ids.len()];
-            self.send(pid, Msg::GetBlocks { from });
+            self.get_blocks(pid, from);
         }
     }
 
@@ -1465,11 +1356,16 @@ impl Node {
             _ => self.chain.commit(b.clone()),
         };
         if let Err(e) = res {
-            self.log(format!("REJECT block {}: {:?}", short(&hash), e));
+            let line = format!("REJECT block {}: {:?}", short(&hash), e);
+            self.log_some("blocks refused", line);
             if let Some(pid) = from {
                 self.reply_client(pid, format!("rejected block: {e:?}"));
             }
             return false;
+        }
+        self.times.push_back(b.header.time);
+        if self.times.len() > TIMES {
+            self.times.pop_front();
         }
         let ran = self.chain.state.v3.ran();
         // on disk, in this order (crash-safe at every step, docs/STORAGE.md): (1) the block before
@@ -1767,6 +1663,7 @@ impl Node {
                     "rejected proposal: not signed by the round's leader".into(),
                 );
             }
+            self.wrong(from, COST_BAD_SIGNATURE);
             return;
         }
         // 2. first proposal per round wins; a second, different one is leader equivocation:
@@ -1945,7 +1842,9 @@ impl Node {
             };
             if let Some(mut b) = whole {
                 b.votes = votes;
-                self.commit_block(b, true, Some(pid));
+                if !self.commit_block(b, true, Some(pid)) {
+                    self.wrong(Some(pid), COST_BAD_BLOCK);
+                }
                 return;
             }
         }
@@ -1953,10 +1852,19 @@ impl Node {
         if self.behind.iter().any(|b| b.0 == pid) {
             return;
         }
-        self.behind.push((pid, Instant::now()));
-        if self.behind.len() == 1 {
+        // a validator or a node the operator named is asked before strangers, and at once if a stranger is being waited for: each
+        // stranger that passes the list on and then keeps the block costs `ASK_AGAIN`
+        let active: HashSet<Address> = self.active_order().into_iter().collect();
+        let first =
+            |p: &u64| (self.peers.get(p)).is_some_and(|p| p.seed || active.contains(&p.addr));
+        let at = match first(&pid) {
+            true => (self.behind.iter().position(|(p, _)| !first(p))).unwrap_or(self.behind.len()),
+            false => self.behind.len(),
+        };
+        self.behind.insert(at, (pid, Instant::now()));
+        if at == 0 {
             let from = self.next_height();
-            self.send(pid, Msg::GetBlocks { from });
+            self.get_blocks(pid, from);
         }
     }
 
@@ -1984,7 +1892,7 @@ impl Node {
             if let Some((pid, at)) = self.behind.first_mut() {
                 *at = Instant::now();
                 let (pid, from) = (*pid, self.chain.height() + 1);
-                self.send(pid, Msg::GetBlocks { from });
+                self.get_blocks(pid, from);
             }
         }
     }
@@ -2134,6 +2042,7 @@ impl Node {
             );
             self.log_some("votes refused", line);
             self.reply_client(from, "rejected vote: bad signature".into());
+            self.wrong(Some(from), COST_BAD_SIGNATURE);
             return;
         }
         let mut res = VoteResult::Rejected;
@@ -2564,6 +2473,18 @@ impl Node {
         for pid in ping {
             self.send(pid, Msg::GetStatus);
         }
+        // a peer names only nodes that have answered it, so one that had just started when it was asked knew nobody yet
+        let nodes: Vec<u64> = (self.peers.iter())
+            .filter(|(_, p)| p.node)
+            .map(|(pid, _)| *pid)
+            .collect();
+        let (at, n) = self.asked_for_peers;
+        let wait = Duration::from_secs(if n < 5 { 3 } else { 60 });
+        if (1..ENOUGH_PEERS).contains(&nodes.len()) && now.duration_since(at) > wait {
+            self.asked_for_peers = (now, n + 1);
+            let pid = nodes[OsRng.next_u64() as usize % nodes.len()];
+            self.send(pid, Msg::GetPeers);
+        }
         for (pid, a) in dead {
             self.log(format!(
                 "peer {} silent for {} s: reconnecting",
@@ -2577,7 +2498,12 @@ impl Node {
     fn on_tx(&mut self, tx: Tx, from: u64) {
         match self.admit_tx(tx, Some(from)) {
             Ok(m) => self.reply_client(from, m),
-            Err(w) => self.reply_client(from, format!("rejected: {w}")),
+            Err(w) => {
+                self.reply_client(from, format!("rejected: {w}"));
+                if w == BAD_SIGNATURE || w.contains(BAD_EVIDENCE) {
+                    self.wrong(Some(from), COST_BAD_SIGNATURE);
+                }
+            }
         }
     }
 
@@ -2617,7 +2543,7 @@ impl Node {
             self.passed.insert(id);
             Some(full(l))
         } else if !tx.sig_ok_with(acct.pk.as_deref()) {
-            Some("bad signature".into())
+            Some(BAD_SIGNATURE.into())
         } else if tx.body.nonce < acct.nonce {
             Some("stale nonce (replay)".into())
         } else if !pays_relay_fee(&tx, r) {
@@ -2641,6 +2567,11 @@ impl Node {
         // runs for validly-signed, non-transfer txs)
         let dry = if why.is_none() && !matches!(tx.body.kind, TxKind::Transfer { .. }) {
             let mut sim = self.chain.state.clone();
+            // what costs nothing has to be right now, also when it waits for another one of the same sender: else anybody without a coin could
+            // fill the pool with it
+            if free_of_charge(&tx.body.kind) {
+                sim.accounts.entry(sender).or_default().nonce = tx.body.nonce;
+            }
             // signature checked above; contract code is not run (it cannot make a tx invalid)
             match apply_tx_envelope(
                 &mut sim,
@@ -2709,23 +2640,71 @@ impl Node {
             return true;
         }
         let a = p.addr;
-        self.net
-            .banned
-            .lock()
-            .unwrap()
-            .insert(a, Instant::now() + BAN_TIME);
-        self.log(format!(
-            "RATE LIMIT: {} flooding, disconnected and banned {}s",
-            short(&a),
-            BAN_TIME.as_secs()
-        ));
+        let secs = self.net.ban(a, p.ip).as_secs();
+        let line = format!(
+            "RATE LIMIT: {} flooding, disconnected and banned {secs}s",
+            short(&a)
+        );
+        self.log_some("peers cut off", line);
         self.drop_peer(pid);
         false
+    }
+    /// Is this a question about stored blocks? A transaction that waits is not in one.
+    fn is_read(&self, rq: &ApiReq) -> bool {
+        match rq {
+            ApiReq::TxById(id) => !self.mempool.contains(id),
+            ApiReq::Blocks { .. }
+            | ApiReq::Block(_)
+            | ApiReq::AccountTxs(_)
+            | ApiReq::Sent(_)
+            | ApiReq::RecentTxs { .. } => true,
+            _ => false,
+        }
+    }
+    fn read(&self, what: Asked) {
+        let r = Reads {
+            blocks: self.chain.blocks.view(),
+            store: self.store.clone(),
+            short: self.summaries.clone(),
+        };
+        if let Err(TrySendError::Full((_, what))) = self.reads.try_send((r, what)) {
+            match what {
+                Asked::Api(_, to) | Asked::Moves(.., to) => {
+                    let _ = to.send(crate::api::err(503, "node busy: try again"));
+                }
+                // whoever still needs them asks again
+                Asked::Sync(_, to) => to.promise_blocks(false),
+            }
+        }
+    }
+    fn may_have_blocks(&self, pid: u64) -> bool {
+        let Some(p) = self.peers.get(&pid) else {
+            return false;
+        };
+        let same = |o: &&Peer| o.ip == p.ip && o.tx.has_blocks();
+        !p.tx.has_blocks()
+            && (p.flow.is_first()
+                || p.ip.is_loopback()
+                || self.peers.values().filter(same).count() < SYNCS_PER_IP)
+    }
+    /// This peer sent something that no honest one sends.
+    fn wrong(&mut self, pid: Option<u64>, cost: f64) {
+        if let Some(pid) = pid {
+            self.rate_ok(pid, cost);
+        }
     }
 
     fn handle(&mut self, ev: Ev) {
         match ev {
-            Ev::Up { pid, tx, pk, dial } => {
+            Ev::Up {
+                pid,
+                tx,
+                pk,
+                dial,
+                seed,
+                ip,
+                flow,
+            } => {
                 let addr = address_of(&pk);
                 // one connection per peer: if both sides dialed, keep the one opened by the lower address
                 if let Some((&old, _)) = self.peers.iter().find(|(_, p)| p.addr == addr) {
@@ -2741,7 +2720,10 @@ impl Node {
                     height: self.chain.height(),
                     listen: self.advertise.clone(),
                 });
+                flow.set_first(seed || self.chain.state.is_active(&addr));
+                *(self.net.online.lock().unwrap().entry(addr)).or_default() += 1;
                 let (_, burst) = RATE_CLIENT;
+                let now = Instant::now();
                 self.peers.insert(
                     pid,
                     Peer {
@@ -2752,20 +2734,27 @@ impl Node {
                         news: vec![],
                         told: Told::default(),
                         addr,
+                        ip,
+                        dial,
+                        seed,
+                        since: now,
+                        flow,
+                        owes: 0,
                         node: false,
-                        listen: None,
                         tokens: burst,
-                        refill: Instant::now(),
-                        last_rx: Instant::now(),
-                        last_ping: Instant::now(),
+                        refill: now,
+                        last_rx: now,
+                        last_ping: now,
                     },
                 );
+                self.make_room();
             }
             Ev::Down { pid } => {
                 if let Some(p) = self.peers.get(&pid)
                     && p.node
                 {
-                    self.log(format!("peer {} disconnected", short(&p.addr)));
+                    let line = format!("peer {} disconnected", short(&p.addr));
+                    self.log_some("peers that left", line);
                 }
                 self.drop_peer(pid);
             }
@@ -2795,6 +2784,14 @@ impl Node {
                 }
             }
             Ev::Api {
+                req: ApiReq::TokenMoves { of, by_token },
+                reply,
+            } if self.store.role.indexes() => {
+                let s = ViewSnapshot::of(&self.chain.state, self.chain.height());
+                self.read(Asked::Moves(Box::new(s), of, by_token, reply));
+            }
+            Ev::Api { req, reply } if self.is_read(&req) => self.read(Asked::Api(req, reply)),
+            Ev::Api {
                 req: req @ (ApiReq::Token { .. } | ApiReq::Tokens(_) | ApiReq::TokenMoves { .. }),
                 reply,
             } => match self.token_ask(req) {
@@ -2816,11 +2813,16 @@ impl Node {
                 let r = self.api(req);
                 let _ = reply.send(r);
             }
-            Ev::In { pid, msg } => {
+            Ev::In { pid, msg, len } => {
                 if let Some(p) = self.peers.get_mut(&pid) {
                     p.last_rx = Instant::now();
                 }
-                if !self.rate_ok(pid, msg_cost(&msg)) {
+                let long = len > most_bytes(&msg);
+                if !self.rate_ok(
+                    pid,
+                    msg_cost(&msg, len) + if long { COST_BAD_BLOCK } else { 0.0 },
+                ) || long
+                {
                     return;
                 }
                 self.on_msg(pid, msg);
@@ -2843,12 +2845,12 @@ impl Node {
                     let (_, burst) = RATE_NODE;
                     p.tokens = burst;
                     let a = p.addr;
-                    if let Some(l) = listen.filter(|l| valid_peer_addr(l)) {
-                        p.listen = Some(l.clone());
-                        self.net.connected.lock().unwrap().insert(l.clone());
-                        self.learn_peer(l);
+                    // what it says about itself is worth as much as what it says about others: this node finds out who answers there
+                    if let Some(l) = listen {
+                        self.net.learn(&l, p.ip);
                     }
-                    self.log(format!("peer {} connected (PQ handshake ok)", short(&a)));
+                    let line = format!("peer {} connected (PQ handshake ok)", short(&a));
+                    self.log_some("peers that came", line);
                     self.send(pid, Msg::GetPeers);
                     if takes_lists() {
                         let mut can = vec![crate::compact::FEATURE.to_string()];
@@ -2857,17 +2859,11 @@ impl Node {
                     }
                 }
                 if height > self.chain.height() {
-                    self.send(
-                        pid,
-                        Msg::GetBlocks {
-                            from: self.next_height(),
-                        },
-                    );
+                    self.get_blocks(pid, self.next_height());
                 }
             }
             Msg::GetPeers => {
-                let list: Vec<String> = self.known_peers.iter().take(50).cloned().collect();
-                self.send(pid, Msg::Peers(list));
+                self.send(pid, Msg::Peers(self.net.share(50)));
             }
             Msg::Peers(list) => {
                 if list.iter().any(|a| a == crate::compact::FEATURE)
@@ -2879,8 +2875,10 @@ impl Node {
                     // what is pending already, for a peer that just started or was cut off
                     p.news = self.mempool.ids();
                 }
-                for a in list.into_iter().take(50) {
-                    self.learn_peer(a);
+                if let Some(ip) = self.peers.get(&pid).map(|p| p.ip) {
+                    for a in list.iter().take(50) {
+                        self.net.learn(a, ip);
+                    }
                 }
             }
             Msg::Tx(tx) => self.on_tx(tx, pid),
@@ -2908,7 +2906,8 @@ impl Node {
                     }
                 }
                 let have = |i: &Hash| pool.contains(i) || done.contains(i) || passed.contains(i);
-                self.relay.announced(pid, ids, have, Instant::now());
+                let first = self.peers.get(&pid).is_some_and(|p| p.flow.is_first());
+                self.relay.announced(pid, first, ids, have, Instant::now());
             }
             Msg::GetTxs(ids) => self.on_get_txs(pid, ids),
             Msg::Txs(txs, gone) => {
@@ -2931,22 +2930,29 @@ impl Node {
             Msg::Commit(b) => {
                 let h = b.header.height;
                 if h == self.next_height() {
-                    self.commit_block(b, true, Some(pid));
+                    if !self.commit_block(b, true, Some(pid)) {
+                        self.wrong(Some(pid), COST_BAD_BLOCK);
+                    }
                 } else if h > self.next_height() {
-                    self.send(
-                        pid,
-                        Msg::GetBlocks {
-                            from: self.next_height(),
-                        },
-                    );
+                    self.get_blocks(pid, self.next_height());
                 }
             }
             Msg::GetBlocks { from } => {
-                if let Some(v) = sync_reply(&self.chain.blocks, from) {
-                    self.send(pid, Msg::Blocks(v));
+                // one answer at a time: the blocks of the next one are not read from the disk before the last one is on its way
+                if self.may_have_blocks(pid) {
+                    let to = self.peers[&pid].tx.clone();
+                    to.promise_blocks(true);
+                    self.read(Asked::Sync(from, to));
                 }
             }
             Msg::Blocks(mut v) => {
+                let Some(p) = self.peers.get_mut(&pid) else {
+                    return;
+                };
+                if p.owes == 0 {
+                    return self.wrong(Some(pid), COST_BAD_BLOCK);
+                }
+                p.owes -= 1;
                 self.mend(&v);
                 let full = v.len() > SYNC_BATCH;
                 // restore certificates from the following block; the last one stays stripped unless it is a tip with votes
@@ -2962,6 +2968,7 @@ impl Node {
                             break; // certificate arrives with the next batch
                         }
                         if !self.commit_block(b, false, Some(pid)) {
+                            self.wrong(Some(pid), COST_BAD_BLOCK);
                             break;
                         }
                         n += 1;
@@ -2974,12 +2981,7 @@ impl Node {
                 // ask for more while we make progress: a reply cut by size (SYNC_BYTES) is not
                 // "full" by count; a peer with nothing more simply does not answer
                 if full || n > 0 {
-                    self.send(
-                        pid,
-                        Msg::GetBlocks {
-                            from: self.next_height(),
-                        },
-                    );
+                    self.get_blocks(pid, self.next_height());
                 }
             }
             Msg::GetAccount(a) => {
@@ -3061,38 +3063,13 @@ impl Node {
     // ---------- HTTP API backend ----------
     /// What the view workers need to answer a question about tokens; or the answer, if they are not needed.
     fn token_ask(&self, req: ApiReq) -> Result<TokenAsk, ApiReply> {
-        use crate::{api::err, store::*};
+        use crate::api::err;
         const NO_INDEX: &str =
             "token lists are not enabled on this node (--role validator); ask an RPC node";
         match req {
             ApiReq::Token { token, holder } => Ok(TokenAsk::One(token, holder)),
             _ if !self.store.role.indexes() => Err(err(404, NO_INDEX)),
             ApiReq::Tokens(a) => Ok(TokenAsk::Of(a, self.store.clone())),
-            ApiReq::TokenMoves { of, by_token } => {
-                let by = if by_token { BY_TOKEN } else { BY_HOLDER };
-                let (mut rows, mut tokens) = (vec![], vec![]);
-                for (h, i, e) in self.store.token_moves(by, &of, TOKEN_MOVES_MAX) {
-                    // the index says where; the transaction, its receipt and the block say what
-                    let row = (|| {
-                        let b = self.chain.blocks.get(h as usize)?;
-                        let id = b.txs.get(i as usize)?.id();
-                        let (_, r) = self.store.receipt(&id)?;
-                        let m = crate::tokens::Move::of(r.events.get(e as usize)?)?;
-                        let row = serde_json::json!({
-                            "tx": hex::encode(id), "height": h, "time": b.header.time,
-                            "token": hex::encode(m.token), "from": hex::encode(m.from), "to": hex::encode(m.to),
-                            "amount": m.amount.to_string(),
-                        });
-                        Some((m.token, row))
-                    })();
-                    let Some((token, row)) = row else { continue };
-                    if !tokens.contains(&token) {
-                        tokens.push(token);
-                    }
-                    rows.push(row);
-                }
-                Ok(TokenAsk::In(rows, tokens))
-            }
             _ => Err(err(404, "not found")),
         }
     }
@@ -3106,17 +3083,9 @@ impl Node {
                 let r = s.rules();
                 // typical block interval: the MEDIAN gap over the last 100 blocks, so a period when the
                 // network was down does not distort it (block 1's parent is genesis, not a wall clock)
-                let nb = self.chain.blocks.len();
-                let times: Vec<u64> = self
-                    .chain
-                    .blocks
-                    .range(nb.saturating_sub(101).max(1), nb)
-                    .iter()
-                    .map(|b| b.header.time)
-                    .collect();
-                let mut gaps: Vec<u64> = times
-                    .windows(2)
-                    .map(|w| w[1].saturating_sub(w[0]))
+                let later = self.times.iter().skip(1);
+                let mut gaps: Vec<u64> = (later.zip(&self.times))
+                    .map(|(b, a)| b.saturating_sub(*a))
                     .collect();
                 gaps.sort_unstable();
                 let avg_block_ms = gaps.get(gaps.len() / 2).copied().unwrap_or(0);
@@ -3128,7 +3097,7 @@ impl Node {
                     "tip": hex::encode(self.chain.tip().header.hash()),
                     "round": self.eng.round(),
                     "peers": self.peers.values().filter(|p| p.node).count(),
-                    "known_peers": self.known_peers.len(),
+                    "known_peers": self.net.book.lock().unwrap().len(),
                     "version": env!("CARGO_PKG_VERSION"),
                     "mempool": self.mempool.len(),
                     "validators": s.active_set().len(),
@@ -3180,65 +3149,23 @@ impl Node {
                     "crypto": {"signatures": "ML-DSA-65 (FIPS 204)", "kem": "ML-KEM-768 (FIPS 203) + X25519", "hash": "SHA3-256"},
                 }))
             }
-            ApiReq::Blocks { limit, before } => {
-                let n = before.map_or(self.chain.blocks.len(), |b| {
-                    (b as usize).min(self.chain.blocks.len())
-                });
-                let list: Vec<_> = (n.saturating_sub(limit.min(100))..n)
-                    .rev()
-                    .filter_map(|i| self.chain.block_full(i))
-                    .map(|b| block_summary(&b))
-                    .collect();
-                ok_json(serde_json::json!(list))
-            }
-            ApiReq::TxById(id) => match self.store.tx_loc(&id) {
-                Some((h, i)) => {
-                    let Some(b) = self.chain.blocks.get(h as usize) else {
-                        return err(404, "block not readable");
-                    };
-                    let b = &b;
-                    // the index is derived data: check it points at this very transaction
-                    let Some(t) = b.txs.get(i as usize).filter(|t| t.id() == id) else {
-                        self.log(format!(
-                            "index of tx {} points at block {h} position {i}, which holds another \
-                             transaction: run `qchain db verify`",
-                            short(&id)
-                        ));
-                        return err(
-                            500,
-                            "transaction index is inconsistent; the operator was told",
-                        );
-                    };
-                    let mut v = tx_row(b, t);
-                    v["index"] = serde_json::json!(i);
-                    v["block_hash"] = serde_json::json!(hex::encode(b.header.hash()));
-                    v["confirmations"] = serde_json::json!(self.chain.height() - h + 1);
-                    v["bytes"] =
-                        serde_json::json!(crate::codec::to_vec(t).map(|x| x.len()).unwrap_or(0));
-                    v["carries_pubkey"] = serde_json::json!(t.pk.is_some());
-                    if let Some((rh, r)) = self.store.receipt(&id) {
-                        v["receipt"] = crate::api::receipt_json(&r, rh);
-                        let sent = self.store.sent(crate::store::BY_TX, &id, usize::MAX);
-                        let row = |x: &(u64, u32, Address, Address, u64)| serde_json::json!({"from": hex::encode(x.2), "to": hex::encode(x.3), "amount": x.4});
-                        // in the order they were made; null if this node was not looking then
-                        v["receipt"]["sent"] = (h >= self.store.sent_from())
-                            .then(|| sent.iter().rev().map(row).collect::<Vec<_>>())
-                            .into();
-                    }
-                    ok_json(v)
-                }
-                None if self.mempool.contains(&id) => {
-                    let mut v = tx_json(self.mempool.get(&id).expect("just seen"));
+            // the others are answered by the readers (`handle`)
+            ApiReq::TxById(id) => match self.mempool.get(&id) {
+                Some(t) => {
+                    let mut v = tx_json(t);
                     v["pending"] = serde_json::json!(true);
                     ok_json(v)
                 }
-                None if !self.store.role.indexes() => err(
-                    404,
-                    "transaction lookup is not enabled on this node (--role validator); ask an RPC node",
-                ),
                 None => err(404, "no transaction with that id"),
             },
             ApiReq::Search(q) => {
+                if q.len() == 64
+                    && hex::decode(&q).is_ok()
+                    && let Err(why) = read_address(&q)
+                {
+                    return err(400, why);
+                }
+                let q = q.to_ascii_lowercase();
                 let hit =
                     |kind: &str, id: String| ok_json(serde_json::json!({"kind": kind, "id": id}));
                 if let Ok(h) = q.parse::<u64>() {
@@ -3261,10 +3188,6 @@ impl Node {
                     ),
                 }
             }
-            ApiReq::Block(h) => match self.chain.block_full(h as usize) {
-                Some(b) => ok_json(block_full(&b)),
-                None => err(404, "no such block"),
-            },
             ApiReq::Validators => {
                 let s = &self.chain.state;
                 let window = 1000usize;
@@ -3315,57 +3238,6 @@ impl Node {
                     serde_json::json!({"height": self.chain.height(), "total_stake": total, "validators": list, "unbonding": ub, "unbonding_entries": s.unbonding.len(), "delegations": dl, "recent_window": window.min(self.chain.blocks.len().saturating_sub(1))}),
                 )
             }
-            ApiReq::AccountTxs(a) => {
-                if !self.store.role.indexes() {
-                    return err(
-                        404,
-                        "account history is not enabled on this node (--role validator); ask an RPC node",
-                    );
-                }
-                let out: Vec<_> = self
-                    .store
-                    .addr_txs(&a, API_LIST_MAX)
-                    .into_iter()
-                    .filter_map(|(h, i)| {
-                        let b = self.chain.blocks.get(h as usize)?;
-                        Some(tx_row(&b, b.txs.get(i as usize)?))
-                    })
-                    .collect();
-                ok_json(serde_json::json!(out))
-            }
-            ApiReq::Sent(a) => {
-                if !self.store.role.indexes() {
-                    return err(
-                        404,
-                        "account history is not enabled on this node (--role validator); ask an RPC node",
-                    );
-                }
-                let rows = self
-                    .store
-                    .sent(crate::store::BY_HOLDER, &a, TOKEN_MOVES_MAX);
-                let rows: Vec<_> = (rows.into_iter())
-                    .filter_map(|(h, i, from, to, amount)| {
-                        let b = self.chain.blocks.get(h as usize)?;
-                        Some(serde_json::json!({
-                            "tx": hex::encode(b.txs.get(i as usize)?.id()), "height": h, "time": b.header.time,
-                            "from": hex::encode(from), "to": hex::encode(to), "amount": amount,
-                        }))
-                    })
-                    .collect();
-                ok_json(serde_json::json!({"from_block": self.store.sent_from(), "payments": rows}))
-            }
-            ApiReq::RecentTxs { limit } => {
-                let out: Vec<_> = self
-                    .store
-                    .recent_txs(limit.clamp(1, API_LIST_MAX))
-                    .into_iter()
-                    .filter_map(|(h, i)| {
-                        let b = self.chain.blocks.get(h as usize)?;
-                        Some(tx_row(&b, b.txs.get(i as usize)?))
-                    })
-                    .collect();
-                ok_json(serde_json::json!(out))
-            }
             ApiReq::Account(a) => {
                 let price = self.price_now();
                 let s = &self.chain.state;
@@ -3373,6 +3245,8 @@ impl Node {
                 let v = s.validators.get(&a);
                 ok_json(serde_json::json!({
                     "address": hex::encode(a),
+                    // the same with capitals that show a typing mistake
+                    "address_checked": with_check(&a),
                     "balance": acct.balance,
                     "nonce": acct.nonce,
                     "stake": v.map(|v| v.stake).unwrap_or(0),
@@ -3452,7 +3326,12 @@ impl Node {
             ApiReq::View { .. }
             | ApiReq::Token { .. }
             | ApiReq::Tokens(_)
-            | ApiReq::TokenMoves { .. } => err(503, "answered by the view workers"),
+            | ApiReq::TokenMoves { .. }
+            | ApiReq::Blocks { .. }
+            | ApiReq::Block(_)
+            | ApiReq::AccountTxs(_)
+            | ApiReq::Sent(_)
+            | ApiReq::RecentTxs { .. } => err(503, "answered by other threads"),
             ApiReq::Tx(tx) => match self.admit_tx(tx, None) {
                 Ok(m) => ok_json(serde_json::json!({"ok": true, "message": m})),
                 Err(w) => err(400, &w),
@@ -4474,7 +4353,7 @@ pub fn run(dir: &Path, mut o: NodeOpts) {
         .external
         .clone()
         .or_else(|| Some(o.listen.clone()))
-        .filter(|a| valid_peer_addr(a));
+        .filter(|a| valid(a).is_some());
     println!(
         "[{}] qchain {} node up  addr={}  chain_id={}  height={}  validator={}  advertise={}  http={}",
         o.key,
@@ -4494,97 +4373,25 @@ pub fn run(dir: &Path, mut o: NodeOpts) {
         crate::store::Store::db_cache_bytes() >> 20
     );
 
-    let mut known = BTreeSet::new();
-    for a in fs::read_to_string(data.join("peers.txt"))
-        .unwrap_or_default()
-        .lines()
-        .chain(o.seeds.iter().map(|s| s.as_str()))
-    {
-        if valid_peer_addr(a.trim()) {
-            known.insert(a.trim().to_string());
-        }
-    }
-    let (evtx, evrx) = channel::<Ev>();
-    let net = Arc::new(Net {
-        id: Mutex::new(if hold.is_some() {
-            Arc::new(Keypair::generate())
-        } else {
-            key.clone()
-        }),
-        chain_id: g.chain_id,
-        ev: evtx.clone(),
-        connected: Mutex::new(HashSet::new()),
-        dialing: Mutex::new(HashSet::new()),
-        seeds: known.iter().cloned().collect(),
-        self_addrs: Mutex::new(advertise.iter().cloned().collect()),
-        banned: Mutex::new(HashMap::new()),
-        inbound: AtomicUsize::new(0),
-        inbound_by_ip: Mutex::new(HashMap::new()),
-        hs_limiter: Mutex::new(HsLimiter::default()),
-        handshakes: AtomicUsize::new(0),
-    });
-
+    let limits = net::limits(net::files());
+    let peers_txt = data.join("peers.txt");
+    let known = fs::read_to_string(&peers_txt).unwrap_or_default();
+    let book = Book::new(&o.seeds, advertise.as_deref(), &known, Instant::now());
+    let (door, inbox) = inbox::<Ev>();
+    let id = if hold.is_some() {
+        Arc::new(Keypair::generate())
+    } else {
+        key.clone()
+    };
+    let net = Net::new(id, g.chain_id, door.clone(), book, peers_txt, limits);
     let listener = TcpListener::bind(&o.listen)
         .unwrap_or_else(|e| port_taken("--listen", &o.listen, e.to_string()));
-    {
-        let net = net.clone();
-        thread::spawn(move || {
-            for s in listener.incoming().flatten() {
-                // reserve the slot HERE, before spawning: counting inside the new thread let a burst
-                // of connections all pass the check before any of them was counted
-                if net.inbound.fetch_add(1, Ordering::Relaxed) >= MAX_INBOUND {
-                    net.inbound.fetch_sub(1, Ordering::Relaxed);
-                    continue; // full: drop the socket
-                }
-                let ip = s.peer_addr().map(|a| crate::api::limit_key(a.ip())).ok();
-                if !ip.is_some_and(|ip| net.hs_limiter.lock().unwrap().allow(ip, Instant::now())) {
-                    net.inbound.fetch_sub(1, Ordering::Relaxed);
-                    continue; // too many handshakes from this address lately
-                }
-                let admitted = ip.is_some_and(|ip| {
-                    if ip.is_loopback() {
-                        return true; // local tools and local test networks; not reachable remotely
-                    }
-                    let mut m = net.inbound_by_ip.lock().unwrap();
-                    let n = m.entry(ip).or_insert(0);
-                    if *n >= MAX_INBOUND_PER_IP {
-                        false
-                    } else {
-                        *n += 1;
-                        true
-                    }
-                });
-                if !admitted {
-                    net.inbound.fetch_sub(1, Ordering::Relaxed);
-                    continue;
-                }
-                let ip = ip.unwrap();
-                let net = net.clone();
-                thread::spawn(move || {
-                    run_conn(s, None, net.clone());
-                    net.inbound.fetch_sub(1, Ordering::Relaxed);
-                    if ip.is_loopback() {
-                        return;
-                    }
-                    let mut m = net.inbound_by_ip.lock().unwrap();
-                    if let Some(n) = m.get_mut(&ip) {
-                        *n -= 1;
-                        if *n == 0 {
-                            m.remove(&ip);
-                        }
-                    }
-                });
-            }
-        });
-    }
+    net.listen(listener);
     if let Some(h) = &o.http {
-        crate::api::serve(h, evtx.clone());
+        crate::api::serve(h, limits.http, door.clone());
     }
-
-    // seeds + remembered peers
-    for a in &known {
-        net.ensure_dialer(a.clone());
-    }
+    drop(door);
+    net.dial();
 
     let chain_tip_votes: BTreeMap<Address, Vote> = chain
         .tip()
@@ -4603,6 +4410,13 @@ pub fn run(dir: &Path, mut o: NodeOpts) {
         key,
         net,
         views: start_view_workers(),
+        reads: start_readers(),
+        summaries: Arc::default(),
+        times: {
+            let n = chain.blocks.len();
+            let l = chain.blocks.range(n.saturating_sub(TIMES).max(1), n);
+            l.iter().map(|b| b.header.time).collect()
+        },
         advertise,
         chain,
         genesis_bytes,
@@ -4617,7 +4431,7 @@ pub fn run(dir: &Path, mut o: NodeOpts) {
         idle_block: Duration::from_millis(o.idle_block_ms.max(o.block_time_ms)),
         peers: HashMap::new(),
         kick: RefCell::new(vec![]),
-        known_peers: known,
+        asked_for_peers: (Instant::now(), 0),
         mempool: Pool::new(o.mempool),
         passed: HashSet::new(),
         some: HashMap::new(),
@@ -4665,10 +4479,11 @@ pub fn run(dir: &Path, mut o: NodeOpts) {
     };
     n.new_height(true);
     loop {
-        match evrx.recv_timeout(Duration::from_millis(100)) {
-            Ok(ev) => n.handle(ev),
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => break,
+        match inbox.next(Duration::from_millis(100)) {
+            // what the message took of its sender's share is given back when it has been dealt with
+            Ok((ev, _ticket)) => n.handle(ev),
+            Err(Nothing::Yet) => {}
+            Err(Nothing::Ever) => break,
         }
         n.tick();
     }
@@ -4679,30 +4494,6 @@ mod relay_fee_tests {
     use super::*;
     use crate::crypto::Keypair;
 
-    #[test]
-    fn handshake_rate_limit_per_ip() {
-        let mut l = HsLimiter::default();
-        let t0 = Instant::now();
-        let a: std::net::IpAddr = "203.0.113.7".parse().unwrap();
-        let b: std::net::IpAddr = "203.0.113.8".parse().unwrap();
-        let burst = HS_BURST as usize;
-        for _ in 0..burst {
-            assert!(l.allow(a, t0));
-        }
-        assert!(!l.allow(a, t0), "burst exhausted");
-        assert!(l.allow(b, t0), "another address is not affected");
-        assert!(
-            l.allow(a, t0 + HS_REFILL),
-            "one more after one refill period"
-        );
-        assert!(!l.allow(a, t0 + HS_REFILL));
-        let lo: std::net::IpAddr = "127.0.0.1".parse().unwrap();
-        for _ in 0..1000 {
-            assert!(l.allow(lo, t0), "loopback exempt");
-        }
-    }
-
-    /// Regression: GetBlocks { from: u64::MAX } from any peer crashed the node (overflow check).
     #[test]
     fn sync_range_is_safe_for_any_peer_value() {
         for from in [
@@ -4718,14 +4509,20 @@ mod relay_fee_tests {
             u64::MAX,
         ] {
             for have in [0usize, 1, 2, 50, 202, 1_000] {
-                if let Some((s, e)) = sync_range(from, have) {
+                if let Some((s, e)) = crate::reads::sync_range(from, have) {
                     assert!(1 <= s && s < e && e <= have && e - s <= SYNC_BATCH + 1);
                 }
             }
         }
-        assert_eq!(sync_range(1, 1_000), Some((1, SYNC_BATCH + 2)));
-        assert_eq!(sync_range(0, 1_000), Some((1, SYNC_BATCH + 2)));
-        assert_eq!(sync_range(u64::MAX, 1_000), None);
+        assert_eq!(
+            crate::reads::sync_range(1, 1_000),
+            Some((1, SYNC_BATCH + 2))
+        );
+        assert_eq!(
+            crate::reads::sync_range(0, 1_000),
+            Some((1, SYNC_BATCH + 2))
+        );
+        assert_eq!(crate::reads::sync_range(u64::MAX, 1_000), None);
     }
 
     /// Review finding R2: a sync reply of busy blocks must fit one frame, and the receiver's loop
@@ -4791,6 +4588,9 @@ mod relay_fee_tests {
         let v = sync_reply(&big, 1).unwrap();
         assert_eq!(v.len(), 2);
         assert!(crate::codec::to_vec(&Msg::Blocks(v)).unwrap().len() <= 16 << 20);
+        // and of larger ones no more than 2 MiB, which is what a node keeps for a peer that asks and does not read
+        let some = log((0..100).map(|h| block(h, 100_000)).collect());
+        assert_eq!(sync_reply(&some, 1).unwrap().len(), 20);
         // light blocks still come SYNC_BATCH + 1 at a time
         let light = log((0..1_000).map(|h| block(h, 100)).collect());
         assert_eq!(sync_reply(&light, 1).unwrap().len(), SYNC_BATCH + 1);

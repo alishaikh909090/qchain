@@ -34,33 +34,34 @@ pub fn heap_bytes(b: &Block) -> usize {
     std::mem::size_of::<Block>() + enc + 64 * allocs
 }
 
-pub struct BlockLog {
-    genesis: Block,
+/// The blocks as they are now, for another thread: taken in no time, and what is not in memory is read from the disk by whoever asks (`reads`).
+#[derive(Clone)]
+pub struct BlockView {
+    genesis: Arc<Block>,
     /// Height of `mem[0]` (at least 1 once any block was pushed).
     base: usize,
-    mem: VecDeque<Block>,
+    mem: imbl::Vector<Arc<Block>>,
+    /// The block log, and how many heights (1..=n) it holds.
+    disk: Option<(Arc<dyn BlockReader>, usize)>,
+}
+
+pub struct BlockLog {
+    v: BlockView,
     /// `heap_bytes` of each block in `mem` when it was pushed, and their sum.
     sizes: VecDeque<usize>,
     held: usize,
     /// Most bytes of blocks after genesis kept in memory; 0 = no limit (everything stays).
     budget: usize,
-    /// The block log, and how many heights (1..=n) it holds.
-    disk: Option<(Arc<dyn BlockReader>, usize)>,
 }
 
-impl BlockLog {
-    pub fn new(genesis: Block) -> BlockLog {
-        BlockLog {
-            genesis,
-            base: 1,
-            mem: VecDeque::new(),
-            sizes: VecDeque::new(),
-            held: 0,
-            budget: 0,
-            disk: None,
-        }
+impl std::ops::Deref for BlockLog {
+    type Target = BlockView;
+    fn deref(&self) -> &BlockView {
+        &self.v
     }
+}
 
+impl BlockView {
     /// Number of heights, genesis included (tip height + 1).
     pub fn len(&self) -> usize {
         self.base + self.mem.len()
@@ -75,46 +76,35 @@ impl BlockLog {
         self.mem.back().unwrap_or(&self.genesis)
     }
 
-    pub fn push(&mut self, b: Block) {
-        if self.mem.is_empty() {
-            self.base = b.header.height as usize;
-        }
-        let n = if self.budget > 0 { heap_bytes(&b) } else { 0 };
-        self.sizes.push_back(n);
-        self.held += n;
-        self.mem.push_back(b);
-    }
-
-    /// The block at height `h` if it is in memory.
-    pub fn get_ref(&self, h: usize) -> Option<&Block> {
+    fn in_mem(&self, h: usize) -> Option<&Arc<Block>> {
         if h == 0 {
             return Some(&self.genesis);
         }
         h.checked_sub(self.base).and_then(|i| self.mem.get(i))
     }
 
-    /// Drop block `h`'s own votes (once the next block's `last_commit` carries its certificate)
-    /// and count its smaller size against the budget. Votes are most of an idle block's bytes.
-    pub fn drop_votes(&mut self, h: usize) {
-        let Some(i) = h.checked_sub(self.base) else {
-            return;
-        };
-        if let Some(b) = self.mem.get_mut(i) {
-            b.votes = vec![];
-            if self.budget > 0 {
-                let n = heap_bytes(b);
-                let old = std::mem::replace(&mut self.sizes[i], n);
-                self.held = self.held - old + n;
-            }
-        }
+    /// The block at height `h` if it is in memory.
+    pub fn get_ref(&self, h: usize) -> Option<&Block> {
+        self.in_mem(h).map(|b| &**b)
     }
 
     /// The block at height `h`, from memory or, if it was evicted, from the block log.
-    pub fn get(&self, h: usize) -> Option<Block> {
-        if let Some(b) = self.get_ref(h) {
+    pub fn get(&self, h: usize) -> Option<Arc<Block>> {
+        if let Some(b) = self.in_mem(h) {
             return Some(b.clone());
         }
-        self.read_range(h, h + 1).ok()?.pop()
+        self.read_range(h, h + 1).ok()?.pop().map(Arc::new)
+    }
+
+    /// `get`, with the certificate of the block: of all but the newest it is in the next one.
+    pub fn full(&self, h: usize) -> Option<Block> {
+        let mut b = (*self.get(h)?).clone();
+        if h >= 1
+            && let Some(next) = self.get(h + 1)
+        {
+            b.votes = next.last_commit.clone();
+        }
+        Some(b)
     }
 
     /// Blocks `start..end` (heights), in order; stops early at the tip.
@@ -125,7 +115,7 @@ impl BlockLog {
         }
         let mut out = vec![];
         if start == 0 {
-            out.push(self.genesis.clone());
+            out.push((*self.genesis).clone());
         }
         // heights below the memory window come from disk, in one sequential read
         let (disk_lo, disk_hi) = (start.max(1), end.min(self.base));
@@ -146,35 +136,9 @@ impl BlockLog {
 
     /// The newest blocks in memory, newest first (the explorer's lists use these).
     pub fn recent(&self) -> impl Iterator<Item = &Block> {
-        self.mem.iter().rev().chain(std::iter::once(&self.genesis))
-    }
-
-    /// Read heights the memory no longer holds from `reader`, which holds heights 1..=`on_disk`;
-    /// `budget` = most bytes of blocks after genesis kept in memory (0 = no limit).
-    pub fn attach_disk(&mut self, reader: Arc<dyn BlockReader>, on_disk: usize, budget: usize) {
-        self.disk = Some((reader, on_disk));
-        self.budget = budget;
-        // blocks pushed before the budget was set were not measured
-        self.sizes = self.mem.iter().map(heap_bytes).collect();
-        self.held = self.sizes.iter().sum();
-        self.prune();
-    }
-
-    /// Height `h` is now in the block log.
-    pub fn note_written(&mut self, h: usize) {
-        if let Some((_, n)) = &mut self.disk
-            && h == *n + 1
-        {
-            *n = h;
-        }
-        self.prune();
-    }
-
-    /// The block log was cut back to heights 1..=n.
-    pub fn truncate_disk(&mut self, n: usize) {
-        if let Some((_, on)) = &mut self.disk {
-            *on = (*on).min(n);
-        }
+        (self.mem.iter().rev())
+            .chain(std::iter::once(&self.genesis))
+            .map(|b| &**b)
     }
 
     /// Heights in the block log (they are 1..=this).
@@ -185,25 +149,6 @@ impl BlockLog {
     /// Blocks after genesis now held in memory (for tests and the status page).
     pub fn in_memory(&self) -> usize {
         self.mem.len()
-    }
-
-    /// Estimated heap bytes of the blocks after genesis held in memory (0 when there is no budget).
-    pub fn bytes_in_memory(&self) -> usize {
-        self.held
-    }
-
-    /// Drop the oldest blocks from memory, once they are on disk, until the rest fit the budget.
-    /// The tip and the block before it always stay (consensus reads both): at most two maximum-size
-    /// blocks (2 x 8 MiB) above the budget.
-    fn prune(&mut self) {
-        if self.budget == 0 {
-            return;
-        }
-        while self.mem.len() > 2 && self.held > self.budget && self.base <= self.on_disk() {
-            self.mem.pop_front();
-            self.held -= self.sizes.pop_front().unwrap_or(0);
-            self.base += 1;
-        }
     }
 
     fn read_range(&self, start: usize, end: usize) -> std::io::Result<Vec<Block>> {
@@ -221,6 +166,99 @@ impl BlockLog {
             return Err(bad("block log returned other heights"));
         }
         Ok(v)
+    }
+}
+
+impl BlockLog {
+    pub fn new(genesis: Block) -> BlockLog {
+        BlockLog {
+            v: BlockView {
+                genesis: Arc::new(genesis),
+                base: 1,
+                mem: imbl::Vector::new(),
+                disk: None,
+            },
+            sizes: VecDeque::new(),
+            held: 0,
+            budget: 0,
+        }
+    }
+
+    pub fn view(&self) -> BlockView {
+        self.v.clone()
+    }
+
+    pub fn push(&mut self, b: Block) {
+        if self.v.mem.is_empty() {
+            self.v.base = b.header.height as usize;
+        }
+        let n = if self.budget > 0 { heap_bytes(&b) } else { 0 };
+        self.sizes.push_back(n);
+        self.held += n;
+        self.v.mem.push_back(Arc::new(b));
+    }
+
+    /// Drop block `h`'s own votes (once the next block's `last_commit` carries its certificate)
+    /// and count its smaller size against the budget. Votes are most of an idle block's bytes.
+    pub fn drop_votes(&mut self, h: usize) {
+        let Some(i) = h.checked_sub(self.base) else {
+            return;
+        };
+        if let Some(b) = self.v.mem.get_mut(i) {
+            Arc::make_mut(b).votes = vec![];
+            if self.budget > 0 {
+                let n = heap_bytes(b);
+                let old = std::mem::replace(&mut self.sizes[i], n);
+                self.held = self.held - old + n;
+            }
+        }
+    }
+
+    /// Read heights the memory no longer holds from `reader`, which holds heights 1..=`on_disk`;
+    /// `budget` = most bytes of blocks after genesis kept in memory (0 = no limit).
+    pub fn attach_disk(&mut self, reader: Arc<dyn BlockReader>, on_disk: usize, budget: usize) {
+        self.v.disk = Some((reader, on_disk));
+        self.budget = budget;
+        // blocks pushed before the budget was set were not measured
+        self.sizes = self.mem.iter().map(|b| heap_bytes(b)).collect();
+        self.held = self.sizes.iter().sum();
+        self.prune();
+    }
+
+    /// Height `h` is now in the block log.
+    pub fn note_written(&mut self, h: usize) {
+        if let Some((_, n)) = &mut self.v.disk
+            && h == *n + 1
+        {
+            *n = h;
+        }
+        self.prune();
+    }
+
+    /// The block log was cut back to heights 1..=n.
+    pub fn truncate_disk(&mut self, n: usize) {
+        if let Some((_, on)) = &mut self.v.disk {
+            *on = (*on).min(n);
+        }
+    }
+
+    /// Estimated heap bytes of the blocks after genesis held in memory (0 when there is no budget).
+    pub fn bytes_in_memory(&self) -> usize {
+        self.held
+    }
+
+    /// Drop the oldest blocks from memory, once they are on disk, until the rest fit the budget.
+    /// The tip and the block before it always stay (consensus reads both): at most two maximum-size
+    /// blocks (2 x 8 MiB) above the budget.
+    fn prune(&mut self) {
+        if self.budget == 0 {
+            return;
+        }
+        while self.mem.len() > 2 && self.held > self.budget && self.base <= self.on_disk() {
+            self.v.mem.pop_front();
+            self.held -= self.sizes.pop_front().unwrap_or(0);
+            self.v.base += 1;
+        }
     }
 }
 

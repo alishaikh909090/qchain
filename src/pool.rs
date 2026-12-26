@@ -3,12 +3,24 @@
 //!
 //! What a transaction pays is compared as a **price**: its fee in thousandths of the lowest fee it could have. So a
 //! payment and a call of a contract that both pay just enough are equal, however much gas the call buys.
-use crate::chain::{Tx, contract_load, free_of_charge};
+use crate::chain::{Tx, TxKind, contract_load, free_of_charge};
 use crate::crypto::{Address, Hash};
 use crate::rules::Rules;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 use std::time::{Duration, Instant};
+
+/// A transaction takes a place for every 8 KB it has. A payment has 3.4 or 5.4 KB, one with a new contract up to 70: with one place for each, 10,000 of those
+/// that pay just enough were 700 MB in every node (AUDIT_PREP F74).
+const PLACE: usize = 8 << 10;
+pub fn places(tx: &Tx) -> usize {
+    let evidence = match &tx.body.kind {
+        TxKind::Evidence(_) | TxKind::ProposalEvidence(_) => 2 * 3309,
+        _ => 0,
+    };
+    let rest = tx.sig.len() + tx.pk.as_ref().map_or(0, |k| k.len()) + 300;
+    (contract_load(tx).1 + evidence + rest).div_ceil(PLACE)
+}
 
 /// The price of a transaction that pays just enough.
 pub const PLAIN: u64 = 1000;
@@ -51,7 +63,9 @@ struct Row {
 }
 
 pub struct Pool {
+    /// places there are, and places taken
     max: usize,
+    taken: usize,
     txs: HashMap<Hash, Pending>,
     rows: HashMap<Address, Row>,
     seq: u64,
@@ -71,6 +85,7 @@ impl Pool {
     pub fn new(max: usize) -> Pool {
         Pool {
             max,
+            taken: 0,
             txs: HashMap::new(),
             rows: HashMap::new(),
             seq: 0,
@@ -130,6 +145,7 @@ impl Pool {
         });
         (row.nonce, row.balance) = (nonce, balance);
         row.txs.insert(n, id);
+        self.taken += places(&tx);
         let seq = self.seq;
         self.seq += 1;
         let came = Instant::now();
@@ -154,6 +170,7 @@ impl Pool {
         let Some(p) = self.txs.remove(id) else {
             return;
         };
+        self.taken -= places(&p.tx);
         let a = p.tx.sender();
         if let Some(r) = self.rows.get_mut(&a) {
             r.txs.remove(&p.tx.body.nonce);
@@ -227,7 +244,7 @@ impl Pool {
     /// The worth of the next one to go, if there are too many and it is known: what pays no more is turned away at once.
     pub fn least(&self) -> Option<u64> {
         let l = self.cheapest.last().map(|c| c.0);
-        l.filter(|_| self.txs.len() >= self.max)
+        l.filter(|_| self.taken >= self.max)
     }
 
     /// Make room for a transaction with this price, if there are too many. The one worth least goes, and of one sender the last
@@ -240,9 +257,15 @@ impl Pool {
         balance: u64,
     ) -> Result<Vec<Hash>, u64> {
         let (a, n) = (tx.sender(), tx.body.nonce);
-        if self.txs.len() < self.max || self.at(&a, n).is_some() {
+        // one in the place of another with the same nonce needs only what it is larger
+        let mut need = places(tx);
+        if let Some((old, _)) = self.at(&a, n) {
+            need = need.saturating_sub(places(&self.txs[&old].tx));
+        }
+        if need == 0 || self.taken + need <= self.max {
             return Ok(vec![]);
         }
+        let old = self.at(&a, n).map(|x| x.0);
         let mut worth = if tx.body.cost().is_some_and(|c| c <= balance) {
             price
         } else {
@@ -265,13 +288,15 @@ impl Pool {
                 worth = 0;
             }
         }
-        if self.cheapest.is_empty() {
+        // each takes at least one place, so more than this many need not go
+        let most = self.taken + need - self.max;
+        if self.cheapest.len() < most.min(self.txs.len()) {
             let mut l: Vec<(u64, Reverse<usize>, Reverse<u64>, Hash)> = vec![];
             for a in self.rows.keys() {
                 let row = self.worths(a).into_iter().enumerate();
                 l.extend(row.map(|(i, (w, id))| (w, Reverse(i), Reverse(self.txs[&id].seq), id)));
             }
-            let k = self.look.min(l.len());
+            let k = self.look.max(most).min(l.len());
             if k < l.len() {
                 l.select_nth_unstable(k);
                 l.truncate(k);
@@ -279,18 +304,33 @@ impl Pool {
             l.sort_unstable_by(|a, b| b.cmp(a));
             self.cheapest = l.into_iter().map(|(w, _, _, id)| (w, id)).collect();
         }
-        match self.cheapest.last() {
-            Some((least, id)) if *least < worth => {
-                let id = *id;
-                let mut rest = std::mem::take(&mut self.cheapest);
-                rest.pop();
-                self.remove(&id);
-                self.cheapest = rest;
-                Ok(vec![id])
+        // all that have to go, or none
+        let (mut free, mut go) = (0, 0);
+        for (w, id) in self.cheapest.iter().rev() {
+            if free >= most {
+                break;
             }
-            Some((least, _)) => Err(*least),
-            None => Err(0),
+            if *w >= worth {
+                return Err(*w);
+            }
+            go += 1;
+            if Some(*id) != old {
+                free += places(&self.txs[id].tx);
+            }
         }
+        if free < most {
+            return Err(0);
+        }
+        let mut rest = std::mem::take(&mut self.cheapest);
+        let gone: Vec<Hash> = (rest.split_off(rest.len() - go).into_iter().rev())
+            .map(|x| x.1)
+            .filter(|id| Some(*id) != old)
+            .collect();
+        for id in &gone {
+            self.remove(id);
+        }
+        self.cheapest = rest;
+        Ok(gone)
     }
 
     /// The transactions for a block, at most `n`: the best paid first, and of equal ones each sender's first before anybody's second,
@@ -385,6 +425,8 @@ mod tests {
     /// The parts agree with each other.
     fn check(p: &Pool) {
         assert_eq!(p.rows.values().map(|r| r.txs.len()).sum::<usize>(), p.len());
+        let taken: usize = p.txs.values().map(|x| places(&x.tx)).sum();
+        assert_eq!(taken, p.taken);
         for (a, r) in &p.rows {
             assert!(!r.txs.is_empty());
             for (n, id) in &r.txs {
@@ -666,7 +708,15 @@ mod tests {
                         }
                     }
                     _ => {
-                        let t = tx(a, nonce + die(6), 1 + die(8), die(9));
+                        let mut t = tx(a, nonce + die(6), 1 + die(8), die(9));
+                        if die(10) == 0 {
+                            t.body.kind = TxKind::Deploy {
+                                code: vec![0; die(65_000) as usize],
+                                input: vec![],
+                                gas: 1,
+                                admin: None,
+                            };
+                        }
                         if p.at(&t.sender(), t.body.nonce)
                             .is_some_and(|o| o.1 >= price(&t, rules(3)))
                         {
@@ -682,26 +732,71 @@ mod tests {
                         }
                         let before: Vec<(u64, Hash)> =
                             p.rows.keys().flat_map(|a| p.worths(a)).collect();
+                        let sizes: HashMap<Hash, usize> =
+                            p.iter().map(|(i, t)| (*i, places(t))).collect();
                         let got = p.make_room(&t, r, nonce, balance);
                         assert_eq!(got, again.make_room(&t, r, nonce, balance));
+                        let (id, need) = (t.id(), places(&t));
+                        let old = p.at(&t.sender(), t.body.nonce).map(|o| o.0);
                         let Ok(gone) = got else {
-                            assert!(p.len() >= max);
+                            assert!(p.taken + need > max);
+                            assert_eq!(p.len(), before.len(), "all or nothing");
                             continue;
                         };
-                        let id = t.id();
                         p.insert(t, r, nonce, balance);
+                        assert!(p.taken <= max);
                         let worth = p.worths(&[a; 32]).iter().find(|w| w.1 == id).unwrap().0;
-                        for g in gone {
-                            let least = before.iter().min().unwrap().0;
-                            let w = before.iter().find(|b| b.1 == g).unwrap().0;
-                            assert!(w == least && w < worth, "{w} {least} {worth}");
+                        let w = |g: &Hash| before.iter().find(|b| b.1 == *g).unwrap().0;
+                        let most = gone.iter().map(w).max();
+                        for (w, i) in &before {
+                            let stays = !gone.contains(i) && Some(*i) != old;
+                            assert!(!stays || most.is_none_or(|m| m <= *w));
+                        }
+                        assert!(most.is_none_or(|m| m < worth));
+                        // not one more than had to go
+                        if let Some(last) = gone.last() {
+                            assert!(p.taken + sizes[last] > max, "{} of {max}", p.taken);
                         }
                     }
                 }
                 check(&p);
-                assert!(p.len() <= max);
+                assert!(p.taken <= max);
             }
         }
+    }
+
+    /// 10,000 contracts of 64 KB would be 700 MB: they take as many places as they have room.
+    #[test]
+    fn large_ones_take_more_places() {
+        let deploy = |from, fee, len| {
+            let mut t = tx(from, 0, fee, 0);
+            t.body.kind = TxKind::Deploy {
+                code: vec![0; len],
+                input: vec![],
+                gas: 1,
+                admin: None,
+            };
+            t.sig = vec![0; 3309];
+            t.pk = Some(vec![0; 1952]);
+            t
+        };
+        assert_eq!(places(&deploy(1, 1, 0)), 1);
+        assert_eq!(places(&deploy(1, 1, 64 << 10)), 9);
+        let mut p = Pool::new(20);
+        assert!(put(&mut p, deploy(1, 1, 64 << 10), 0, 100));
+        assert!(put(&mut p, deploy(2, 3, 64 << 10), 0, 100));
+        assert!(!put(&mut p, deploy(3, 1, 64 << 10), 0, 100));
+        assert!(put(&mut p, tx(4, 0, 1, 0), 0, 100));
+        assert!(put(&mut p, tx(5, 0, 1, 0), 0, 100));
+        // a large one that pays more: the small and the large one that pay least go, no more
+        assert!(put(&mut p, deploy(6, 2, 64 << 10), 0, 100));
+        let left = who(&p.choose(9, 20, |_| true));
+        assert!(left.contains(&(6, 0)) && left.contains(&(2, 0)) && !left.contains(&(1, 0)));
+        // one for which two that pay more would have to go does not get in, and nobody goes for it
+        let n = p.len();
+        assert!(!put(&mut p, deploy(7, 3, 64 << 10), 0, 100) || p.len() <= n);
+        // in the place of its own with the same nonce it needs only the difference
+        assert!(put(&mut p, deploy(2, 9, 60 << 10), 0, 100));
     }
 
     /// How long it takes when 10,000 wait and each new one pays a little more: `cargo test --release pool_speed -- --ignored --nocapture`

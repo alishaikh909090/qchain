@@ -8,6 +8,8 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
+# no memory dumps: the key would be in them
+LimitCORE=0
 Type=simple
 User=qchain
 Group=qchain

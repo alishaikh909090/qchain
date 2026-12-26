@@ -213,18 +213,20 @@ const pages = {
     const [acc, txs, con, ask, held, mv, its, paid, key] = await Promise.all([api('/api/account/' + at), api('/api/account/' + at + '/txs'), or('/api/contract/' + at),
       or('/api/token/' + at), or('/api/account/' + at + '/tokens'), or('/api/account/' + at + '/token-transfers'), or('/api/token/' + at + '/transfers'), or('/api/account/' + at + '/contract-payments'), keyOf(a)]);
     const safe = con && MULTISIG.includes(con.code_hash) && await api('/api/view', {method: 'POST', body: JSON.stringify({contract: a, method: 'owners_of'})}).then((r) => (r.ok ? r.return : null)).catch(() => null);
-    const tok = con && ask && (ask.token.standard || (ask.token.name && ask.token.supply)) ? ask.token : null, own = tok && its;
+    const tok = con && con.known?.name !== 'collection' && ask && (ask.token.standard || (ask.token.name && ask.token.supply)) ? ask.token : null, own = tok && its;
+    const kind = con && con.known ? con.known.name : '', pool = kind === 'exchange' && await poolOf(a).catch(() => null), coll = kind === 'collection' && await collOf(a).catch(() => null);
+    const shown = acc.address_checked && acc.address_checked.toLowerCase() === a ? acc.address_checked : a; // with the capitals that show a typing mistake
     const given = acc.delegations.reduce((x, d) => x + d.amount, 0), back = acc.unbonding.reduce((x, u) => x + u.amount, 0);
     const isVal = !!acc.validator_status;
     const all = acc.balance + acc.stake + given + back;
     const parts = [['Free to spend', acc.balance, 'var(--go)'], ['Own stake', acc.stake, '#1fa396'], ['Delegated', given, '#5aa9e6'], ['On their way back', back, '#a88bd8']].filter((x) => x[1]);
-    return {stage: `<div class="stage">${mark(a, 196, !!con)}<div class="grow"><h1>${names[a] ? esc(names[a]) : tok ? esc(tokenName(tok)) : safe ? 'Shared wallet' : con ? 'Contract' : 'Address'} ${isVal ? stateTag(acc.validator_status) : ''}</h1><p class="full mono">${esc(a)}${copyBtn(a)}</p>
-      ${tok ? `<p>${tok.symbol && tok.name ? esc(tok.name) + '. ' : ''}A token. Anyone can give a token any name: what counts is the address above.</p>` : con && !all ? '<p>It holds no coins.</p>' : `<div class="worth">${money(all)} <span class="muted">${coinWord(all)}</span></div>`}</div></div>`,
+    return {stage: `<div class="stage">${mark(a, 196, !!con)}<div class="grow"><h1>${names[a] ? esc(names[a]) : pool ? 'Pool' : coll ? esc(coll.name) : tok ? esc(tokenName(tok)) : safe ? 'Shared wallet' : con ? 'Contract' : 'Address'} ${isVal ? stateTag(acc.validator_status) : ''}</h1><p class="full mono">${esc(shown)}${copyBtn(shown)}</p>
+      ${pool ? `<p>${pool.sides.map(poolSide).join(' and ')}: anybody can change one into the other here.</p>` : coll ? `<p>${esc(coll.symbol)}. Things that exist once. Anyone can give a collection any name: what counts is the address above.</p>` : tok ? `<p>${tok.symbol && tok.name ? esc(tok.name) + '. ' : ''}A token. Anyone can give a token any name: what counts is the address above.</p>` : con && !all ? '<p>It holds no coins.</p>' : `<div class="worth">${money(all)} <span class="muted">${coinWord(all)}</span></div>`}</div></div>`,
     html: `${parts.length > 1 ? `<section class="panel"><header><h2>Where the coins are</h2></header><div class="what" aria-hidden="true">${parts.map(([, x, c]) => `<i style="flex:${x} 1 0;background:${c}"></i>`).join('')}</div><div class="parts">${parts.map(([k, x, c]) => `<div style="--c:${c}"><span>${k}</span><b>${money(x)}</b></div>`).join('')}</div>
       ${acc.delegations.length || acc.unbonding.length ? kv([
         acc.delegations.length && ['Delegated', acc.delegations.map((d) => `<div>${coins(d.amount)} to ${who(d.validator)}</div>`).join('')],
         acc.unbonding.length && ['On their way back', acc.unbonding.map((u) => `<div>${coins(u.amount)}, free ${u.release_ms ? until(u, 'release') : 'at block ' + blk(u.release)}</div>`).join('')]]) : ''}</section>` : ''}
-    ${tok ? tokenCard(tok) : ''}${safe ? safeCard(safe, con) : ''}
+    ${pool ? poolCard(pool, con) : ''}${coll ? collCard(coll, con) : ''}${tok ? tokenCard(tok, pool) : ''}${safe ? safeCard(safe, con) : ''}
     ${own && own.transfers.length ? `<section class="panel"><header><h2>${own.transfers.length >= 50 ? 'Latest 50 movements' : plural(own.transfers.length, 'movement')} of this token</h2></header>${moveTable(own.transfers, own.tokens)}</section>` : ''}
     ${held && held.tokens.some((t) => t.balance && t.balance !== '0') ? heldCard(held) : ''}
     ${mv && mv.transfers.length ? `<section class="panel"><header><h2>Tokens in and out</h2></header>${moveTable(mv.transfers, mv.tokens, a)}</section>` : ''}
@@ -262,7 +264,34 @@ function moveTable(list, known, me) {
 }
 /** A shared wallet (contracts/README.md, multisig): the number that must agree, then the owners. */
 const safeCard = (h, con) => { const l = h.slice(16).match(/.{64}/g) || [], need = parseInt(h.slice(0, 2), 16); return `<section class="panel"><header><h2>Shared wallet</h2></header>${kv([['Must agree', `${need} of ${plural(l.length, 'owner')}, before anything leaves it`], ['Owners', `<div class="signers">${l.map((x) => who(x)).join('')}</div>`], con.admin && ['Careful', `<span class="tag bad">Not safe</span> ${who(con.admin)} can replace its code and take everything.`]])}</section>`; };
-const tokenCard = (t) => `<section class="panel"><header><h2>Token</h2></header>${kv([
+/* ---------- pools and collections: two of the example contracts (contracts/README.md), known by their code ---------- */
+async function look(contract, method, input = '') {
+  const r = await api('/api/view', {method: 'POST', body: JSON.stringify({contract, method, input})});
+  if (!r.ok) throw new Error(r.error);
+  return r.return;
+}
+const leNum = (h) => BigInt('0x' + (h.match(/../g) || ['00']).reverse().join(''));
+const poolSide = (s) => s.token ? tokenLink(s.address, s.token) : 'coins';
+async function poolOf(a) {
+  const h = await look(a, 'pool'), n = h.slice(128).match(/.{16}/g).map(leNum), known = await tokensIn([0, 1].map((i) => ({token: h.slice(64 * i, 64 * i + 64)})).filter((x) => x.token !== NOBODY));
+  return {address: a, sides: [0, 1].map((i) => { const t = h.slice(64 * i, 64 * i + 64); return {address: t, token: t === NOBODY ? null : known[t] || {}, has: n[i]}; }), shares: n[2]};
+}
+const poolMuch = (s) => s.token ? `${units(s.has, s.token.decimals)} ${tokenLink(s.address, s.token)}` : inCoins(s.has);
+function poolCard(p, con) {
+  const [a, b] = p.sides, dec = (s) => s.token ? s.token.decimals || 0 : MONEY.decimals, r = (x, y) => Number((Number(y.has) / 10 ** dec(y) / (Number(x.has) / 10 ** dec(x))).toPrecision(5)).toLocaleString('en-US', {maximumFractionDigits: 9});
+  const one = (x, y) => `<div>1 ${x.token ? esc(tokenName(x.token)) : 'coin'} is about ${r(x, y)} ${y.token ? esc(tokenName(y.token)) : 'coins'}</div>`;
+  return `<section class="panel"><header><h2>What is in the pool</h2>${con.admin ? '' : `<a class="btn small" href="/wallet#pool-${esc(p.address)}">Open it in the wallet</a>`}</header>${kv([['One side', poolMuch(a)], ['Other side', poolMuch(b)], ['Price now', p.shares ? one(a, b) + one(b, a) : 'None. The pool is empty, and whoever fills it first sets the price.'], ['Fee', '0.3% of every swap stays in the pool, for those who filled it'], con.admin && ['Careful', `<span class="tag bad">Not safe</span> ${who(con.admin)} can replace its code and take everything.`]])}</section>`;
+}
+async function collOf(a) {
+  const [name, symbol, supply, made, most, owner] = await Promise.all(['name', 'symbol', 'total_supply', 'made', 'most', 'owner'].map((m) => look(a, m)));
+  const text = (h) => About.safe(new TextDecoder().decode(Uint8Array.from(h.match(/../g) || [], (x) => parseInt(x, 16)))), n = Number(leNum(made)), ids = Array.from({length: Math.min(n, 12)}, (_, i) => n - 1 - i);
+  const items = (await Promise.all(ids.map((id) => look(a, 'item', BigInt(id).toString(16).padStart(16, '0').match(/../g).reverse().join('')).then((h) => ({id, owner: h.slice(0, 64), hash: h.slice(128, 192)})).catch(() => null)))).filter(Boolean);
+  return {address: a, name: text(name), symbol: text(symbol), supply: leNum(supply), made: n, most: leNum(most), owner, items};
+}
+const collCard = (c, con) => `<section class="panel"><header><h2>${c.made > 12 ? 'The latest' : 'All of them'}</h2>${con.admin ? '' : `<a class="btn small" href="/wallet#items-${esc(c.address)}">Open it in the wallet</a>`}</header>
+  ${c.items.length ? `<div class="things">${c.items.map((x) => `<div class="thing">${mark(x.hash, 120, true)}<b>${esc(c.symbol)} ${fmt(x.id)}</b><span class="sub">${link(x.owner, 6, 4)}</span></div>`).join('')}</div>` : '<p class="says muted">None has been made yet.</p>'}
+  ${kv([['There are', `${fmt(c.supply)}, and never more than ${fmt(c.most)} are made`], ['Who can make new ones', BigInt(c.made) >= c.most ? 'Nobody. All were made.' : c.owner ? who(c.owner) : 'Nobody any more'], con.admin && ['Careful', `<span class="tag bad">Not safe</span> ${who(con.admin)} can replace its code.`]])}</section>`;
+const tokenCard = (t, pool) => `<section class="panel"><header><h2>${pool ? 'Its shares, which are a token too' : 'Token'}</h2></header>${kv([
   ['All of them', t.supply === null ? '<span class="muted">the contract does not say</span>' : `${units(t.supply, t.decimals)} ${esc(tokenName(t))}`],
   t.decimals !== null && ['Smallest part', t.decimals ? `${units('1', t.decimals)} ${esc(tokenName(t))}` : 'One whole token'],
   ['Who can make more', t.owner ? who(t.owner) : t.standard ? 'Nobody, as far as the contract says' : '<span class="muted">the contract does not say</span>'],

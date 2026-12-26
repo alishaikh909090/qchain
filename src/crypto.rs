@@ -30,6 +30,29 @@ pub fn address_of(pk: &[u8]) -> Address {
     sha3(&v)
 }
 
+/// An address as wallets hand it out: some of its letters are capitals, and which ones follows from the address itself, so that nearly every
+/// typing mistake is seen: with 24 letters, about one in 16 million is not. It is the same address in small letters.
+pub fn with_check(a: &Address) -> String {
+    let small = hex::encode(a);
+    let h = sha3(format!("qchain/address/{small}").as_bytes());
+    let up = |i: usize| h[i / 2] >> (if i.is_multiple_of(2) { 4 } else { 0 }) & 15 > 7;
+    (small.char_indices())
+        .map(|(i, c)| if up(i) { c.to_ascii_uppercase() } else { c })
+        .collect()
+}
+
+/// Reads what somebody typed or pasted as an address. All small or all capital letters are taken as they are; a mix must be the right one.
+pub fn read_address(text: &str) -> Result<Address, &'static str> {
+    let a: Address = (hex::decode(text).ok())
+        .and_then(|v| v.try_into().ok())
+        .ok_or("an address has 64 characters, 0 to 9 and a to f")?;
+    let has = |f: fn(&char) -> bool| text.chars().any(|c| f(&c));
+    if has(char::is_ascii_lowercase) && has(char::is_ascii_uppercase) && text != with_check(&a) {
+        return Err("this address has a typing mistake: its capitals do not fit");
+    }
+    Ok(a)
+}
+
 pub struct Keypair {
     sk: ml_dsa_65::PrivateKey,
     pub pk: Vec<u8>,
@@ -80,4 +103,47 @@ pub fn short(h: &[u8]) -> String {
 /// input must be one value.
 pub fn de<T: serde::de::DeserializeOwned>(b: &[u8]) -> Option<T> {
     crate::codec::from_slice(b).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_address_shows_a_typing_mistake() {
+        for i in 0..200u32 {
+            let a = sha3(&i.to_le_bytes());
+            let (good, small) = (with_check(&a), hex::encode(a));
+            assert_eq!(good.to_lowercase(), small);
+            for t in [&good, &small, &small.to_uppercase()] {
+                assert_eq!(read_address(t), Ok(a));
+            }
+            // one character changed to any other
+            let at = i as usize % 64;
+            for c in "0123456789abcdef"
+                .chars()
+                .filter(|c| !small[at..].starts_with(*c))
+            {
+                let mut t = good.clone();
+                t.replace_range(at..at + 1, &c.to_string());
+                assert!(read_address(&t).is_err(), "{t}");
+            }
+            // two neighbours exchanged
+            if small.as_bytes()[at] != small.as_bytes()[(at + 1) % 64] && at < 63 {
+                let mut t = good.clone().into_bytes();
+                t.swap(at, at + 1);
+                assert!(read_address(std::str::from_utf8(&t).unwrap()).is_err());
+            }
+        }
+        for bad in [
+            "",
+            "ab",
+            &"g".repeat(64),
+            &"a".repeat(63),
+            &"a".repeat(65),
+            &"é".repeat(32),
+        ] {
+            assert!(read_address(bad).is_err());
+        }
+    }
 }

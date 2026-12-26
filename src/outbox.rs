@@ -8,11 +8,55 @@ use std::sync::{Arc, Condvar, Mutex};
 /// Messages of each kind that may wait. More of the first kind: the peer is too slow and is dropped.
 /// More transactions: the new one is not relayed to it. If it is put in a block, the peer asks for it.
 pub const CAPACITY: usize = 4096;
+/// Bytes of the first kind that may wait. Up to v0.33 only their number was limited, and somebody who asked for old blocks again and again and
+/// read none of them made the node keep 8 MB for each (AUDIT_PREP F64).
+const MAX_BYTES: usize = 32 << 20;
+
+/// About how many bytes a message takes; what is small anyway counts a little.
+fn weight(m: &Msg) -> usize {
+    const TX: usize = 6000;
+    const VOTE: usize = 3400;
+    let block = |b: &crate::chain::Block| {
+        let code: usize = b.txs.iter().map(|t| crate::chain::contract_load(t).1).sum();
+        400 + b.txs.len() * TX + code + (b.votes.len() + b.last_commit.len()) * VOTE
+    };
+    200 + match m {
+        Msg::Proposal { block: b, .. } | Msg::Commit(b) => block(b),
+        Msg::Blocks(l) => l.iter().map(block).sum(),
+        Msg::CompactProposal { c, .. } | Msg::CompactCommit(c) => {
+            block(&c.block) + c.txs.len() * 40
+        }
+        Msg::BlockTxs { txs, .. } => {
+            let code = |t: &crate::chain::Tx| crate::chain::contract_load(t).1;
+            txs.iter().map(|(_, t)| TX + code(t)).sum()
+        }
+        Msg::Vote(_) => VOTE,
+        Msg::Validators {
+            list,
+            unbonding,
+            delegations,
+            ..
+        } => list.len() * 2200 + unbonding.len() * 100 + delegations.len() * 80,
+        Msg::HaveTxs(l) | Msg::GetTxs(l) => l.len() * 32,
+        Msg::Peers(l) => l.len() * 40,
+        Msg::ViewResult { ret, error, .. } => ret.len() + error.len(),
+        Msg::Receipt(Some((_, r))) => {
+            r.ret.len() + r.events.iter().map(|e| 100 + e.data.len()).sum::<usize>()
+        }
+        _ => 0,
+    }
+}
 
 #[derive(Default)]
 struct Queue {
     first: VecDeque<Msg>,
     txs: VecDeque<Msg>,
+    /// `weight` of all in `first`
+    bytes: usize,
+    /// what was taken last, and is on its way out, is old blocks
+    blocks_out: bool,
+    /// a thread is reading old blocks for this peer
+    promised: bool,
     senders: usize,
     closed: bool,
 }
@@ -44,13 +88,24 @@ impl Outbox {
             if q.txs.len() < CAPACITY {
                 q.txs.push_back(m);
             }
-        } else if q.first.len() < CAPACITY {
+        } else if q.first.len() < CAPACITY && (q.bytes < MAX_BYTES || q.first.is_empty()) {
+            q.bytes += weight(&m);
+            q.promised &= !matches!(m, Msg::Blocks(_));
             q.first.push_back(m);
         } else {
             return Err(Full);
         }
         self.0.1.notify_one();
         Ok(())
+    }
+    /// Old blocks are being read for this peer (or, with `false`, there are none).
+    pub fn promise_blocks(&self, yes: bool) {
+        self.0.0.lock().unwrap().promised = yes;
+    }
+    /// Old blocks that were asked for are being read or sent, or wait to be sent.
+    pub fn has_blocks(&self) -> bool {
+        let q = self.0.0.lock().unwrap();
+        q.promised || q.blocks_out || q.first.iter().any(|m| matches!(m, Msg::Blocks(_)))
     }
     /// Messages of the first kind that wait: 0 on a line that keeps up.
     pub fn waiting(&self) -> usize {
@@ -78,8 +133,11 @@ impl Iterator for Drain {
     type Item = Msg;
     fn next(&mut self) -> Option<Msg> {
         let mut q = self.0.0.lock().unwrap();
+        q.blocks_out = false;
         loop {
             if let Some(m) = q.first.pop_front() {
+                q.bytes -= weight(&m);
+                q.blocks_out = matches!(m, Msg::Blocks(_));
                 return Some(m);
             }
             if q.senders == 0 {
@@ -108,6 +166,39 @@ mod tests {
     use super::*;
     use crate::chain::Tx;
     use crate::crypto::Keypair;
+
+    #[test]
+    fn a_peer_that_does_not_read_costs_only_so_much() {
+        let (o, mut d) = outbox();
+        let large = || Msg::HaveTxs(vec![[7; 32]; 100_000]); // 3.2 MB
+        let n = (0..40).take_while(|_| o.send(large()).is_ok()).count();
+        assert!((10..=12).contains(&n), "{n}");
+        // there is room again when it has read
+        d.next().unwrap();
+        d.next().unwrap();
+        o.send(large()).unwrap();
+        assert_eq!(d.0.0.lock().unwrap().bytes, (n - 1) * weight(&large()));
+        // one that is larger than all of the room goes when nothing else waits
+        let (o, _d) = outbox();
+        o.send(Msg::HaveTxs(vec![[7; 32]; 2_000_000])).unwrap();
+        assert_eq!(o.send(Msg::GetPeers), Err(Full));
+    }
+
+    #[test]
+    fn old_blocks_are_under_way_until_they_are_sent() {
+        let (o, mut d) = outbox();
+        assert!(!o.has_blocks());
+        o.promise_blocks(true);
+        assert!(o.has_blocks()); // being read
+        o.send(Msg::Blocks(vec![])).unwrap();
+        o.send(Msg::GetPeers).unwrap();
+        assert!(o.has_blocks()); // waiting
+        assert!(matches!(d.next(), Some(Msg::Blocks(_))) && o.has_blocks()); // on the way
+        assert!(matches!(d.next(), Some(Msg::GetPeers)) && !o.has_blocks());
+        o.promise_blocks(true);
+        o.promise_blocks(false); // there were none
+        assert!(!o.has_blocks());
+    }
 
     #[test]
     fn transactions_wait_for_everything_else() {

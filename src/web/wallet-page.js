@@ -12,7 +12,9 @@ const show = (v) => { for (const x of ['welcome', 'create', 'import', 'unlock', 
 const vault = () => { try { return JSON.parse(store.get('qchain.vault')); } catch { return null; } };
 const sum = (l) => l.reduce((s, d) => s + d.amount, 0);
 const isAddr = (a) => /^[0-9a-f]{64}$/.test(a);
-const clean = (id) => $(id).value.trim().toLowerCase();
+/** What stands in a field for an address, in small letters. If it has capitals and they do not fit, it stays as it is and is no address (`isAddr`). */
+const clean = (id) => Q.readAddress($(id).value);
+const notAddr = (t, what = 'The address') => /^[0-9a-f]{64}$/i.test(t) ? `${what} has a typing mistake: its capitals do not fit. Copy it again.` : `${what} needs 64 characters, 0 to 9 and a to f.`;
 const wordCells = (s) => s.split(' ').map((w) => `<span>${esc(w)}</span>`).join('');
 
 function route() {
@@ -25,7 +27,7 @@ function lock() {
   seed = keys = acct = shownBal = null; clearInterval(timer); cancelAnimationFrame(balRun); $('bal').textContent = '…'; people = ''; $('s-known').innerHTML = '';
   for (const i of ['s-to', 's-amt', 'd-amt']) $(i).value = '';
   $('s-who').textContent = '';
-  tokens = []; moves = []; paid = []; coin = null; drawTokens(); clearGroup(); $('tok-a').value = ''; say('m-tok', '');
+  tokens = []; moves = []; paid = []; coin = null; drawTokens(); clearGroup(); clearApps(); $('tok-a').value = ''; say('m-tok', '');
   $('phrase').innerHTML = ''; $('phrase').classList.add('hide'); $('hist').innerHTML = ''; say('m-act', ''); say('m-top', '');
   for (const d of document.querySelectorAll('dialog[open]')) d.close('no');
   route();
@@ -73,7 +75,7 @@ $('b-phrase').onclick = async () => {
 };
 
 /* ---------- tabs ---------- */
-const TABS = ['send', 'receive', 'shared', 'deleg', 'stake', 'contract', 'safety'];
+const TABS = ['send', 'receive', 'swap', 'items', 'shared', 'deleg', 'stake', 'contract', 'safety'];
 function tab(t) {
   document.querySelectorAll('#tabs button').forEach((x) => { const on = x.dataset.t === t; x.classList.toggle('on', on); x.setAttribute('aria-selected', on); x.tabIndex = on ? 0 : -1; if (on) x.scrollIntoView({block: 'nearest', inline: 'nearest'}); });
   history.replaceState(null, '', t === 'send' ? location.pathname : '#' + t); // a link can open a tab
@@ -81,6 +83,8 @@ function tab(t) {
   if (t !== 'safety') { $('phrase').innerHTML = ''; $('phrase').classList.add('hide'); $('b-phrase').textContent = 'Show my 24 words'; }
   say('m-act', '');
   if (t === 'shared' && keys) { drawNeeds(); loadGroup(); }
+  if (t === 'swap' && keys) { drawKinds(); loadPool(); }
+  if (t === 'items' && keys) loadColl();
 }
 document.querySelectorAll('#tabs button').forEach((b) => { b.onclick = () => tab(b.dataset.t); });
 $('tabs').onkeydown = (e) => {
@@ -179,7 +183,7 @@ let looked = 0;
 $('s-to').oninput = async () => {
   const a = clean('s-to'), n = ++looked;
   if (!a) { $('s-who').textContent = ''; return; }
-  if (!isAddr(a)) { $('s-who').textContent = /^[0-9a-f]*$/.test(a) && a.length < 64 ? `${64 - a.length} characters are missing.` : 'An address has 64 characters, 0 to 9 and a to f.'; return; }
+  if (!isAddr(a)) { $('s-who').textContent = /^[0-9a-f]*$/.test(a) && a.length < 64 ? `${64 - a.length} characters are missing.` : notAddr(a); return; }
   $('s-who').innerHTML = mark(a, 24) + '<span>Looking it up…</span>';
   const known = await isKnown(a);
   if (n === looked) $('s-who').innerHTML = mark(a, 24) + `<span>${a === keys.address ? 'This is your own address.' : shared()[a] ? `Your shared wallet "${esc(shared()[a])}".` : known ? 'This address is in use on the chain.' : 'Nobody has used this address yet. Check it letter by letter.'}</span>`;
@@ -212,7 +216,7 @@ $('s-amt').addEventListener('input', left);
 $('b-max').onclick = () => { const t = picked(); if (t) { $('s-amt').value = units(t.balance, t.decimals); left(); } else if (acct) { $('s-amt').value = money(Math.max(0, acct.balance - nowFee(MONEY.min_fee))); left(); } };
 $('b-send').onclick = act(async () => {
   const to = clean('s-to');
-  if (!isAddr(to)) throw wrong('s-to', 'The address needs 64 characters, 0 to 9 and a to f.');
+  if (!isAddr(to)) throw wrong('s-to', notAddr(to));
   if (picked()) return sendToken(picked(), to);
   const a = whole('s-amt'), known = await isKnown(to);
   const t = await send({type: 'transfer', to, amount: a}, `Send ${inCoins(a)}?`, [['Amount', money(a), true], ['To', party(to)]],
@@ -285,7 +289,7 @@ $('tok-a').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); $('
 $('b-tok').onclick = async () => {
   const a = clean('tok-a');
   try {
-    if (!isAddr(a)) throw new Error('The contract address needs 64 characters, 0 to 9 and a to f.');
+    if (!isAddr(a)) throw new Error(notAddr(a, 'The contract address'));
     const {token: t} = await api(`/api/token/${a}?holder=${keys.address}`);
     if (t.balance === null) throw new Error('This contract does not answer like a token.');
     keep(a, 1); await loadTokens(); $('tok-a').value = '';
@@ -314,7 +318,7 @@ async function outcome(x, good, bad) {
     let r; try { r = await api('/api/receipt/' + x.id); } catch { continue; }
     if (!keys) return false;
     if (!r.ok) say('m-act', `${bad}: ${r.error.replace(/^abort: /, '')}. Only the fee was paid.`, 'bad');
-    else { way(3, `${good()} Final in block ${fmt(r.height)}.`, 'ok'); drawDone(x); }
+    else { way(3, `${good(r)} Final in block ${fmt(r.height)}.`, 'ok'); drawDone(x); }
     await loadTokens(); refresh(); return r.ok;
   }
   say('m-act', 'Sent, but no block has it yet. Look at your activity in a moment.'); refresh();
@@ -354,7 +358,7 @@ $('b-faucet').onclick = async () => {
 
 /* ---------- contracts ---------- */
 const answer = (h, t) => !h ? 'nothing' : (h.length === 16 ? BigInt.asUintN(64, BigInt('0x' + h.match(/../g).reverse().join(''))).toLocaleString('en-US') + ' ' : '') + (t ? `“${t}” ` : '') + `(0x${h})`;
-const cAddr = () => { const a = clean('c-addr'); if (!isAddr(a)) throw wrong('c-addr', 'The contract address needs 64 characters, 0 to 9 and a to f.'); return a; };
+const cAddr = () => { const a = clean('c-addr'); if (!isAddr(a)) throw wrong('c-addr', notAddr(a, 'The contract address')); return a; };
 const cArgs = () => Q.encodeArgs($('c-args').value.split('\n'));
 /** What is written in the field, or 0: then a trial decides, or for a file its size. */
 const cGas = () => { const g = Number($('c-gas').value.replace(/[, ]/g, '')); if (!g && !$('c-gas').value.trim()) return 0; if (!Number.isSafeInteger(g) || g <= 0 || g > Q.MAX_TX_GAS) throw wrong('c-gas', 'Gas must be a number from 1 to ' + fmt(Q.MAX_TX_GAS) + '.'); return g; };
@@ -449,7 +453,7 @@ $('b-upgrade').onclick = act(async () => {
   receipt(await send({type: 'upgrade', contract: c, code, input: cArgs(), gas: g}, 'Replace the code?', [['Contract', party(c, true)], ['New file', esc(name)], ['Size', fmt(code.length) + ' bytes'], gasRow(g), depositRow()], {fee: gasFee(g)}), 'Upgrade to ' + name);
 });
 $('b-setadmin').onclick = act(async () => {
-  const c = cAddr(), a = clean('u-admin'); if (!isAddr(a)) throw wrong('u-admin', 'The new admin\'s address needs 64 characters, 0 to 9 and a to f.');
+  const c = cAddr(), a = clean('u-admin'); if (!isAddr(a)) throw wrong('u-admin', notAddr(a, 'The new admin\'s address'));
   await mustBeAdmin(c);
   settle(await send({type: 'set_admin', contract: c, admin: a}, 'Hand over this contract?', [['Contract', party(c, true)], ['New admin', party(a)]], {warn: 'After this you can no longer change the contract. Only the new admin can.'}), 'The contract has a new admin.');
 });
@@ -509,7 +513,7 @@ async function activity() {
     if (t.move) { const d = dayOf(t.time), top = d !== day ? `<div class="day">${esc(d)}</div>` : ''; day = d; return top + tokenRow(t); }
     const d = dayOf(t.time), top = d !== day ? `<div class="day">${esc(d)}</div>` : ''; day = d;
     const k = t.kind, to = k.to || k.validator, from = t.from === me, self = from && to === me, pay = k.type === 'transfer';
-    const other = from ? to : t.from, title = pay ? (self ? 'To yourself' : from ? 'Sent' : 'Received') : k.type === 'call' ? (shared()[k.to] ? `${SHARED_WHAT[k.method] || 'Called ' + k.method}: ${shared()[k.to]}` : `Called ${k.method}`) : WHAT[k.type] || k.type;
+    const other = from ? to : t.from, title = pay ? (self ? 'To yourself' : from ? 'Sent' : 'Received') : k.type === 'call' ? (shared()[k.to] ? `${SHARED_WHAT[k.method] || 'Called ' + k.method}: ${shared()[k.to]}` : callName(k)) : WHAT[k.type] || k.type;
     const amt = k.amount && k.type !== 'set_commission' ? (pay && !self ? (from ? '−' : '+') : '') + money(k.amount) : '';
     return `${top}<div>${mark(other || me, 38, ['call', 'deploy', 'upgrade', 'set_admin'].includes(k.type))}<div class="grow"><a${FILE && ' target="_blank" rel="noreferrer"'} href="${NODE}/#/tx/${esc(t.id)}">${esc(title)}</a><div class="sub">${other && !self ? `${from ? 'to' : 'from'} <span class="mono">${esc(short(other))}</span>` : `block ${fmt(t.height)}`}</div></div><div><div class="amt${pay && !from ? ' in' : ''}">${amt}</div><div class="sub" style="text-align:right">${esc(ago(t.time))}</div></div></div>`;
   }).join('') : '<div class="muted">Nothing yet. Your payments will be listed here.</div>';
@@ -526,6 +530,7 @@ async function refresh(strict) {
     $('locked').innerHTML = [a.stake && `${money(a.stake)} staked`, given && `${money(given)} delegated`, earned && `${money(earned)} to collect`, back && `${money(back)} on their way back`, a.pending && plural(a.pending, 'transaction') + ' waiting'].filter(Boolean).map((x) => `<div>${x}</div>`).join('');
     if ($('m-top').textContent.startsWith('No answer')) say('m-top', '');
     if (!strict && !$('t-shared').classList.contains('hide')) loadGroup();
+    if (!strict && !$('t-swap').classList.contains('hide')) { drawKinds(); loadPool(); }
     if (!strict) { if (Date.now() - tokenAge > 12000) await loadTokens(); activity(); }
   } catch (e) { if (strict) throw e; say('m-top', 'No answer from this node: ' + e.message, 'bad'); }
 }
@@ -598,13 +603,16 @@ async function enter() {
     const why = strange(first); if (why) return askNode(why);
   }
 $('field').innerHTML = mark(a, 290);
-  $('addr-short').textContent = short(a, 8, 6); $('me-copy').innerHTML = copyBtn(a, 'Copy address');
-  $('addr').textContent = a; $('addr-copy').innerHTML = `<button type="button" class="btn" data-copy="${a}">Copy address</button>`; $('qr').innerHTML = qrSvg(a); const pk = toHex(keys.publicKey); $('pk').textContent = pk; $('pk-copy').innerHTML = `<button type="button" class="btn" data-copy="${pk}">Copy public key</button>`;
+  const shown = Q.withCheck(a); // what is handed out has the capitals that show a typing mistake
+  $('addr-short').textContent = short(a, 8, 6); $('me-copy').innerHTML = copyBtn(shown, 'Copy address');
+  $('addr').textContent = shown; $('addr-copy').innerHTML = `<button type="button" class="btn" data-copy="${shown}">Copy address</button>`; $('qr').innerHTML = qrSvg(shown); const pk = toHex(keys.publicKey); $('pk').textContent = pk; $('pk-copy').innerHTML = `<button type="button" class="btn" data-copy="${pk}">Copy public key</button>`;
   $('more').dataset.at = '/#/address/' + a; setNode(NODE); say('m-top', '');
   const link = /^#shared-([0-9a-f]{64})$/.exec(location.hash);
+  const app = /^#(pool|items)-([0-9a-f]{64})$/.exec(location.hash);
   const con = /^#contract-([0-9a-f]{64})(?:-([a-z0-9_]+))?$/.exec(location.hash);
-  tab(link ? 'shared' : con ? 'contract' : TABS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'send');
+  tab(link ? 'shared' : app ? (app[1] === 'pool' ? 'swap' : 'items') : con ? 'contract' : TABS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'send');
   if (link && !shared()[link[1]]) { $('g-add').open = true; $('g-addr').value = link[1]; }
+  if (app && !(app[1] === 'pool' ? pools() : colls()).includes(app[2])) { const w = app[1] === 'pool' ? 'w' : 'o'; $(w + '-add').open = true; $(w + '-in').value = app[2]; }
   if (con) { $('c-addr').value = con[1]; askAbout(con[2] || true); }
   const s = first || await api('/api/status');
   chainId = s.chain_id; setMoney(s); $('k-wait').textContent = MONEY.unbonding;

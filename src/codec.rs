@@ -50,9 +50,18 @@ fn e<T>(m: &str) -> Result<T, Error> {
 
 /// Encode a value. Fails only for types the format cannot express (a sequence of unknown length).
 pub fn to_vec<T: Serialize + ?Sized>(v: &T) -> Result<Vec<u8>, Error> {
-    let mut s = Ser { out: Vec::new() };
+    let mut out = Vec::new();
+    append(v, &mut out)?;
+    Ok(out)
+}
+/// The same, after what `out` holds.
+pub fn append<T: Serialize + ?Sized>(v: &T, out: &mut Vec<u8>) -> Result<(), Error> {
+    let mut s = Ser {
+        out: std::mem::take(out),
+    };
     v.serialize(&mut s)?;
-    Ok(s.out)
+    *out = s.out;
+    Ok(())
 }
 
 /// Decode a value that must use the whole input.

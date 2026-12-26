@@ -36,6 +36,9 @@ const tokenName = (t) => (t && (t.symbol || t.name)) || 'Unnamed token';
 const NOBODY = '0'.repeat(64);
 /** SHA3-256 of the shared wallet's code, contracts/build/multisig.wasm (a test compares them). Older builds stay in the list. */
 const MULTISIG = ['195fc6a84784e7f9423c54c63b40af990291d1926517bafb87c40692622b0522'], MULTISIG_FILE = '/ui/multisig-1.wasm';
+/** The same for pools (exchange.wasm) and for things that exist once (collection.wasm). */
+const EXCHANGE = ['be0b2ad8b703fb9d86ae74632aa57f1e4003828e52dcb83a26e2f4a0b11d8e8a', '3821f78b7da1450e313c12547ec88c711572c3c530ae64ce3365e4ba5fa44fec'], EXCHANGE_FILE = '/ui/exchange-1.wasm';
+const COLLECTION = ['15221464c2db99d3837631ebeb974bd6ab590964b484b4f582b7de0242b3fb26', 'b589626f7daa075588a041d66af3961277a45273e8f10486b863a208ebf184bd'], COLLECTION_FILE = '/ui/collection-1.wasm';
 const short = (h, a = 8, b = 6) => h && h.length > a + b + 1 ? h.slice(0, a) + '…' + h.slice(-b) : (h || '');
 const store = {
   get: (k) => { try { return localStorage.getItem(k); } catch { return null; } },

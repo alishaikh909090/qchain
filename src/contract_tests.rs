@@ -785,6 +785,50 @@ fn full_block_of_reads() {
 }
 
 #[test]
+#[ignore] // prints what it costs to start a contract, for docs/AUDIT_PREP.md: cargo test --release start_cost -- --ignored --nocapture
+fn start_cost() {
+    use std::time::Instant;
+    // the largest a contract may ask for before its first instruction: memory, tables, globals
+    let table = "(table 10000 funcref)";
+    let shapes: Vec<(&str, String)> = vec![
+        ("nothing", String::new()),
+        ("16 pages", r#"(memory (export "memory") 16)"#.into()),
+        (
+            "16 pages, 4 tables of 10,000",
+            format!(r#"(memory (export "memory") 16){}"#, table.repeat(4)),
+        ),
+        (
+            "the same and 60 KB of data",
+            format!(
+                r#"(memory (export "memory") 16){} (data (i32.const 0) "{}")"#,
+                table.repeat(4),
+                "x".repeat(60_000)
+            ),
+        ),
+    ];
+    println!("{:<34} {:>10} {:>10} {:>9}", "shape", "gas", "us", "ns/gas");
+    for (name, parts) in &shapes {
+        let code = wat(&format!(r#"(module {parts} (func (export "run")))"#));
+        let (mut gas, mut ns) = (0u64, 0u128);
+        for i in 0..550 {
+            let at = Instant::now();
+            let f = run_code(&code, Default::default(), vec![], 5_000_000);
+            assert!(f.ok, "{name}: {}", f.error);
+            if i >= 50 {
+                ns += at.elapsed().as_nanos();
+                gas += f.gas_used;
+            }
+        }
+        println!(
+            "{name:<34} {:>10} {:>10.1} {:>9.2}",
+            gas / 500,
+            ns as f64 / 500e3,
+            ns as f64 / gas as f64
+        );
+    }
+}
+
+#[test]
 #[ignore]
 fn gas_benchmark() {
     use std::time::Instant;

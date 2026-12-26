@@ -78,11 +78,21 @@ a{color:var(--link);text-decoration:none}
 .kv dd{overflow-wrap:anywhere}
 @media (max-width:640px){.wrap{padding:0 max(16px,env(safe-area-inset-right)) 0 max(16px,env(safe-area-inset-left))}.kv{grid-template-columns:1fr}.kv dt{padding-bottom:0}.kv dd{border-top:0;padding-top:2px}}
 
+/* things that exist once: each is drawn from the fingerprint of its file */
+.things{display:grid;grid-template-columns:repeat(auto-fill,minmax(112px,1fr));gap:12px}
+.things>.muted{grid-column:1/-1}
+.thing{display:grid;gap:9px;padding:9px 9px 11px;border:1px solid var(--line);border-radius:14px;background:var(--surface);color:var(--ink);font:400 15px var(--sans);text-align:left;transition:border-color .15s}
+.thing .mark{width:100%;height:auto;border-radius:7px}.thing b{overflow:hidden;text-overflow:ellipsis}
+.thing.on{border-color:var(--go);box-shadow:inset 0 0 0 1px var(--go)}
+button.thing{cursor:pointer}
+@media (hover:hover){button.thing:not(.on):hover{border-color:var(--muted)}}
+
 input,textarea,select{width:100%;min-height:46px;border:1px solid var(--field);border-radius:9px;background:var(--bg);color:var(--ink);font:400 16px var(--sans);padding:10px 13px}
 textarea{min-height:88px;resize:vertical}
 input:focus,textarea:focus,select:focus{outline:3px solid var(--go);outline-offset:0;border-color:transparent}
 input[type=checkbox]{width:20px;min-height:20px;height:20px;accent-color:var(--link);flex:none;margin:2px 0 0}
-input[type=file]{padding:9px}
+input[type=file]{padding:7px}
+input::file-selector-button{font:500 15px var(--sans);color:var(--ink);background:var(--surface);border:1px solid var(--line);border-radius:7px;padding:5px 12px;margin-right:12px;cursor:pointer}
 input::placeholder,textarea::placeholder{color:var(--muted);opacity:.8}
 .foot{color:var(--muted);font-size:14px;padding:28px 0 36px;display:flex;gap:6px 24px;flex-wrap:wrap;justify-content:space-between}
 ::view-transition-old(root),::view-transition-new(root){animation-duration:.18s}

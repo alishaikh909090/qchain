@@ -1,5 +1,37 @@
 # Release notes
 
+## v0.34.0 — strangers can no longer stop a node; swapping and collections in the wallet (no rule changed)
+
+Not audited. **Nothing changes in the rules**, in the messages or on disk; it runs together with older versions. If strangers can reach your node, update it: up to v0.33 one of them, without a coin, could stop it.
+
+- **Strangers who mean harm** (AUDIT_PREP F64 to F75). An attack program (`examples/intruder.rs`) tried what costs an attacker nothing, first against v0.33.0. Four validators on one machine:
+
+  | What strangers did | v0.33.0 | v0.34.0 |
+  |---|---|---|
+  | certificates with wrong signatures, from three addresses to each of two validators | 0.05 blocks a second, 3,008 MB, a node ended | 0.95, as without an attack, 73 MB |
+  | large blocks; asking for old blocks and not reading them | no block at all | 0.90 to 0.95, at most 178 MB |
+  | 2,000 invented nodes told to one that then restarts | never finds the network again | finds it |
+  | 144 silent guests, or 32 handshakes that never end | nobody else gets in | others get in |
+  | a web request whose header never ends | 24 to 452 MB | refused at 16 KB |
+  | 8 web requests sent a byte at a time | the pages stand still | they do not |
+  | dear questions from 40 visitors | 139 answers a second | 880 and 2,050 in two runs, blocks at the usual pace |
+  | transactions announced and never brought | a payment takes 25 s | 0.2 to 1.2 s |
+  | made-up evidence | fills the list of waiting transactions, for nothing | not taken |
+
+  - Active validators and the seeds you name are listened to first; what a stranger may have waiting, in number and in bytes, is limited; what is wrong costs its sender as much as it cost the node.
+  - The address book keeps nodes that have answered apart from those it only heard of.
+  - The HTTP server is our own now (`src/http.rs`), 500 lines that do little on purpose; `tiny_http` and the copy in `vendor/` are gone. Stored blocks are read by threads of their own.
+  - Behind nginx or Caddy each visitor counts for himself (DEPLOY.md has both configurations).
+  - Not tested: attackers from thousands of addresses, or a line filled from outside.
+- **Swap**, a new tab of the wallet, for pools of the contract `exchange`: the price while you type, the least you accept, a warning when the order is too large for the pool, making a pool, filling it and taking your part out. The page works out itself what an order brings and uses only pools whose code it knows and
+  nobody can replace.
+- **Collections**, another tab, for things that exist once: make them from files, check that a file is the right one (it does not leave your computer), give them away. The explorer has a page for each pool and each collection.
+- **A typing mistake in an address is seen.** Addresses are handed out with some capital letters that follow from the address itself. The wallet, the explorer's search and the command line refuse one whose capitals do not fit; small letters alone work as before, and older versions take both.
+- A crash writes no memory to a file on Unix, since the key would be in it. How to report a flaw: SECURITY.md.
+- **Checks:** all 80 of `tests/run-all.sh`, 21 of them on networks of protocol 5, and a network half of v0.33.0 and half of this version for ten minutes. New are `abuse`, `web-apps` and the fuzz target `http_head`. 362 unit tests, release and debug. Of 20 mistakes planted in the new files the tests found 14 at first;
+  five new tests find the rest. Four checks failed in the first run and passed after a repair: one test had to talk to the node from another address, since the node no longer listens to an attacker, and three had to learn about the new pages and addresses. The fuzzing found one flaw, without harm, in the reader of
+  backups (AUDIT_PREP, "Fuzzing").
+
 ## v0.33.0 — the wallet as a file that no node can change (no rule changed)
 
 Not audited. **Nothing changes in the rules**, in the messages or on disk; it runs together with older versions.

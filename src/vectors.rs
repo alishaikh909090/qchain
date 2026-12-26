@@ -123,6 +123,7 @@ fn compute(tx_sig: &[u8], vote_sig: &[u8]) -> Value {
             "seed_byte": i,
             "public_key": h(&key(i).pk),
             "address": h(&key(i).address()),
+            "address_checked": with_check(&key(i).address()),
         })).collect::<Vec<_>>(),
         "tx": {
             "body": {"scheme": 1, "from": h(&body.from), "kind": "Transfer", "to": h(&key(2).address()),

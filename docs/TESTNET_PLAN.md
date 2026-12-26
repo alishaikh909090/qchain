@@ -1,6 +1,6 @@
 # Plan: an independently operated public testnet
 
-Status (v0.33.0): **not reached.** Today's networks are run by one person: the laptop testnet's four
+Status (v0.34.0): **not reached.** Today's networks are run by one person: the laptop testnet's four
 validator keys were all created by `qchain init` on one machine, its P2P port is closed by design (only
 the web page is reachable, through a Cloudflare tunnel), so nobody else can run a validator on it. This
 document is the plan to change that; nothing in it has happened unless a section says so.
@@ -36,6 +36,7 @@ software safe for value, and coins on it have none.
 | 8 | Reading contract storage is priced for memory, not disk: with the state on disk a hostile block can take seconds (O26) | In the draft of protocol 5 |
 | 9 | A validator that lost its disk had no safe way back | **Fixed in v0.24.0** (`qchain db backup`, `restore`) |
 | 10 | Slow home lines stopped the chain; clocks a few seconds apart cost every third block | **Fixed in v0.23.0** and v0.24.1 (F58); the second not yet tried between two homes |
+| 11 | One stranger without a coin could stop validators, fill their memory or cut a new node off (F64 to F75) | **Fixed in v0.34.0**, tested with attackers from up to 18 addresses (`tests/abuse.py`); not with thousands |
 
 Items 5 and 8 must be done before the public chain's genesis: they change the rules, so they must be in the chain's protocol from block 0.
 

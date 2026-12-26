@@ -1,6 +1,6 @@
-# qchain protocol specification (v0.33.0)
+# qchain protocol specification (v0.34.0)
 
-Status: describes what qchain v0.33.0 does, so that an auditor can check the code against it and another
+Status: describes what qchain v0.34.0 does, so that an auditor can check the code against it and another
 team could write a compatible client. Not audited. Where this document and the code disagree, the code
 is what runs today and the disagreement is a bug to report.
 
@@ -446,8 +446,8 @@ v0.21 (`docs/STORAGE.md`):
 - **Memory.** A node keeps the newest blocks within `--block-cache-mb` (default 64 MiB, estimated heap
   bytes) in memory and reads older ones from the log.
 - Sync: `GetBlocks { from }` is answered with stored blocks `from … from + 200` (and one more, whose
-  `last_commit` certifies the last), cut to at most 8 MiB of encoded blocks but never fewer than two
-  (v0.19.2; node policy, so that a reply fits one 16 MiB frame); the receiver restores each block's
+  `last_commit` certifies the last), cut to at most 2 MiB of encoded blocks (8 MiB up to v0.33) but never fewer than two
+  (node policy: a reply must fit one 16 MiB frame, and a node may have to keep one for many peers at once); the receiver restores each block's
   certificate from the next block, commits them in order, and asks again from its new height while it
   makes progress. A reply may therefore hold fewer than 201 blocks without being the end.
 
@@ -473,7 +473,9 @@ writes its clock into the header, or the time of the block before if that is lat
 clock. Peers: 128 inbound connections (8 per IP), 16 outbound dials, handshakes 6 per IP then one per 2 s
 and 32 in progress at most, message rate limits per peer (a `View` costs 10 messages, `GetBlocks` 20,
 `GetValidators` 5); per-IP limits count IPv6 per /64. A node peer quiet for 5 s is sent `GetStatus`;
-one silent for 15 s is disconnected and redialed. HTTP API: 20 requests per second per IP,
+one silent for 15 s is disconnected and redialed. What comes in is worked off in this order (v0.34, `src/inbox.rs`): active validators and the seeds the operator named, then the API and everybody else in turns;
+a stranger has at most 64 messages or 512 KB waiting. Of the limit a message takes one unit for each 16 KB, a wrong signature 25 and a wrong block 100; three identities banned within ten minutes ban their address for ten.
+Addresses of nodes are kept in two lists, those that have answered and those only heard of; only the first is told to others and written to `peers.txt` (`src/peers.rs`). HTTP API (`src/http.rs`): 256 connections, 32 per address, 4 requests answered at a time, 20 requests per second per IP,
 cross-site POSTs refused except to `/api/tx`, `/api/view` and `/api/try` (v0.33, for wallet files), request bodies up to 256 KiB. Mempool checks of contract transactions do not
 run the contract (`apply_tx_envelope`): validity does not depend on what the contract does. A leader
 leaves a contract transaction that does not fit the block's gas or byte budget, and that sender's later

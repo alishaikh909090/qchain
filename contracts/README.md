@@ -204,6 +204,7 @@ is paid in stays there, for those who filled it. Their shares are tokens of the 
 - A trade moves the price: the larger it is compared with the pool, the worse. `quote` includes that and the 0.3 %.
 - **Filling a pool is not a savings account.** Its owner ends up with more of what got cheaper; if prices move far that costs more than the fees bring in.
 - **A pool is as good as its worse token.** One that lies, or whose admin changes it, can empty its own pool (not others). Look at the token's page first.
+- The wallet's tab Swap does all of this for pools with exactly this code and no admin.
 - Never send coins or tokens to it with an ordinary payment: they do not move the price and nobody can take them out.
 
 Gas with these builds: escrow `open` 465,000 (tokens: 1,100,000), `accept`, `dispute`, `decide` 280,000 to 300,000, `release` of tokens 497,000; exchange deploy 2.03 million, `add`
@@ -211,7 +212,7 @@ Gas with these builds: escrow `open` 465,000 (tokens: 1,100,000), `accept`, `dis
 
 ## Things that exist once
 
-`collection` keeps pictures, tickets or certificates: [NFT_STANDARD.md](NFT_STANDARD.md). The crate `nft/` has the bookkeeping for collections with rules of their own.
+`collection` keeps pictures, tickets or certificates: [NFT_STANDARD.md](NFT_STANDARD.md). The wallet's tab Collections makes one, makes things from files, compares a file with its hash and gives things away. The crate `nft/` has the bookkeeping for collections with rules of their own.
 
 ## Building
 

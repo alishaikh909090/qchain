@@ -76,13 +76,16 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "http_head"
+path = "fuzz_targets/http_head.rs"
+test = false
+doc = false
+bench = false
+
 [profile.release]
 debug = 1
 overflow-checks = true
 
 [workspace]
 members = ["."]
-
-# one changed condition, so that connections that come together are all answered: vendor/README.md
-[patch.crates-io]
-tiny_http = { path = "../vendor/tiny_http" }

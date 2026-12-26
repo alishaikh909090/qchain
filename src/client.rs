@@ -89,10 +89,10 @@ fn resolve(dir: &Path, who: &str) -> Address {
     if dir.join("keys").join(format!("{who}.seed")).exists() {
         return wallet(dir, who).address();
     }
-    hex::decode(who)
-        .ok()
-        .and_then(|v| v.try_into().ok())
-        .expect("unknown wallet name / bad hex address")
+    read_address(who).unwrap_or_else(|why| {
+        eprintln!("{who}: no wallet of that name here, and {why}");
+        std::process::exit(1)
+    })
 }
 
 /// Write a private key file: created with mode 0600 from the start (no window in which another
@@ -1156,6 +1156,8 @@ pub fn attack(dir: &Path, node: &str) {
     };
     println!("  5. handshake with wrong chain id              -> {r}");
 
+    // from v0.34 on the node does not talk to eve any more after what she did: somebody else asks
+    let mut c = Conn::reach(node, &Keypair::generate(), g.chain_id);
     let (a1, _) = c.account(alice.address());
     println!(
         "  alice balance before={} after={}  ->  {}",

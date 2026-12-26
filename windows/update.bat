@@ -1,12 +1,12 @@
 @echo off
-rem Build qchain v0.33.0, run the tests, then replace qchain.exe (and copy the example contracts).
+rem Build qchain v0.34.0, run the tests, then replace qchain.exe (and copy the example contracts).
 rem The old qchain.exe stays in place and the nodes keep running if the build or a test fails. Otherwise it stops the nodes and
 rem keeps the old program as qchain-previous.exe. Deletes no chain. Log: logs\update.log
 setlocal
 set ROOT=%~dp0
 cd /d "%~dp0"
 if not exist logs mkdir logs
-set VER=0.33.0
+set VER=0.34.0
 set LOG=%~dp0logs\update.log
 set TC=stable-x86_64-pc-windows-gnu
 set PATH=%USERPROFILE%\.rustup\toolchains\%TC%\lib\rustlib\x86_64-pc-windows-gnu\bin\self-contained;%USERPROFILE%\.cargo\bin;%PATH%

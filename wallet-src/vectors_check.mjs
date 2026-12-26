@@ -4,7 +4,7 @@
 import { readFileSync } from 'node:fs';
 import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
 import { sha3_256 } from '@noble/hashes/sha3.js';
-import { keysFromSeed, hex, unhex, kindBytes, contractAddress, gasFee } from './core.mjs';
+import { keysFromSeed, hex, unhex, kindBytes, contractAddress, gasFee, withCheck, readAddress, encodeArgs } from './core.mjs';
 
 const V = JSON.parse(readFileSync(new URL('../docs/test-vectors.json', import.meta.url)));
 const enc = new TextEncoder();
@@ -23,6 +23,11 @@ for (const k of V.keys) {
   const kp = keysFromSeed(new Uint8Array(32).fill(k.seed_byte));
   check(`key ${k.seed_byte} public key`, hex(kp.publicKey), k.public_key);
   check(`key ${k.seed_byte} address = SHA3(0x01 || pk)`, kp.address, k.address);
+  const c = k.address_checked, i = [...c].findIndex((x) => /[A-Z]/.test(x)), wrong = c.slice(0, i) + c[i].toLowerCase() + c.slice(i + 1);
+  check(`key ${k.seed_byte} address with capitals`, withCheck(k.address), c);
+  check(`key ${k.seed_byte} address is read in all three forms, not with a wrong capital`, [c, k.address, k.address.toUpperCase(), wrong].map(readAddress).join(), [k.address, k.address, k.address, wrong].join());
+  let threw = ''; try { encodeArgs(['addr:' + wrong]); } catch (e) { threw = e.message; }
+  check(`key ${k.seed_byte} a wrong capital is no argument`, threw, 'an address has a typing mistake: its capitals do not fit');
 }
 // transaction body encoding, signature, id
 const t = V.tx, b = t.body;

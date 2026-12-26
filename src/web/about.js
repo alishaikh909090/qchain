@@ -16,7 +16,8 @@ const About = (() => {
     if (f.times === 'maybe' && !s) return '';
     if (f.times === 'many') return s.split(/[\s,]+/).filter(Boolean).map((x) => bytes({...f, times: 'once'}, x)).join('');
     if (SIZE[f.type] === 32) {
-      const h = s.replace(/^0x/i, '').toLowerCase();
+      const h = window.QW && f.type === 'address' ? QW.readAddress(s.replace(/^0x/i, '')) : s.replace(/^0x/i, '').toLowerCase();
+      if (/^[0-9a-f]{64}$/i.test(h) && h !== h.toLowerCase()) throw bad('it has a typing mistake: its capitals do not fit.');
       if (!/^[0-9a-f]{64}$/.test(h)) throw bad('it needs 64 characters, 0 to 9 and a to f.');
       return h;
     }
@@ -52,7 +53,7 @@ const About = (() => {
   function show(v, {link, block} = {}) {
     if (v.type === 'address') return v.value === NOBODY ? '<span class="muted">nobody (all zeros)</span>' : link ? link(v.value) : `<span class="mono break">${esc(v.value)}</span>`;
     if (v.type === 'hash' || v.type === 'bytes') return v.value ? `<span class="mono break">${esc(v.value)}</span>` : '<span class="muted">nothing</span>';
-    if (v.type === 'text') return v.value ? `“${esc(v.value.replace(HIDDEN, '\ufffd'))}”` : '<span class="muted">nothing</span>';
+    if (v.type === 'text') return v.value ? `“${esc(safe(v.value))}”` : '<span class="muted">nothing</span>';
     if (v.type === 'block' && block && v.value !== '0') return block(v.value);
     return v.type === 'coins' ? inCoins(v.value) : units(v.value, 0);
   }
@@ -70,5 +71,6 @@ const About = (() => {
     return m.args.map((f, i) => { try { return bytes(f, $(prefix + i).value); } catch (e) { e.field = prefix + i; throw e; } }).join('');
   }
   const method = (about, name) => (about && about.methods.find((m) => m.name === name)) || null;
-  return {plain, rows, read, bytes, inputs, gather, method};
+  const safe = (t) => t.replace(HIDDEN, '\ufffd');
+  return {safe, plain, rows, read, bytes, inputs, gather, method};
 })();
