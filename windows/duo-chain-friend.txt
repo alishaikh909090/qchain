@@ -1,0 +1,22 @@
+qchain on two laptops, for some days
+====================================
+A blockchain prototype on two laptops. It is a prototype and not audited. The coins have no value.
+
+What it does on your laptop: runs two small programs (qchain.exe) and Cloudflare's cloudflared while the black window
+is open. It installs nothing itself, opens no port, and keeps everything in this folder. When you are done, close
+the window and delete the folder.
+
+Zaroorat: Windows 10 ya 11 aur internet. Laptop charger par. Band karna ho to kar dein: chain ruk jati hai aur baad mein wahin se chalti hai.
+
+1. Zip ko Extract All karein (zip ke andar se na chalayein).
+2. install-cloudflared.bat double-click karein (sirf pehli dafa). Ye Cloudflare ka apna program hai.
+3. START.bat double-click karein. Windows "protected your PC" kahe to: More info, phir Run anyway.
+   (Sirf tab jab ye file aap ko us dost ne khud bheji ho jise aap jante hain.)
+4. Script friend-chain-keys.txt banayegi. Wo file dost ko bhej dein. Us mein sirf public keys hain.
+5. Dost aap ko chain-invite.txt bhejega. Usay isi folder mein (ya Downloads mein) save karein. Baqi khud chalega.
+6. Window khuli rehne dein. Explorer aur wallet: http://127.0.0.1:8732
+7. Laptop band karne se pehle window mein Enter dabayein. Baad mein START.bat dobara chalayein.
+   Agar dost nayi chain-invite.txt bheje to usay bhi isi tarah save karein, chahe window khuli ho.
+8. Aakhir mein friend-chain-result.txt dost ko bhej dein.
+
+"chain\net\keys" folder kisi ko na bhejein: us mein aap ki private keys hain. Aur is folder ki do copies kabhi ek sath na chalayein.
