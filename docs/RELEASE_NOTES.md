@@ -14,7 +14,8 @@ Not audited. **Nothing changes in the rules**, in the messages or on disk. It ru
 - Refused transactions and votes fill the log no longer (O21): 50 lines of each kind a minute, then how many more there were.
 - New option `--mempool` (`QCHAIN_MEMPOOL`), how many transactions to keep. New file `src/pool.rs`, new live test `tests/fees.py`.
 - Measured with 10,000 pending: 9 µs for one that comes in and pushes another out, 23 ns for one that is turned away (before its signature is checked), 3 ms to choose a block.
-CHECKS
+- **Checks:** all 75 of `tests/run-all.sh`, 19 of them on networks of protocol 5, passed; new are `fees` and `p5-fees`. 329 unit tests, release (12 threads) and debug. A network half of v0.29.0 and half of this version ran for ten minutes. Of 21 bugs planted in the new file the tests found 17 at first;
+  two of the others change no result, and a stricter random test finds the other two. That test also found a mistake nobody had planted, now fixed: after a transaction had come in the middle of a row, the wrong one could be chosen to go.
 
 ## v0.31.0 — the pages show public keys (no rule changed)
 
