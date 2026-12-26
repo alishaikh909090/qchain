@@ -82,6 +82,7 @@ r state-low env MODE=--low-memory bash tests/state_db.sh
 r net-faults python3 tests/net_faults.py
 r routes python3 tests/routes.py
 r abuse python3 tests/abuse.py
+r many python3 tests/many_peers.py
 r fees python3 tests/fees.py
 r slow-line env MBIT=10 python3 tests/slow_link.py
 r clocks env MBIT=20 CLOCK=2.4 python3 tests/slow_link.py

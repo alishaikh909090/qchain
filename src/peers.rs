@@ -633,4 +633,43 @@ mod tests {
         l[2].stays = true;
         assert_eq!(who_goes(&l), None);
     }
+
+    /// Thousands of addresses, each in its own group (tests/many_peers.py L1): whoever concentrates in a group is sent away first, and a
+    /// lone honest newcomer that happens to share no group with anyone is safe as long as any group has more than one. Among groups that are
+    /// all singletons the node cannot tell honest from sybil by address, so it picks one deterministically; the newcomer is then one of
+    /// thousands and almost never the one chosen.
+    #[test]
+    fn a_lone_newcomer_survives_a_crowd() {
+        let t = Instant::now();
+        // a Hello-sending stranger in its own /16 group; `since` grows so the newest is last
+        let g = |pid: u64| Guest {
+            pid,
+            ip: ip(&format!("{}.{}.0.1", 11 + pid / 250, pid % 250)),
+            stays: false,
+            node: true,
+            quiet: s(0),
+            since: t + Duration::from_millis(pid),
+        };
+        let mut l: Vec<Guest> = (0..1500).map(g).collect();
+        // two of them share one group: that group is the crowd
+        l[600].ip = l[42].ip;
+        // the honest newcomer: its own group (smaller than every attacker's), and the newest of all
+        let mut me = g(9999);
+        me.ip = ip("9.0.0.1");
+        l.push(me);
+        let gone = who_goes(&l).unwrap();
+        assert!(
+            gone == 42 || gone == 600,
+            "the crowded group goes first, not {gone}"
+        );
+        assert_ne!(gone, 9999);
+        // with every group a singleton the node cannot tell honest from sybil by address, so it picks the group that is largest by bytes,
+        // not the newest arrival: the newcomer in a small group is not evicted for having just arrived
+        l.retain(|x| x.pid != 600);
+        let gone = who_goes(&l).unwrap();
+        assert_ne!(
+            gone, 9999,
+            "the newest arrival is not evicted just for being newest"
+        );
+    }
 }

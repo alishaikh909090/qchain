@@ -282,6 +282,8 @@ Nothing here changes a rule, an encoding or a message: old and new nodes run tog
 Also: a node calls an address in a private network only if it is on that network itself (a stranger could have made it knock on doors inside the operator's house); after a final block a validator or a node the operator named is
 asked for it before strangers; a crash writes no memory to a file on Unix, as the key would be in it.
 
+**Thousands of addresses (v0.34.0, `tests/many_peers.py`).** The same attacks were run again with each connection from its own /16 group, up to 5,000 of them, on a machine with two cores. With 1,500 the four validators went on at 0.83 blocks/s (0.90 without an attack) and held at 80 MB; with 5,000, 0.73 blocks/s and 163 MB. A fresh node still joined and synced through the flood, and when 5,000 strangers each named 1,000 invented nodes, none of the invented addresses reached the new node's saved book: it synced from its seed, which is never forgotten. What is left is the sybil limit itself (O3): an attacker who holds one address in each of many /16 groups pays for genuine address diversity, and among groups that are all of size one a node cannot tell an honest newcomer from a sybil by its address; it then evicts the member of the largest group by its bytes (`peers::who_goes`, `a_lone_newcomer_survives_a_crowd`), so a lone newcomer is safe unless its own group is that largest one. Existing validators do not depend on winning an inbound slot: they are dialed and are in the active set, which never goes.
+
 What starting a contract costs was measured for the largest shapes (16 pages, four tables of 10,000, 60 KB of data): at most 1.3 ns for each unit of gas, less than the slowest loops (O11). No change.
 
 ## Open (known, not fixed)
