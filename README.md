@@ -1,4 +1,4 @@
-# qchain: post-quantum proof-of-stake L1 prototype (v0.32.0)
+# qchain: post-quantum proof-of-stake L1 prototype (v0.33.0)
 
 > Research prototype. **Not audited, not production-ready.** Read `docs/SECURITY.md` for assumptions and known limitations before relying on anything here.
 
@@ -124,6 +124,7 @@ Pages, documents, fuzzing
 
     bash tests/web_net.sh explorer_ui.py wallet_ui.py     # both pages in headless Chrome against a network it starts
     bash tests/web_net.sh token_ui.py   # tokens in both pages: sending, false names, invented events
+    bash tests/web_net.sh wallet_file_ui.py  # the wallet as a file, with a node that lies
     bash tests/web_net.sh shared_ui.py  # a shared wallet used by three people, and a node that lies to one of them
     bash tests/web_net.sh about_ui.py   # contracts that describe themselves, as forms in both pages, and one whose words try to be HTML
     bash tests/template.sh              # the project for contract authors builds and passes its tests from an empty folder
@@ -228,7 +229,8 @@ Full internal pre-audit review, fixed and open findings: docs/AUDIT_PREP.md
 
 ## Browser wallet
 
-Every node started with `--http` serves a wallet at `/wallet` (the explorer links to it).
+Every node started with `--http` serves a wallet at `/wallet` (the explorer links to it). Whoever runs that node could change the page, and it handles your keys. So for a node that is not yours take the same
+wallet as a file: `wallet/qchain-wallet.html` (or write it with `qchain wallet-file`, which also prints its SHA-256). Open it from your disk and give it the address of a node.
 
 - The key is made in the browser (ML-DSA-65), shown as 24 recovery words, and stored encrypted
   (PBKDF2 + AES-GCM) in that browser. The server never sees it; it only receives signed transactions (`POST /api/tx`).

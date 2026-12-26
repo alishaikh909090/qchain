@@ -8,7 +8,7 @@ const sentence = (t) => { t = String(t).trim(); t = REASONS[t] || t; return t ? 
 const say = (id, text, kind = '') => { const m = $(id); m.className = 'msg box ' + kind; m.textContent = text; };
 /** Three cells for the way of a transaction: signed, sent, final. `n` are done, the next one is under way. */
 const way = (n, text, kind = '') => { say('m-act', text, kind); $('m-act').insertAdjacentHTML('afterbegin', `<div class="way" aria-hidden="true">${[0, 1, 2].map((i) => `<i class="${i < n ? 'y' : i === n && !kind ? 'now' : ''}"></i>`).join('')}</div>`); };
-const show = (v) => { for (const x of ['welcome', 'create', 'import', 'unlock', 'main']) $('v-' + x).classList.toggle('hide', x !== v); $('b-lock').classList.toggle('hide', v !== 'main'); };
+const show = (v) => { for (const x of ['welcome', 'create', 'import', 'unlock', 'node', 'main']) $('v-' + x).classList.toggle('hide', x !== v); $('b-lock').classList.toggle('hide', v !== 'main' && v !== 'node'); $('b-node').classList.toggle('hide', !FILE || v !== 'main'); $('to-explorer').classList.toggle('hide', !!FILE && v !== 'main'); };
 const vault = () => { try { return JSON.parse(store.get('qchain.vault')); } catch { return null; } };
 const sum = (l) => l.reduce((s, d) => s + d.amount, 0);
 const isAddr = (a) => /^[0-9a-f]{64}$/.test(a);
@@ -150,7 +150,7 @@ async function send(kind, label, rows, {fee = MONEY.min_fee, spends = 0, warn, y
 }
 /** Under the message: the two addresses it went between, and the way to it in the explorer. */
 function drawDone(t) {
-  $('m-act').insertAdjacentHTML('beforeend', ` <a href="/#/tx/${esc(t.id)}">See it in the explorer</a>`);
+  $('m-act').insertAdjacentHTML('beforeend', ` <a${FILE && ' target="_blank" rel="noreferrer"'} href="${NODE}/#/tx/${esc(t.id)}">See it in the explorer</a>`);
   if (!t.to) return;
   $('m-act').querySelector('.way').remove();
   $('m-act').insertAdjacentHTML('afterbegin', `<div class="done" aria-hidden="true">${mark(keys.address, 54)}<i class="mid"></i>${mark(t.to, 54)}</div>`);
@@ -340,6 +340,7 @@ $('b-claim').onclick = act(async () => {
 });
 $('b-faucet').onclick = async () => {
   try {
+    if (FILE) { open(`${NODE}/#/faucet/${keys.address}`, '_blank', 'noopener'); return say('m-top', 'The page of the node opens: ask for the coins there. A file cannot do it for you.'); }
     say('m-top', 'Asking for coins…');
     const r = await api('/api/faucet', {method: 'POST', body: JSON.stringify({address: keys.address})});
     say('m-top', `${money(r.amount)} test coins are on their way.`, 'ok');
@@ -490,11 +491,11 @@ function withTokens(h) {
   return out.length ? [...h.filter((t) => !gone.has(t.id)), ...out].sort((a, b) => b.height - a.height) : h;
 }
 /** Coins a contract paid to this wallet: out of a shared wallet, a time lock. */
-const paidRow = (t) => `<div>${mark(t.from, 38, true)}<div class="grow"><a href="/#/tx/${esc(t.id)}">Received</a><div class="sub">from ${shared()[t.from] ? esc(shared()[t.from]) : `the contract <span class="mono">${esc(short(t.from))}</span>`}</div></div><div><div class="amt in">+${money(t.coins.amount)}</div><div class="sub" style="text-align:right">${esc(ago(t.time))}</div></div></div>`;
+const paidRow = (t) => `<div>${mark(t.from, 38, true)}<div class="grow"><a${FILE && ' target="_blank" rel="noreferrer"'} href="${NODE}/#/tx/${esc(t.id)}">Received</a><div class="sub">from ${shared()[t.from] ? esc(shared()[t.from]) : `the contract <span class="mono">${esc(short(t.from))}</span>`}</div></div><div><div class="amt in">+${money(t.coins.amount)}</div><div class="sub" style="text-align:right">${esc(ago(t.time))}</div></div></div>`;
 function tokenRow(t) {
   const me = keys.address, {from, to, amount} = t.move, out = from === me, self = out && to === me, other = out ? to : from, none = other === NOBODY;
   const title = self ? 'To yourself' : out ? (none ? 'Destroyed' : 'Sent') : none ? 'Newly made for you' : 'Received';
-  return `<div>${mark(none || self ? t.move.token : other, 38, none)}<div class="grow"><a href="/#/tx/${esc(t.id)}">${esc(title)}</a><div class="sub">${none || self ? `block ${fmt(t.height)}` : `${out ? 'to' : 'from'} <span class="mono">${esc(short(other))}</span>`}</div></div><div><div class="amt${out ? '' : ' in'}">${self ? '' : out ? '−' : '+'}${units(amount, t.token.decimals)} ${esc(tokenName(t.token))}</div><div class="sub" style="text-align:right">${t.ok ? esc(ago(t.time)) : 'a token new to you'}</div></div></div>`;
+  return `<div>${mark(none || self ? t.move.token : other, 38, none)}<div class="grow"><a${FILE && ' target="_blank" rel="noreferrer"'} href="${NODE}/#/tx/${esc(t.id)}">${esc(title)}</a><div class="sub">${none || self ? `block ${fmt(t.height)}` : `${out ? 'to' : 'from'} <span class="mono">${esc(short(other))}</span>`}</div></div><div><div class="amt${out ? '' : ' in'}">${self ? '' : out ? '−' : '+'}${units(amount, t.token.decimals)} ${esc(tokenName(t.token))}</div><div class="sub" style="text-align:right">${t.ok ? esc(ago(t.time)) : 'a token new to you'}</div></div></div>`;
 }
 async function activity() {
   let h; const me = keys.address;
@@ -510,7 +511,7 @@ async function activity() {
     const k = t.kind, to = k.to || k.validator, from = t.from === me, self = from && to === me, pay = k.type === 'transfer';
     const other = from ? to : t.from, title = pay ? (self ? 'To yourself' : from ? 'Sent' : 'Received') : k.type === 'call' ? (shared()[k.to] ? `${SHARED_WHAT[k.method] || 'Called ' + k.method}: ${shared()[k.to]}` : `Called ${k.method}`) : WHAT[k.type] || k.type;
     const amt = k.amount && k.type !== 'set_commission' ? (pay && !self ? (from ? '−' : '+') : '') + money(k.amount) : '';
-    return `${top}<div>${mark(other || me, 38, ['call', 'deploy', 'upgrade', 'set_admin'].includes(k.type))}<div class="grow"><a href="/#/tx/${esc(t.id)}">${esc(title)}</a><div class="sub">${other && !self ? `${from ? 'to' : 'from'} <span class="mono">${esc(short(other))}</span>` : `block ${fmt(t.height)}`}</div></div><div><div class="amt${pay && !from ? ' in' : ''}">${amt}</div><div class="sub" style="text-align:right">${esc(ago(t.time))}</div></div></div>`;
+    return `${top}<div>${mark(other || me, 38, ['call', 'deploy', 'upgrade', 'set_admin'].includes(k.type))}<div class="grow"><a${FILE && ' target="_blank" rel="noreferrer"'} href="${NODE}/#/tx/${esc(t.id)}">${esc(title)}</a><div class="sub">${other && !self ? `${from ? 'to' : 'from'} <span class="mono">${esc(short(other))}</span>` : `block ${fmt(t.height)}`}</div></div><div><div class="amt${pay && !from ? ' in' : ''}">${amt}</div><div class="sub" style="text-align:right">${esc(ago(t.time))}</div></div></div>`;
   }).join('') : '<div class="muted">Nothing yet. Your payments will be listed here.</div>';
 }
 async function refresh(strict) {
@@ -545,18 +546,68 @@ function drawMine() {
     e.innerHTML = d ? `<b>${money(d.amount)}</b><small>${d.unclaimed_rewards ? `earned ${money(d.unclaimed_rewards)}` : 'yours'}</small>` : '';
   }
 }
+/* ---------- a wallet file and its node ---------- */
+/** How the coins of a network are counted, by its rules. A node that says something else would make somebody sign another amount than he reads. */
+const COUNTS = {coin: [1, 1e6], decimals: [0, 6], min_fee: [1, 1e5], gas_per_unit: [1e6, 1]};
+const network = () => { try { return JSON.parse(store.get('qchain.network')); } catch { return null; } };
+/** Why this wallet file does not work with what a node says about itself; nothing if it does. */
+function strange(s) {
+  if (![1, 2, 3, 5].includes(s.protocol)) return s.protocol ? `This network has rules (protocol ${s.protocol}) that this wallet file does not know. A newer file may.` : 'This node is too old for a wallet file. It needs qchain 0.33 or later.';
+  for (const k in COUNTS) if (s[k] !== COUNTS[k][s.protocol >= 5 ? 1 : 0]) return 'This node counts coins in another way than its network does. Do not use it.';
+  const was = network();
+  return was && (was.chain !== s.chain_id || was.protocol !== s.protocol) ? `This node is on another network (${s.chain_id}) than the one you chose (${was.chain}). Your coins there are not the same coins.` : '';
+}
+/** Is the node chosen? If not, it is asked for. */
+async function known() {
+  const n = nodeOf(store.get('qchain.node') || '');
+  if (!n || !network()) { askNode(); return false; }
+  setNode(n); return true;
+}
+function askNode(why = '') {
+  clearInterval(timer); show('node'); $('n-url').value = store.get('qchain.node') || ''; say('m-node', why, 'bad'); $('b-connect').textContent = 'Connect'; other = null; $('n-url').focus();
+}
+let other = null; // the network that the button now says yes to
+$('n-url').oninput = () => { other = null; $('b-connect').textContent = 'Connect'; };
+$('b-connect').onclick = async () => {
+  const n = nodeOf($('n-url').value); if (!n) return say('m-node', 'This is not an address of a node. It looks like https://node.example or http://127.0.0.1:8080.', 'bad');
+  say('m-node', 'Asking the node…'); setNode(n);
+  let s; try { s = await api('/api/status'); } catch (e) { return say('m-node', sentence(e.message), 'bad'); }
+  if (!keys) return;
+  const same = other && other.chain === s.chain_id && other.protocol === s.protocol, was = network();
+  if (same) store.del('qchain.network');
+  const why = strange(s);
+  if (why) {
+    if (same) store.set('qchain.network', JSON.stringify(was)); // it is strange in more than the network
+    say('m-node', why, 'bad');
+    if (was && [1, 2, 3, 5].includes(s.protocol) && /another network/.test(why)) { other = {chain: s.chain_id, protocol: s.protocol}; $('b-connect').textContent = `Use network ${s.chain_id}`; }
+    return;
+  }
+  store.set('qchain.node', n); store.set('qchain.network', JSON.stringify({chain: s.chain_id, protocol: s.protocol}));
+  say('m-node', ''); enter().catch((e) => askNode(sentence(e.message)));
+};
+$('n-url').onkeydown = (e) => { if (e.key === 'Enter') $('b-connect').click(); };
+$('b-node').onclick = () => askNode();
+if (FILE) $('file-v').textContent = ` Wallet file ${FILE}.`;
+
 async function enter() {
   keys = Q.keysFromSeed(seed); const a = keys.address; tokenAge = 0;
+  let first = null;
+  if (FILE) {
+    if (!await known()) return;
+    try { first = await api('/api/status'); } catch (e) { return askNode(sentence(e.message)); }
+    const why = strange(first); if (why) return askNode(why);
+  }
 $('field').innerHTML = mark(a, 290);
   $('addr-short').textContent = short(a, 8, 6); $('me-copy').innerHTML = copyBtn(a, 'Copy address');
   $('addr').textContent = a; $('addr-copy').innerHTML = `<button type="button" class="btn" data-copy="${a}">Copy address</button>`; $('qr').innerHTML = qrSvg(a); const pk = toHex(keys.publicKey); $('pk').textContent = pk; $('pk-copy').innerHTML = `<button type="button" class="btn" data-copy="${pk}">Copy public key</button>`;
-  $('more').href = '/#/address/' + a; say('m-top', '');
+  $('more').dataset.at = '/#/address/' + a; setNode(NODE); say('m-top', '');
   const link = /^#shared-([0-9a-f]{64})$/.exec(location.hash);
   const con = /^#contract-([0-9a-f]{64})(?:-([a-z0-9_]+))?$/.exec(location.hash);
   tab(link ? 'shared' : con ? 'contract' : TABS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'send');
   if (link && !shared()[link[1]]) { $('g-add').open = true; $('g-addr').value = link[1]; }
   if (con) { $('c-addr').value = con[1]; askAbout(con[2] || true); }
-  const s = await api('/api/status'); chainId = s.chain_id; setMoney(s); $('k-wait').textContent = MONEY.unbonding;
+  const s = first || await api('/api/status');
+  chainId = s.chain_id; setMoney(s); $('k-wait').textContent = MONEY.unbonding;
   $('b-faucet').classList.toggle('hide', !s.faucet); if (s.faucet) $('b-faucet').textContent = `Get ${money(s.faucet.amount)} free test coins`;
   show('main'); lastUse = Date.now();
   await Promise.all([refresh(), loadVals()]);

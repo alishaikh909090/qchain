@@ -1,4 +1,4 @@
-# Security assumptions and known limitations (v0.32.0)
+# Security assumptions and known limitations (v0.33.0)
 
 qchain is a research prototype. It has **not** been independently audited. Nothing here is a claim of
 production readiness. This file lists what the design assumes and what is known to be missing.
@@ -88,6 +88,9 @@ Cryptography
   The page is served by the node it talks to, so that node's operator (or anyone on a plain-HTTP path) can
   serve JavaScript that steals keys: use HTTPS and a node you trust. The encrypted vault is stored per origin,
   so a new address (a new tunnel URL) shows an empty wallet; the 24 recovery words restore it.
+- The wallet as a file (`wallet/qchain-wallet.html`, v0.33) is not served by a node and cannot be changed by one. Its rules (a content security policy with the hashes of its scripts) let no other script run. It checks what the node says
+  about the coins against the protocol's numbers, and the network against the one chosen first; that first time it has to believe the node. It has no proof of balances or of what happened to a transaction. Whoever can change files on your computer can change it,
+  and in Chrome pages opened from the disk share one storage, so another file opened there can read the locked key and try passwords on it (PBKDF2-SHA256 and AES-256-GCM): take a long one.
 
 Economics
 - Rewards are a flat 1,000 per block to the proposer's pool; no inflation schedule, no fee burning design,

@@ -66,6 +66,90 @@ const WOFF2: &str = "font/woff2";
 const PAGE_RULES: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; \
     img-src 'self' data:; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'";
 
+fn base64(b: &[u8]) -> String {
+    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(b.len().div_ceil(3) * 4);
+    for c in b.chunks(3) {
+        let n = (0..3).fold(0u32, |n, i| n << 8 | *c.get(i).unwrap_or(&0) as u32);
+        for i in 0..4 {
+            match i <= c.len() {
+                true => out.push(A[(n >> (18 - 6 * i) & 63) as usize] as char),
+                false => out.push('='),
+            }
+        }
+    }
+    out
+}
+
+/// The wallet page with everything it needs in one file (`qchain wallet-file`). A page that a node serves is what that node wants it to be, and
+/// it handles keys; a file stays as it is, and its hash can be compared. It asks for the node to use. Its scripts are named by their hashes, so
+/// nothing else runs in it, whatever a node answers.
+pub fn wallet_file() -> String {
+    use sha2::Digest;
+    let get = |name: &str| {
+        let f = FILES
+            .iter()
+            .find(|f| f.0 == name)
+            .expect("a file of the page");
+        f.2
+    };
+    let text = |name: &str| std::str::from_utf8(get(name)).expect("text");
+    let mut page = WALLET.to_string();
+    let mut change = |from: &str, to: &str| {
+        assert_eq!(page.matches(from).count(), 1, "{from}");
+        page = page.replacen(from, to, 1);
+    };
+    change(
+        "<link rel=\"preload\" href=\"/ui/sans-1.woff2\" as=\"font\" type=\"font/woff2\" crossorigin>\n",
+        "",
+    );
+    let mut css = text("/ui/ui.css").to_string();
+    for font in ["/ui/sans-1.woff2", "/ui/mono-1.woff2"] {
+        css = css.replace(
+            font,
+            &format!("data:font/woff2;base64,{}", base64(get(font))),
+        );
+    }
+    change(
+        "<link rel=\"stylesheet\" href=\"/ui/ui.css\">",
+        &format!("<style>\n{css}</style>"),
+    );
+    let mut hashes = String::new();
+    for name in [
+        "/ui/ui.js",
+        "/wallet.js",
+        "/ui/wallet-page.js",
+        "/ui/about.js",
+        "/ui/shared.js",
+    ] {
+        let js = text(name);
+        assert!(!js.contains("</script") && !js.contains("<!--"), "{name}");
+        hashes += &format!(" 'sha256-{}'", base64(&sha2::Sha256::digest(js.as_bytes())));
+        change(
+            &format!("<script src=\"{name}\"></script>"),
+            &format!("<script>{js}</script>"),
+        );
+    }
+    let rules = format!(
+        "default-src 'none'; script-src{hashes}; style-src 'unsafe-inline'; font-src data:; img-src data:; \
+         connect-src http: https:; form-action 'none'; base-uri 'none'"
+    );
+    change(
+        "<meta charset=\"utf-8\">",
+        &format!(
+            "<meta charset=\"utf-8\">\n<meta http-equiv=\"Content-Security-Policy\" content=\"{rules}\">"
+        ),
+    );
+    change(
+        "<html lang=\"en\">",
+        &format!(
+            "<html lang=\"en\" data-file=\"{}\">",
+            env!("CARGO_PKG_VERSION")
+        ),
+    );
+    page
+}
+
 pub enum ApiReq {
     Status,
     Blocks {
@@ -547,9 +631,12 @@ fn handle(mut rq: tiny_http::Request, limit: &RateLimit, ev: &Sender<Ev>) -> Res
     let peer = client_ip(&rq);
     let url = rq.url().to_string();
     let is_get = *rq.method() == tiny_http::Method::Get;
+    // a wallet that is a file of its own (`wallet_file`) sends these. Whoever may read may also ask what a call would do, and a
+    // transaction carries its signature
+    let anywhere = matches!(url.as_str(), "/api/tx" | "/api/view" | "/api/try");
     let reply = if !limit.allow(peer) {
         err(429, "too many requests; slow down")
-    } else if !is_get && !same_origin(&rq) {
+    } else if !is_get && !anywhere && !same_origin(&rq) {
         // a web page on another site must not make visitors' browsers call the faucet (it would
         // spend the faucet from each visitor's IP address, getting round the per-IP cooldown)
         err(403, "cross-site requests are not accepted")
@@ -605,9 +692,9 @@ fn handle(mut rq: tiny_http::Request, limit: &RateLimit, ev: &Sender<Ev>) -> Res
         .with_header(tiny_http::Header::from_bytes("Content-Security-Policy", PAGE_RULES).unwrap())
         .with_header(tiny_http::Header::from_bytes("X-Content-Type-Options", "nosniff").unwrap())
         .with_header(tiny_http::Header::from_bytes("Referrer-Policy", "no-referrer").unwrap());
-    if is_get {
-        // public read API: any site may read it. Writes (transactions, faucet) are same-origin only,
-        // so a web page a visitor happens to open cannot spend the faucet in their name.
+    if is_get || anywhere {
+        // public read API: any site may read it. The faucet is same-origin only,
+        // so a web page a visitor happens to open cannot spend it in their name.
         resp = resp.with_header(
             tiny_http::Header::from_bytes("Access-Control-Allow-Origin", "*").unwrap(),
         );
@@ -717,6 +804,80 @@ mod tests {
             js.contains(&format!("'{hash}'")),
             "MULTISIG in ui.js needs {hash}"
         );
+    }
+
+    #[test]
+    fn the_wallet_file_needs_nothing_else() {
+        for (b, t) in [
+            ("", ""),
+            ("f", "Zg=="),
+            ("fo", "Zm8="),
+            ("foo", "Zm9v"),
+            ("foob", "Zm9vYg=="),
+        ] {
+            assert_eq!(base64(b.as_bytes()), t);
+        }
+        assert_eq!(base64(&[0xfb, 0xff, 0xbf]), "+/+/");
+        let f = wallet_file();
+        // the one in the repository is this one: `cargo run --release -- wallet-file --out wallet/qchain-wallet.html`
+        assert!(
+            f == include_str!("../wallet/qchain-wallet.html"),
+            "wallet/qchain-wallet.html is old"
+        );
+        for no in [
+            "src=\"/",
+            "<link rel=\"stylesheet",
+            "url(/",
+            "preload",
+            "<script src",
+        ] {
+            assert!(!f.contains(no), "{no}");
+        }
+        assert_eq!(
+            (f.matches("<script>").count(), f.matches("'sha256-").count()),
+            (5, 5)
+        );
+        let rules = f
+            .split("Content-Security-Policy\" content=\"")
+            .nth(1)
+            .unwrap();
+        let rules = rules.split('"').next().unwrap();
+        assert!(rules.starts_with("default-src 'none'; script-src 'sha256-"));
+        assert!(!rules.contains("script-src 'self'") && !rules.contains("eval"));
+        assert!(!rules.split(';').nth(1).unwrap().contains("unsafe"));
+    }
+
+    /// The numbers with which a wallet file checks what a node says are those of the rules.
+    #[test]
+    fn the_wallet_file_knows_the_rules() {
+        let js = FILES
+            .iter()
+            .find(|f| f.0 == "/ui/wallet-page.js")
+            .unwrap()
+            .2;
+        let js = std::str::from_utf8(js).unwrap();
+        let (a, b) = (crate::rules::rules(3), crate::rules::rules(5));
+        let n = |x: u64| match x {
+            1_000_000 => "1e6".to_string(),
+            100_000 => "1e5".to_string(),
+            x => x.to_string(),
+        };
+        let want = format!(
+            "const COUNTS = {{coin: [{}, {}], decimals: [{}, {}], min_fee: [{}, {}], gas_per_unit: [{}, {}]}};",
+            n(a.coin),
+            n(b.coin),
+            a.decimals,
+            b.decimals,
+            n(a.relay_fee),
+            n(b.relay_fee),
+            n(a.gas_per_unit),
+            n(b.gas_per_unit)
+        );
+        assert!(js.contains(&want), "{want}");
+        for p in 0..9 {
+            assert_eq!(crate::rules::known(p), [1, 2, 3, 5].contains(&p));
+        }
+        assert_eq!(js.matches("[1, 2, 3, 5].includes(s.protocol)").count(), 2);
     }
 
     #[test]

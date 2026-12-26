@@ -1,5 +1,19 @@
 # Release notes
 
+## v0.33.0 — the wallet as a file that no node can change (no rule changed)
+
+Not audited. **Nothing changes in the rules**, in the messages or on disk; it runs together with older versions.
+
+- **`wallet/qchain-wallet.html`** (AUDIT_PREP O19). The wallet page has always come from the node it talks to, so whoever runs that node could change it and take your keys. This is the same wallet as one file on your own computer: open it, make a wallet or bring yours back with its 24 words,
+  and give it the address of a node. `qchain wallet-file` writes the same file and prints its SHA-256; a test compares the two.
+  - It loads nothing from anywhere, and only its own scripts run in it, whatever a node answers.
+  - It does not take a node's word for how coins are counted, since a node that lies there could make you sign a million times what you read: that has to fit the rules the file knows. It remembers the network, and asks before it goes to another.
+  - What a node can still do: show wrong balances, keep a transaction to itself, or name a fee that is too high, which you see before you sign. The file needs a node of this version or later.
+  - The locked key is in the browser's storage for files. In Chrome all files opened from the disk share it, so do not open pages that strangers sent you as files in the browser that has your wallet.
+- Nodes take `/api/tx`, `/api/view` and `/api/try` from other sites, too; the faucet still only from their own page. `/api/status` has the `protocol`.
+- **Checks:** 26 of the 77 of `tests/run-all.sh`: unit tests (331), every page test on protocol 3 and the explorer, wallet, shared wallets and the file on protocol 5, both test networks, and a network half of v0.29.0 and half of this version for ten minutes. New is `tests/wallet_file_ui.py`, with a node that lies about
+  the rules, the coins and the network. The rest was last run on v0.32.0, all of it; consensus, storage and messages have not changed since.
+
 ## v0.32.0 — when more transactions wait than fit, the better paid ones come first (no rule changed)
 
 Not audited. **Nothing changes in the rules**, in the messages or on disk. It runs together with older versions; each node decides for itself which transactions it keeps and, when it leads, which it takes.

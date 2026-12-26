@@ -241,6 +241,11 @@ enum Cmd {
         #[arg(long)]
         fee: Option<String>,
     },
+    /// Write the wallet page as one file that asks for the node to use, so that no node can change the page that handles your keys
+    WalletFile {
+        #[arg(long, default_value = "qchain-wallet.html")]
+        out: PathBuf,
+    },
     /// Query a balance (wallet name or hex address)
     Balance {
         #[arg(long, default_value = "net")]
@@ -694,6 +699,20 @@ fn main() {
             amount,
             fee,
         } => client::send(&dir, &node, &from, &to, &amount, fee.as_deref()),
+        Cmd::WalletFile { out } => {
+            use sha2::Digest;
+            let page = qchain::api::wallet_file();
+            if let Err(e) = std::fs::write(&out, &page) {
+                eprintln!("{}: {e}", out.display());
+                std::process::exit(1);
+            }
+            let hash = hex::encode(sha2::Sha256::digest(page.as_bytes()));
+            println!(
+                "{} ({} KB)\nSHA-256 {hash}",
+                out.display(),
+                page.len() / 1000
+            );
+        }
         Cmd::Balance { dir, node, who } => client::balance(&dir, &node, &who),
         Cmd::Status { dir, node } => client::status(&dir, &node),
         Cmd::Attack { dir, node } => client::attack(&dir, &node),

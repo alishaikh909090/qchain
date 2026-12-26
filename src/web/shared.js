@@ -73,7 +73,7 @@ function drawGroup() {
   $('g-one').classList.toggle('hide', !g);
   if (!g) return;
   const k = kept(), known = (a) => k[a] === 1 || tokens.some((x) => x.address === a && trusted(x, k)), toks = g.tokens.filter((t) => t.standard && known(t.address)), others = g.tokens.length - toks.length;
-  put('g-head', `${mark(g.address, 74, true)}<div class="grow"><h2>${esc(l[group])}</h2><div class="mono break small">${esc(g.address)}</div><div>${copyBtn(g.address, 'Copy address')}${copyBtn(`${location.origin}/wallet#shared-${g.address}`, 'Copy link for the other owners')}<a class="copy" href="/#/address/${esc(g.address)}">What it did so far</a></div></div>`);
+  put('g-head', `${mark(g.address, 74, true)}<div class="grow"><h2>${esc(l[group])}</h2><div class="mono break small">${esc(g.address)}</div><div>${copyBtn(g.address, 'Copy address')}${copyBtn(`${FILE ? NODE : location.origin}/wallet#shared-${g.address}`, 'Copy link for the other owners')}<a class="copy" ${FILE && ' target="_blank" rel="noreferrer"'} href="${NODE}/#/address/${esc(g.address)}">What it did so far</a></div></div>`);
   put('g-worth', `<div class="bal2">${money(g.coins)} <small>${coinWord(g.coins)}</small></div>${toks.map((t) => `<div>${units(t.balance, t.decimals)} ${esc(tokenName(t))} <span class="mono muted small">${esc(short(t.address, 6, 4))}</span></div>`).join('')}${others ? `<div class="muted small">${plural(others, 'other token')}. Add one you know under Tokens to use it here.</div>` : ''}`);
   put('g-own', `<div>${g.owners.length === 1 ? 'One owner:' : `${g.need} of ${g.owners.length} owners must agree:`}</div><div class="owns">${g.owners.map((a) => ownerRow(a)).join('')}</div>${g.owners.includes(keys.address) ? '' : '<div class="note bad">You are not an owner of it (any more). You can look, but not agree.</div>'}`);
   put('g-open', g.list.length ? g.list.map((p) => proposalCard(p, g)).join('') + (g.more > 0 ? `<div class="muted">and ${fmt(g.more)} older ones</div>` : '') : '<div class="muted">Nothing is waiting for a decision.</div>');
@@ -114,7 +114,7 @@ $('b-g-make').onclick = act(async () => {
   const me = keys.address, others = people2('g-others'), all = [me, ...others.filter((a) => a !== me)], name = $('g-name').value.trim().slice(0, 40);
   if (!name) throw wrong('g-name', 'Give it a name. Only you see it.');
   checkPeople('g-others', others); if (all.length < 2) throw wrong('g-others', 'Name at least one more owner.');
-  const need = Number($('g-need').value), code = new Uint8Array(await (await fetch(MULTISIG_FILE)).arrayBuffer());
+  const need = Number($('g-need').value), code = new Uint8Array(await (await fetch(NODE + MULTISIG_FILE)).arrayBuffer());
   if (!MULTISIG.includes(Q.sha3(toHex(code)))) throw new Error('This node gave another contract than the one this page knows. Nothing was made.');
   const gas = 2e6, x = await send({type: 'deploy', code, input: Q.encodeArgs(['u64:' + need, ...all.map((a) => 'addr:' + a)]), gas, admin: null}, 'Make this shared wallet?',
     [['Must agree', `${need} of ${all.length}`, true], ...all.map((a, i) => [i ? 'Owner' : 'Owner (you)', party(a)]), depositRow()], {fee: gasFee(gas), warn: risk(need, all.length), yes: 'Make it', to: 'none'});

@@ -1,5 +1,5 @@
 @echo off
-rem One step: build and test v0.32.0, measure gas on this laptop, then start the new contracts chain
+rem One step: build and test v0.33.0, measure gas on this laptop, then start the new contracts chain
 rem (the old chain is kept as pubnet-protocol2\). Takes 10-20 minutes. Progress: logs\upgrade.log
 setlocal
 cd /d "%~dp0"

@@ -1,6 +1,6 @@
-# qchain protocol specification (v0.32.0)
+# qchain protocol specification (v0.33.0)
 
-Status: describes what qchain v0.32.0 does, so that an auditor can check the code against it and another
+Status: describes what qchain v0.33.0 does, so that an auditor can check the code against it and another
 team could write a compatible client. Not audited. Where this document and the code disagree, the code
 is what runs today and the disagreement is a bug to report.
 
@@ -474,7 +474,7 @@ clock. Peers: 128 inbound connections (8 per IP), 16 outbound dials, handshakes 
 and 32 in progress at most, message rate limits per peer (a `View` costs 10 messages, `GetBlocks` 20,
 `GetValidators` 5); per-IP limits count IPv6 per /64. A node peer quiet for 5 s is sent `GetStatus`;
 one silent for 15 s is disconnected and redialed. HTTP API: 20 requests per second per IP,
-cross-site POSTs refused, request bodies up to 256 KiB. Mempool checks of contract transactions do not
+cross-site POSTs refused except to `/api/tx`, `/api/view` and `/api/try` (v0.33, for wallet files), request bodies up to 256 KiB. Mempool checks of contract transactions do not
 run the contract (`apply_tx_envelope`): validity does not depend on what the contract does. A leader
 leaves a contract transaction that does not fit the block's gas or byte budget, and that sender's later
 transactions, for the next block. Read-only calls (`view_call`, `POST /api/view`, P2P `View`) run with

@@ -88,6 +88,7 @@ r relay python3 tests/evil_relay.py
 r web bash tests/web_net.sh explorer_ui.py wallet_ui.py
 r web-tokens bash tests/web_net.sh token_ui.py
 r web-shared bash tests/web_net.sh shared_ui.py
+r web-file bash tests/web_net.sh wallet_file_ui.py
 r template bash tests/template.sh
 r source-check bash tests/source_check.sh
 r web-about bash tests/web_net.sh about_ui.py
@@ -114,6 +115,7 @@ four net-faults python3 tests/net_faults.py
 four web bash tests/web_net.sh explorer_ui.py wallet_ui.py
 four web-tokens bash tests/web_net.sh token_ui.py
 four web-shared bash tests/web_net.sh shared_ui.py
+four web-file bash tests/web_net.sh wallet_file_ui.py
 four web-about bash tests/web_net.sh about_ui.py
 r fuzz env SECS="$QCHAIN_FUZZ_SECS" bash fuzz/run-all.sh
 [ $FAILED = 0 ] && say "ALL CHECKS PASSED (what was not run is above)" || say "$FAILED FAILED"

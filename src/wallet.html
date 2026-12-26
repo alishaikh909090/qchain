@@ -152,21 +152,22 @@ dialog form{display:grid;gap:18px;padding:26px}
 .sum{display:grid;grid-template-columns:auto minmax(0,1fr);gap:9px 20px}
 .sum dt{color:var(--muted)}.sum dd{text-align:right;overflow-wrap:anywhere}
 .sum .total{font-size:26px;font-weight:600;letter-spacing:-.02em}
+.filed{display:none}[data-file] .filed{display:inline}[data-file] .served{display:none}
 </style>
 </head>
 <body>
 <a class="skip" href="#main">Skip to the content</a>
 <div class="wrap">
 <header class="top">
-  <a class="brand" href="/wallet"><span data-logo></span><span translate="no">qchain</span> <small>wallet</small></a>
-  <div class="end"><button class="icon-btn" id="theme" type="button" aria-label="Light or dark"></button><a class="btn small" href="/">Explorer</a><button class="btn small hide" id="b-lock">Lock</button></div>
+  <a class="brand" href="/wallet" data-at="/wallet"><span data-logo></span><span translate="no">qchain</span> <small>wallet</small></a>
+  <div class="end"><button class="icon-btn" id="theme" type="button" aria-label="Light or dark"></button><button class="btn small hide" id="b-node">Node</button><a class="btn small" id="to-explorer" href="/" data-at="/">Explorer</a><button class="btn small hide" id="b-lock">Lock</button></div>
 </header>
 <main id="main" tabindex="-1">
 
 <div class="hide" id="v-welcome"><div class="hello">
   <div class="txt">
     <h1>A wallet made for the age of quantum computers</h1>
-    <p>Your key is made in this browser and is never sent anywhere. The page itself comes from the node you opened, so use one you trust.</p>
+    <p>Your key is made in this browser and is never sent anywhere. <span class="served">The page itself comes from the node you opened, so use one you trust.</span><span class="filed">This wallet is a file on your own computer, so no node can change it.</span></p>
     <div class="note bad hide" id="insecure">This browser will not make keys on a page opened over plain http. Open the wallet through its https link, or on the computer that runs the node.</div>
     <div class="btns"><button class="btn go" id="b-new">Create a wallet</button><button class="btn" id="b-import">I have 24 words</button></div>
     <p style="font-size:15px">A test network. The coins have no value and the software has not been audited.</p>
@@ -205,6 +206,16 @@ dialog form{display:grid;gap:18px;padding:26px}
     <div class="msg box bad" id="m-unlock" role="alert"></div>
     <div class="btns"><button class="btn go" id="b-unlock">Unlock</button></div>
     <details><summary>I forgot the password</summary><div><p>Remove the wallet from this browser, then bring it back with your 24 words. Without the words the coins are lost.</p><div><button class="btn bad" id="b-forget">Remove it from this browser</button></div></div></details>
+  </div>
+</div>
+
+<div class="gate hide" id="v-node">
+  <h1>Which node?</h1>
+  <p>This wallet is a file and needs a node to look at the network and to pass your transactions on. A node cannot take your coins, and you see what you sign. It could show you wrong balances, name a fee that is too high or keep a transaction to itself, so use your own or one you trust.</p>
+  <div class="panel">
+    <label>Address of the node <input id="n-url" name="n-url" class="mono" inputmode="url" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="https://node.example"><span class="hint">Your own node on this computer: http://127.0.0.1:8080</span></label>
+    <div class="msg box bad" id="m-node" role="alert"></div>
+    <div class="btns"><button class="btn go" id="b-connect">Connect</button></div>
   </div>
 </div>
 
@@ -318,11 +329,11 @@ dialog form{display:grid;gap:18px;padding:26px}
       <div class="act"><div class="msg box" id="m-act" role="status"></div></div>
     </div>
 
-    <div class="panel" id="past"><header><h2>Activity</h2><a id="more" href="/">See it in the explorer</a></header><div class="list" id="hist"></div></div>
+    <div class="panel" id="past"><header><h2>Activity</h2><a id="more" href="/" data-at="/">See it in the explorer</a></header><div class="list" id="hist"></div></div>
   </div>
 </div></div>
 </main>
-<div class="foot"><span>Keys: ML-DSA-65, a signature standard made to withstand quantum computers.</span><span>A test network. Its coins have no value.</span></div>
+<div class="foot"><span>Keys: ML-DSA-65, a signature standard made to withstand quantum computers.</span><span>A test network. Its coins have no value.<span class="filed" id="file-v"></span></span></div>
 </div>
 
 <dialog id="cf"><form method="dialog">

@@ -3123,6 +3123,7 @@ impl Node {
                 let ms = |t: Duration| t.as_secs_f64() * 1e3;
                 ok_json(serde_json::json!({
                     "chain_id": self.chain.chain_id,
+                    "protocol": s.protocol,
                     "height": self.chain.height(),
                     "tip": hex::encode(self.chain.tip().header.hash()),
                     "round": self.eng.round(),

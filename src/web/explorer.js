@@ -237,9 +237,9 @@ const pages = {
       ['Public key', con ? 'None. Only the contract\'s own code can move its coins.' : key ? keyRow(key) : acc.has_pubkey ? 'Known to the chain (ML-DSA-65). Load the page again to see it.' : 'Not known yet. It comes with the first transaction sent.']])}</section>`, wire: con && (() => wireContract(con))};
   },
 
-  async faucet() {
+  async faucet(q, to = '') {
     if (!status || !status.faucet) return {stage: head('Free test coins', 'This node gives none.'), html: ''};
-    return {stage: head('Free test coins', `${money(status.faucet.amount)} coins for trying things out. They have no value. No address yet? <a href="/wallet">Make one in the wallet</a>: the key is made in your browser and stays there.`), html: `<section class="panel"><form class="ask" id="fa" style="grid-template-columns:1fr auto;border-top:0"><input id="fa-a" name="address" placeholder="Your address, 64 characters" spellcheck="false" autocomplete="off" aria-label="Your address"><button class="btn go">Send me ${money(status.faucet.amount)} coins</button></form><div class="answer" id="fa-out" role="status"></div></section>`};
+    return {stage: head('Free test coins', `${money(status.faucet.amount)} coins for trying things out. They have no value. No address yet? <a href="/wallet">Make one in the wallet</a>: the key is made in your browser and stays there.`), html: `<section class="panel"><form class="ask" id="fa" style="grid-template-columns:1fr auto;border-top:0"><input id="fa-a" name="address" placeholder="Your address, 64 characters" value="${/^[0-9a-f]{64}$/.test(to) ? to : ''}" spellcheck="false" autocomplete="off" aria-label="Your address"><button class="btn go">Send me ${money(status.faucet.amount)} coins</button></form><div class="answer" id="fa-out" role="status"></div></section>`};
   },
 };
 

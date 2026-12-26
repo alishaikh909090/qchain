@@ -42,8 +42,20 @@ const store = {
   set: (k, v) => { try { localStorage.setItem(k, v); } catch {} },
   del: (k) => { try { localStorage.removeItem(k); } catch {} },
 };
+/** The wallet as a file of its own (`qchain wallet-file`) is told which node to ask. A page that a node serves asks that node. */
+const FILE = document.documentElement.dataset.file || '';
+let NODE = '';
+/** What somebody typed as a node, as the beginning of its addresses. Only http and https, and nothing after the host. */
+function nodeOf(text) {
+  text = text.trim(); if (!text) return null;
+  try { const u = new URL(/^[a-z]+:\/\//i.test(text) ? text : (/^(localhost|[\d.]+|\[[\da-f:]+\])(:|\/|$)/i.test(text) ? 'http://' : 'https://') + text); return /^https?:$/.test(u.protocol) && !u.username && !u.password ? u.origin : null; } catch { return null; }
+}
+function setNode(origin) {
+  NODE = origin;
+  for (const e of document.querySelectorAll('a[data-at]')) { e.href = NODE + e.dataset.at; if (FILE) { e.target = '_blank'; e.rel = 'noreferrer'; } }
+}
 async function api(path, o) {
-  const r = await fetch(path, o);
+  let r; try { r = await fetch(NODE + path, o); } catch (e) { throw FILE ? new Error(`No answer from ${NODE}. Is it on, and is the address right?`) : e; }
   const t = await r.text();
   let d; try { d = JSON.parse(t); } catch { d = {error: t}; }
   if (!r.ok) throw new Error(d.error || 'The node answered with error ' + r.status);
