@@ -25,6 +25,7 @@ use crate::crypto::*;
 use crate::here::{Here, Item, Told, VoteId};
 use crate::outbox::{Outbox, outbox};
 use crate::p2p::{self, Msg};
+use crate::pool::Pool;
 use crate::relay::Relay;
 use crate::routes::{self, Routes};
 use crate::rules::Rules;
@@ -61,7 +62,7 @@ const ON_ITS_WAY: Duration = Duration::from_millis(150);
 const SOON: Duration = Duration::from_millis(100);
 const SYNC_GRACE: Duration = Duration::from_millis(3000);
 const SYNC_BATCH: usize = 200;
-const MEMPOOL_MAX: usize = 10_000;
+pub const MEMPOOL_MAX: usize = 10_000;
 
 /// A pending transaction that this node has for this long goes into its block when validators with 2/3 of the
 /// stake it is connected to have it; before, when all of them do.
@@ -76,38 +77,6 @@ fn vote_id(v: &SignedVote) -> VoteId {
 /// Rounds in `Here::proposals`, the latest ones.
 const MAX_ROUNDS_TOLD: usize = 64;
 
-/// Which of the pending transactions `(nonce, sender, spread)` to put in a block, at most `n`: the lowest nonces
-/// first (keeps each sender's order), those that are `spread` and only a few that are still on their way. A block
-/// of transactions that everyone has is a few KB to send; each other one costs 5 KB to every peer while the
-/// round's time runs.
-fn choose(pool: &[(u64, Address, bool)], n: usize) -> Vec<usize> {
-    let mut order: Vec<usize> = (0..pool.len()).collect();
-    order.sort_by_key(|i| pool[*i].0);
-    let mut few = match pool.iter().any(|t| t.2) {
-        true => MIN_PROPOSE_TXS / 2,
-        false => MIN_PROPOSE_TXS,
-    };
-    let (mut out, mut wait) = (vec![], HashSet::new());
-    for i in order {
-        let (_, from, spread) = &pool[i];
-        if out.len() >= n {
-            break;
-        }
-        if wait.contains(from) {
-            continue;
-        }
-        if !spread {
-            if few == 0 {
-                wait.insert(*from); // its later ones cannot go before it
-                continue;
-            }
-            few -= 1;
-        }
-        out.push(i);
-    }
-    out
-}
-
 /// Does this tx meet the relay fee policy? (Protocol 5 has a lowest fee as a rule; it is the same.)
 pub fn pays_relay_fee(tx: &Tx, r: &Rules) -> bool {
     tx.body.fee >= r.relay_fee || free_of_charge(&tx.body.kind)
@@ -115,6 +84,8 @@ pub fn pays_relay_fee(tx: &Tx, r: &Rules) -> bool {
 /// How far a proposal's header time may be ahead of this node's clock before it refuses to vote.
 pub(crate) const MAX_CLOCK_DRIFT_MS: u64 = 15_000;
 const MEMPOOL_PER_SENDER: usize = 64;
+/// Lines of one kind that anybody can cause, in a minute.
+const LOG_SOME: u64 = 50;
 /// Local proposer policy (NOT a consensus rule): at most this many transactions in a block we propose.
 /// Without it a leader packs the whole mempool; measured on a 2-core box, a ~1450-tx block took longer
 /// to verify than the propose timeout and cost 3 rounds. Validators still accept larger blocks.
@@ -646,12 +617,14 @@ struct Node {
     peers: HashMap<u64, Peer>,
     kick: RefCell<Vec<u64>>,
     known_peers: BTreeSet<String>,
-    /// pending transactions with their id (hashing a 5 KB tx costs ~20 us; ids are cached so a
-    /// 10,000-entry mempool is not re-hashed after every block)
-    mempool: Vec<(Hash, Tx)>,
-    mempool_ids: HashMap<Hash, usize>,
-    /// pending transactions per sender (kept in step with `mempool`; avoids an O(mempool) scan per tx)
-    pending_by: HashMap<Address, usize>,
+    /// pending transactions
+    mempool: Pool,
+    /// ids of those that had to go or were not taken because there are too many: not fetched again before the next block
+    passed: HashSet<Hash>,
+    /// lines of `log_some` since when, by kind
+    some: HashMap<&'static str, (Instant, u64)>,
+    /// `Pool::price_for` a block, as of when
+    price: Option<(Instant, u64)>,
     eng: Engine,
     /// engine state last written to disk (skip identical writes)
     persisted: Option<Vec<u8>>,
@@ -835,6 +808,24 @@ fn now_ms() -> u64 {
 impl Node {
     fn log(&self, s: String) {
         println!("[{} #{}] {}", self.name, self.chain.height(), s);
+    }
+    /// What anybody can cause as often as he likes: `LOG_SOME` lines of each kind in a minute, then only how many more there were.
+    fn log_some(&mut self, kind: &'static str, s: String) {
+        self.log_more();
+        let n = &mut self.some.entry(kind).or_insert((Instant::now(), 0)).1;
+        *n += 1;
+        if *n <= LOG_SOME {
+            self.log(s);
+        }
+    }
+    fn log_more(&mut self) {
+        let old = |at: Instant| at.elapsed() >= Duration::from_secs(60);
+        for (kind, (_, n)) in self.some.iter().filter(|(_, (at, _))| old(*at)) {
+            if *n > LOG_SOME {
+                self.log(format!("{} more {kind} in a minute", *n - LOG_SOME));
+            }
+        }
+        self.some.retain(|_, (at, _)| !old(*at));
     }
     /// Consensus trace, only with QCHAIN_TRACE_CONSENSUS=1 (diagnostics for tests; off by default,
     /// changes nothing else). Each line carries milliseconds since the Unix epoch.
@@ -1038,28 +1029,29 @@ impl Node {
 
     // ---------- own transactions (evidence, unjail, faucet) ----------
     fn submit_signed(&mut self, kp_is_faucet: bool, kind: TxKind) -> Tx {
-        let (kp, who) = if kp_is_faucet {
-            let f = self.faucet.as_ref().unwrap();
-            (f, f.address())
-        } else {
-            (self.key.as_ref(), self.me)
+        let who = match &self.faucet {
+            Some(f) if kp_is_faucet => f.address(),
+            _ => self.me,
         };
-        let pending = self.pending(&who) as u64;
-        let nonce = self.chain.state.acct(&who).nonce + pending;
+        let acct = self.chain.state.acct(&who);
+        let nonce = acct.nonce + self.mempool.count(&who) as u64;
         // faucet payouts pay the relay fee like anyone else; evidence and unjail are exempt
         let fee = if kp_is_faucet {
-            self.chain.state.rules().relay_fee
+            crate::pool::fee_at(self.price_now(), self.chain.state.rules().relay_fee)
         } else {
             0
         };
+        let kp = match &self.faucet {
+            Some(f) if kp_is_faucet => f,
+            _ => self.key.as_ref(),
+        };
         let mut tx = Tx::build(kp, kind, fee, nonce, self.chain.chain_id);
-        if self.chain.state.acct(&who).pk.is_some() {
+        if acct.pk.is_some() {
             tx = tx.without_pk();
         }
         let id = tx.id();
-        self.mempool_ids.insert(id, self.mempool.len());
-        self.mempool.push((id, tx.clone()));
-        *self.pending_by.entry(who).or_default() += 1;
+        let price = crate::pool::price(&tx, self.chain.state.rules());
+        (self.mempool).insert(tx.clone(), price, acct.nonce, acct.balance);
         self.spread(id, &tx, &[]);
         tx
     }
@@ -1110,7 +1102,7 @@ impl Node {
         // each once, however often it was asked for
         let ids: BTreeSet<Hash> = ids.into_iter().take(crate::relay::IDS).collect();
         for id in ids {
-            let Some((_, t)) = self.mempool_ids.get(&id).map(|i| &self.mempool[*i]) else {
+            let Some(t) = self.mempool.get(&id) else {
                 gone.push(id);
                 continue;
             };
@@ -1125,14 +1117,20 @@ impl Node {
             self.send(pid, Msg::Txs(some, gone));
         }
     }
-    /// After anything was taken out of the mempool.
-    fn index_mempool(&mut self) {
-        let ids = self.mempool.iter().map(|(id, _)| *id);
-        self.mempool_ids = ids.zip(0..).collect();
+    /// What a transaction has to pay to be in the next block, as a price (`crate::pool`).
+    fn price_now(&mut self) -> u64 {
+        match self.price {
+            Some((at, p)) if at.elapsed() < Duration::from_secs(1) => p,
+            _ => {
+                let p = self.mempool.price_for(self.pace);
+                self.price = Some((Instant::now(), p));
+                p
+            }
+        }
     }
 
     /// At most `n` pending transactions for a block of this node, preferably those that the validators it is
-    /// connected to have already (`choose`). Only validators count, by their stake: other peers can
+    /// connected to have already (`Pool::choose`). Only validators count, by their stake: other peers can
     /// connect freely, and must not be able to hold transactions back by keeping silent. A validator can, once
     /// for `WAIT_FOR_ALL`; after that nobody waits for it for `SLOW_FOR`.
     fn pick(&mut self, n: usize) -> Vec<Tx> {
@@ -1144,9 +1142,9 @@ impl Node {
         stake.retain(|a, _| near.values().any(|n| n == a));
         let all: u128 = stake.values().map(|s| *s as u128).sum();
         self.slow.retain(|_, at| at.elapsed() < SLOW_FOR);
-        let (mut list, mut late) = (vec![], HashSet::new());
-        for (id, t) in &self.mempool {
-            let spread = self.holders.get(id).is_none_or(|(since, has)| {
+        let (mut spread, mut late) = (HashSet::new(), HashSet::new());
+        for (id, _) in self.mempool.iter() {
+            let ok = self.holders.get(id).is_none_or(|(since, has)| {
                 let has: HashSet<&Address> = has.iter().filter_map(|p| near.get(p)).collect();
                 let lack = || stake.iter().filter(|(a, _)| !has.contains(a));
                 let waited = since.elapsed() > WAIT_FOR_ALL;
@@ -1156,14 +1154,14 @@ impl Node {
                 let without: u128 = lack().map(|(_, s)| *s as u128).sum();
                 without * 3 <= all && (waited || lack().all(|(a, _)| self.slow.contains_key(a)))
             });
-            list.push((t.body.nonce, t.sender(), spread));
+            if ok {
+                spread.insert(*id);
+            }
         }
         for a in late {
             self.slow.entry(a).or_insert_with(Instant::now);
         }
-        (choose(&list, n).into_iter())
-            .map(|i| self.mempool[i].1.clone())
-            .collect()
+        (self.mempool).choose(n, MIN_PROPOSE_TXS, |id| spread.contains(id))
     }
 
     /// How many transactions to put in the next own block, after a height ended. Half as many when the lines
@@ -1183,15 +1181,6 @@ impl Node {
             self.pace = (self.pace + self.pace / 4).min(MAX_PROPOSE_TXS);
         }
         self.proposed_at = None;
-    }
-    fn pending(&self, a: &Address) -> usize {
-        self.pending_by.get(a).copied().unwrap_or(0)
-    }
-    fn recount_pending(&mut self) {
-        self.pending_by.clear();
-        for (_, t) in &self.mempool {
-            *self.pending_by.entry(t.sender()).or_default() += 1;
-        }
     }
     fn submit_own(&mut self, kind: TxKind) {
         self.submit_signed(false, kind);
@@ -1571,25 +1560,27 @@ impl Node {
         {
             self.done.0.remove(&id);
         }
-        let mut pool = std::mem::take(&mut self.mempool);
-        pool.retain(|(id, _)| !included.contains(id));
-        pool.sort_by_key(|(_, t)| t.body.nonce);
         let mut sim = self.chain.state.clone();
-        let h = self.next_height();
-        for (id, t) in pool {
-            // signature was verified when the tx entered the mempool (admit_tx / own txs)
-            match apply_tx_envelope(&mut sim, &t, self.chain.chain_id, &[0; 32], h) {
-                Ok(()) => self.mempool.push((id, t)),
-                Err(Reject::BadNonce { expected, got }) if got > expected => {
-                    self.mempool.push((id, t))
-                }
-                Err(_) => {}
-            }
-        }
-        self.index_mempool();
-        self.holders
-            .retain(|id, _| self.mempool_ids.contains_key(id));
-        self.recount_pending();
+        let (h, chain_id) = (self.next_height(), self.chain.chain_id);
+        self.mempool.after_block(
+            Instant::now(),
+            |id, t| {
+                // signature was verified when the tx entered the mempool (admit_tx / own txs)
+                !included.contains(id)
+                    && match apply_tx_envelope(&mut sim, t, chain_id, &[0; 32], h) {
+                        Ok(()) => true,
+                        Err(Reject::BadNonce { expected, got }) => got > expected,
+                        Err(_) => false,
+                    }
+            },
+            |a| {
+                let a = self.chain.state.acct(a);
+                (a.nonce, a.balance)
+            },
+        );
+        self.holders.retain(|id, _| self.mempool.contains(id));
+        self.passed.clear();
+        self.price = None;
         self.late_votes = b.votes.iter().map(|v| (v.validator, v.clone())).collect();
         self.late_round = b.votes.first().map(|v| v.round).unwrap_or(0);
         if let Some(mut hold) = self.hold {
@@ -1874,9 +1865,7 @@ impl Node {
             ));
         }
         let mut p = Partial::new(c);
-        p.fill(self.mempool.iter().map(|(id, t)| (id, t)), |a| {
-            self.chain.state.acct(a).pk
-        });
+        p.fill(self.mempool.iter(), |a| self.chain.state.acct(a).pk);
         let w = Waiting {
             p,
             offers: vec![offer],
@@ -1949,9 +1938,7 @@ impl Node {
                 Some(b) => Some(b.clone()),
                 None if c.fits_header() => {
                     let mut p = Partial::new(c);
-                    p.fill(self.mempool.iter().map(|(id, t)| (id, t)), |a| {
-                        self.chain.state.acct(a).pk
-                    });
+                    p.fill(self.mempool.iter(), |a| self.chain.state.acct(a).pk);
                     p.finish().ok().filter(|b| self.body_fits(b))
                 }
                 None => return,
@@ -2141,10 +2128,11 @@ impl Node {
             return;
         };
         if !sv.verify_with(&vi.pk, self.chain.chain_id) {
-            self.log(format!(
+            let line = format!(
                 "REJECT forged vote claiming validator {}",
                 short(&sv.validator)
-            ));
+            );
+            self.log_some("votes refused", line);
             self.reply_client(from, "rejected vote: bad signature".into());
             return;
         }
@@ -2432,7 +2420,7 @@ impl Node {
         let h = self.next_height();
         // there is something to propose now: the leader no longer has the idle wait, only the usual time from here on. If it is off,
         // the next one takes over after that, not at the end of a wait that has lost its reason
-        if !self.mempool.is_empty() {
+        if self.mempool.any_ready() {
             let usual = now + Duration::from_millis(timeout_ms(Timeout::Propose, 0));
             for (at, k, r) in &mut self.timers {
                 if *k == Timeout::Propose && *r == 0 {
@@ -2456,7 +2444,7 @@ impl Node {
             }
             // while idle the round-0 leader waits `idle_block` before proposing: give it that time
             // plus the usual propose timeout, instead of moving to round 1 after 3 s
-            if k == Timeout::Propose && r == 0 && self.mempool.is_empty() {
+            if k == Timeout::Propose && r == 0 && !self.mempool.any_ready() {
                 let until = self.last_commit
                     + self.idle_block.saturating_sub(self.block_time)
                     + Duration::from_millis(timeout_ms(k, 0));
@@ -2507,7 +2495,7 @@ impl Node {
             let waited = since >= self.block_time
                 && (round > 0
                     || reuse.is_some()
-                    || !self.mempool.is_empty()
+                    || self.mempool.any_ready()
                     || since >= self.idle_block);
             if round != self.eng.round() {
                 self.pending_propose = None; // we moved on before we got to propose
@@ -2524,10 +2512,11 @@ impl Node {
                         let lc: Vec<Vote> = self.late_votes.values().cloned().collect();
                         let (b, dropped) = self.chain.propose(self.me, round, &pool, lc, now_ms());
                         for (id, e) in dropped {
-                            self.log(format!("drop tx {}: {:?}", short(&id), e));
-                            self.mempool.retain(|(i, _)| *i != id);
-                            self.index_mempool();
-                            self.recount_pending();
+                            self.log_some(
+                                "transactions dropped",
+                                format!("drop tx {}: {:?}", short(&id), e),
+                            );
+                            self.mempool.remove(&id);
                         }
                         (b, None)
                     }
@@ -2557,6 +2546,7 @@ impl Node {
 
     /// Heartbeat: ping quiet node peers, drop silent ones (see PEER_SILENT).
     fn check_peers(&mut self) {
+        self.log_more();
         let now = Instant::now();
         let (mut ping, mut dead) = (vec![], vec![]);
         for (pid, p) in self.peers.iter_mut() {
@@ -2595,36 +2585,54 @@ impl Node {
     fn admit_tx(&mut self, tx: Tx, from: Option<u64>) -> Result<String, String> {
         let id = tx.id();
         let mut sources = self.relay.arrived(&id, Instant::now());
-        if self.mempool_ids.contains_key(&id) {
+        if self.mempool.contains(&id) {
             return Ok(format!("accepted (already pending) {}", short(&id)));
         }
         let sender = tx.sender();
         let acct = self.chain.state.acct(&sender);
+        let r = self.chain.state.rules();
+        let (price, lowest) = (crate::pool::price(&tx, r), crate::pool::lowest_fee(&tx, r));
+        let full = |least: u64| {
+            match price > least {
+            false => format!(
+                "mempool full: many transactions are waiting, and this one needs a fee of {} now",
+                r.show(crate::pool::fee_at(least.saturating_add(1), lowest))
+            ),
+            true => "mempool full, and this one cannot be next: one before it is missing, or the coins do not reach for all of them".into(),
+        }
+        };
+        // only one transaction per (sender, nonce) can ever be included, so a second one is not kept beside the first, but in
+        // its place if it pays a tenth more: each costs every node a message, and the sender's coins end after a few
+        let instead = self.mempool.at(&sender, tx.body.nonce);
+        let tenth = instead.map(|(_, p)| p.saturating_add((p / 10).max(1)));
+        let least = self.mempool.least().filter(|l| price <= *l);
         let why = if tx.body.chain_id != self.chain.chain_id {
-            Some("wrong chain id")
+            Some("wrong chain id".into())
         } else if acct.pk.is_none() && tx.pk.is_none() {
-            Some("unknown public key: include it in your first transaction")
-        } else if !tx.sig_ok_with(acct.pk.as_deref()) {
-            Some("bad signature")
-        } else if tx.body.nonce < acct.nonce {
-            Some("stale nonce (replay)")
-        } else if !pays_relay_fee(&tx, self.chain.state.rules()) {
-            Some("fee below the minimum relay fee (1)")
-        } else if tx.body.cost().is_none_or(|c| c > acct.balance) {
-            Some("insufficient funds")
-        } else if self.mempool.len() >= MEMPOOL_MAX {
-            Some("mempool full")
-        } else if self.pending(&sender) >= MEMPOOL_PER_SENDER {
-            Some("too many pending txs from this sender")
-        } else if self.pending(&sender) > 0
-            && self
-                .mempool
-                .iter()
-                .any(|(_, t)| t.body.nonce == tx.body.nonce && t.sender() == sender)
+            Some("unknown public key: include it in your first transaction".into())
+        } else if let Some(l) = least
+            && instead.is_none()
         {
-            // only one transaction per (sender, nonce) can ever be included: a second one would
-            // hold a mempool slot (and be relayed to every node) for free
-            Some("a transaction with this nonce is already pending")
+            // before the signature is checked: what is turned away should cost little
+            self.passed.insert(id);
+            Some(full(l))
+        } else if !tx.sig_ok_with(acct.pk.as_deref()) {
+            Some("bad signature".into())
+        } else if tx.body.nonce < acct.nonce {
+            Some("stale nonce (replay)".into())
+        } else if !pays_relay_fee(&tx, r) {
+            Some("fee below the minimum relay fee (1)".into())
+        } else if tx.body.cost().is_none_or(|c| c > acct.balance) {
+            Some("insufficient funds".into())
+        } else if let Some(t) = tenth {
+            (price < t).then(|| {
+                format!(
+                    "a transaction with this nonce is already pending; one in its place needs a fee of {}",
+                    r.show(crate::pool::fee_at(t, lowest))
+                )
+            })
+        } else if self.mempool.count(&sender) >= MEMPOOL_PER_SENDER {
+            Some("too many pending txs from this sender".into())
         } else {
             None
         };
@@ -2647,13 +2655,31 @@ impl Node {
         } else {
             None
         };
-        if let Some(w) = why.map(String::from).or(dry) {
-            self.log(format!("REJECT tx {}: {}", short(&id), w));
-            return Err(w);
+        let why = why.or(dry);
+        let room = match &why {
+            None => (self.mempool.make_room(&tx, price, acct.nonce, acct.balance)).map_err(|l| {
+                self.passed.insert(id);
+                full(l)
+            }),
+            Some(w) => Err(w.clone()),
+        };
+        let gone = match room {
+            Ok(gone) => gone,
+            Err(w) => {
+                self.log_some(
+                    "transactions refused",
+                    format!("REJECT tx {}: {}", short(&id), w),
+                );
+                return Err(w);
+            }
+        };
+        for x in gone.into_iter().chain(instead.map(|(x, _)| x)) {
+            let line = format!("tx {} goes for {}, which pays more", short(&x), short(&id));
+            self.log_some("transactions that had to go", line);
+            self.holders.remove(&x);
+            self.passed.insert(x);
         }
-        self.mempool_ids.insert(id, self.mempool.len());
-        self.mempool.push((id, tx.clone()));
-        *self.pending_by.entry(sender).or_default() += 1;
+        (self.mempool).insert(tx.clone(), price, acct.nonce, acct.balance);
         sources.extend(from);
         self.spread(id, &tx, &sources);
         // a proposed block may be waiting for just this one
@@ -2851,8 +2877,7 @@ impl Node {
                     p.compact = true;
                     p.asks = !send_all() && list.iter().any(|a| a == routes::FEATURE);
                     // what is pending already, for a peer that just started or was cut off
-                    let old = self.mempool.iter().map(|(id, _)| *id);
-                    p.news = old.collect();
+                    p.news = self.mempool.ids();
                 }
                 for a in list.into_iter().take(50) {
                     self.learn_peer(a);
@@ -2873,8 +2898,8 @@ impl Node {
             } => self.on_proposal(Body::Compact(c), round, pol_round, sig, Some(pid)),
             Msg::CompactCommit(c) => self.on_commit_list(c, pid),
             Msg::HaveTxs(ids) => {
-                let (pool, done) = (&self.mempool_ids, &self.done.0);
-                for id in ids.iter().filter(|i| pool.contains_key(*i)) {
+                let (pool, done, passed) = (&self.mempool, &self.done.0, &self.passed);
+                for id in ids.iter().filter(|i| pool.contains(i)) {
                     let l = &mut (self.holders.entry(*id))
                         .or_insert_with(|| (Instant::now(), vec![]))
                         .1;
@@ -2882,7 +2907,7 @@ impl Node {
                         l.push(pid);
                     }
                 }
-                let have = |i: &Hash| pool.contains_key(i) || done.contains(i);
+                let have = |i: &Hash| pool.contains(i) || done.contains(i) || passed.contains(i);
                 self.relay.announced(pid, ids, have, Instant::now());
             }
             Msg::GetTxs(ids) => self.on_get_txs(pid, ids),
@@ -3076,6 +3101,7 @@ impl Node {
         use crate::api::*;
         match req {
             ApiReq::Status => {
+                let price = self.price_now();
                 let s = &self.chain.state;
                 let r = s.rules();
                 // typical block interval: the MEDIAN gap over the last 100 blocks, so a period when the
@@ -3144,6 +3170,8 @@ impl Node {
                     "coin": r.coin,
                     "decimals": r.decimals,
                     "min_fee": r.relay_fee,
+                    // what a transaction has to pay to be in the next block, in thousandths of the lowest fee it can have
+                    "price": price,
                     "gas_per_unit": r.gas_per_unit,
                     "unbonding": r.unbonding(),
                     "deposit_per_byte": r.deposit_per_byte,
@@ -3198,9 +3226,8 @@ impl Node {
                     }
                     ok_json(v)
                 }
-                None if self.mempool_ids.contains_key(&id) => {
-                    let t = &self.mempool.iter().find(|(i, _)| *i == id).unwrap().1;
-                    let mut v = tx_json(t);
+                None if self.mempool.contains(&id) => {
+                    let mut v = tx_json(self.mempool.get(&id).expect("just seen"));
                     v["pending"] = serde_json::json!(true);
                     ok_json(v)
                 }
@@ -3220,9 +3247,7 @@ impl Node {
                     return err(404, "that block height does not exist yet");
                 }
                 match parse_addr(&q) {
-                    Some(x)
-                        if self.store.tx_loc(&x).is_some() || self.mempool_ids.contains_key(&x) =>
-                    {
+                    Some(x) if self.store.tx_loc(&x).is_some() || self.mempool.contains(&x) => {
                         hit("tx", q)
                     }
                     Some(x) if self.store.height_of(&x).is_some() => {
@@ -3341,6 +3366,7 @@ impl Node {
                 ok_json(serde_json::json!(out))
             }
             ApiReq::Account(a) => {
+                let price = self.price_now();
                 let s = &self.chain.state;
                 let acct = s.acct(&a);
                 let v = s.validators.get(&a);
@@ -3351,7 +3377,8 @@ impl Node {
                     "stake": v.map(|v| v.stake).unwrap_or(0),
                     "validator_status": v.map(|v| v.status(s.rules())),
                     "has_pubkey": acct.pk.is_some(),
-                    "pending": self.pending(&a),
+                    "pending": self.mempool.count(&a),
+                    "price": price,
                     "delegations": s.delegations.iter().filter(|((_, d), _)| *d == a).map(|((v, _), amt)| serde_json::json!({"validator": hex::encode(v), "amount": amt, "unclaimed_rewards": s.pending_reward(v, &a)})).collect::<Vec<_>>(),
                     "protocol": s.protocol,
                     "unbonding": s.unbonding.iter().filter(|u| u.owner == a).take(API_LIST_MAX).map(|u| with_wait(s.rules(), serde_json::json!({"amount": u.amount}), "release", u.release)).collect::<Vec<_>>(),
@@ -3371,9 +3398,7 @@ impl Node {
             },
             ApiReq::Receipt(id) => match self.store.receipt(&id) {
                 Some((h, r)) => ok_json(crate::api::receipt_json(&r, h)),
-                None if self.mempool_ids.contains_key(&id) => {
-                    err(404, "transaction is still pending")
-                }
+                None if self.mempool.contains(&id) => err(404, "transaction is still pending"),
                 None if !self.store.role.indexes() => err(
                     404,
                     "receipts are not kept on this node (--role validator); ask an RPC node",
@@ -3455,10 +3480,11 @@ impl Node {
                     );
                 }
                 let fa = self.faucet.as_ref().unwrap().address();
+                let price = self.price_now();
                 let r = self.chain.state.rules();
                 let amount = FAUCET_AMOUNT * r.coin;
-                let each = amount + r.relay_fee;
-                let pending: u64 = self.pending(&fa) as u64 * each;
+                let each = amount + crate::pool::fee_at(price, r.relay_fee);
+                let pending = self.mempool.count(&fa) as u64 * each;
                 if self.chain.state.acct(&fa).balance < each + pending {
                     return err(503, "faucet is empty");
                 }
@@ -4350,6 +4376,8 @@ pub struct NodeOpts {
     /// empty block (node policy, not consensus)
     pub block_time_ms: u64,
     pub idle_block_ms: u64,
+    /// most pending transactions kept; then the one that pays least goes
+    pub mempool: usize,
     /// storage role (None = the one recorded in STORAGE, `rpc` for a new directory)
     pub role: Option<crate::store::Role>,
     /// also keep the state on disk and compare its root at every block (mirror.rs)
@@ -4589,9 +4617,10 @@ pub fn run(dir: &Path, mut o: NodeOpts) {
         peers: HashMap::new(),
         kick: RefCell::new(vec![]),
         known_peers: known,
-        mempool: vec![],
-        mempool_ids: HashMap::new(),
-        pending_by: HashMap::new(),
+        mempool: Pool::new(o.mempool),
+        passed: HashSet::new(),
+        some: HashMap::new(),
+        price: None,
         eng: Engine::new(None, 0, vec![], [0; 32]).0,
         persisted: None,
         timers: vec![],
@@ -4764,40 +4793,6 @@ mod relay_fee_tests {
         // light blocks still come SYNC_BATCH + 1 at a time
         let light = log((0..1_000).map(|h| block(h, 100)).collect());
         assert_eq!(sync_reply(&light, 1).unwrap().len(), SYNC_BATCH + 1);
-    }
-
-    /// A leader prefers transactions the others have, and never leaves a gap in a sender's row of nonces: the
-    /// ones behind a gap would not apply, and would be thrown out of the mempool.
-    #[test]
-    fn a_block_takes_what_is_spread_without_gaps() {
-        let (a, b) = ([1; 32], [2; 32]);
-        // a: nonces 0..40, all but 5 are spread. b: 0..40, none is
-        let mut pool: Vec<(u64, Address, bool)> = (0..40).map(|n| (n, a, n != 5)).collect();
-        pool.extend((0..40).map(|n| (n, b, false)));
-        pool.reverse();
-        let took = |n: usize| {
-            let r = choose(&pool, n);
-            for who in [a, b] {
-                let m: Vec<u64> = (r.iter().map(|i| pool[*i]))
-                    .filter(|t| t.1 == who)
-                    .map(|t| t.0)
-                    .collect();
-                assert!(m.iter().copied().eq(0..m.len() as u64), "gap: {m:?}");
-            }
-            let late = r.iter().filter(|i| !pool[**i].2).count();
-            assert!(late <= MIN_PROPOSE_TXS / 2);
-            (r.len(), late)
-        };
-        assert_eq!(took(300), (39 + 10, 10));
-        assert_eq!(took(30).0, 30);
-        assert_eq!(took(0), (0, 0));
-        // nothing is spread: a block all the same
-        let none: Vec<_> = pool.iter().map(|t| (t.0, t.1, false)).collect();
-        assert_eq!(choose(&none, 300).len(), MIN_PROPOSE_TXS);
-        // everything is: as many as asked for
-        let every: Vec<_> = pool.iter().map(|t| (t.0, t.1, true)).collect();
-        assert_eq!(choose(&every, 300).len(), 80);
-        assert_eq!(choose(&every, 70).len(), 70);
     }
 
     #[test]

@@ -45,6 +45,7 @@ pub mod mirror;
 pub mod node;
 pub mod outbox;
 pub mod p2p;
+pub mod pool;
 pub mod relay;
 pub mod routes;
 pub mod rules;

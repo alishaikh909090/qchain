@@ -1,4 +1,4 @@
-# qchain: post-quantum proof-of-stake L1 prototype (v0.31.0)
+# qchain: post-quantum proof-of-stake L1 prototype (v0.32.0)
 
 > Research prototype. **Not audited, not production-ready.** Read `docs/SECURITY.md` for assumptions and known limitations before relying on anything here.
 
@@ -63,7 +63,7 @@ Closes the long-range attack: old validators who unstaked could secretly sign a 
 ## Staking economics (protocol 3; constants in chain.rs, those of the draft in rules.rs)
 - MIN_STAKE 10,000 to be an active validator; anyone can `stake` to join; at most 100 are active (MAX_ACTIVE_VALIDATORS: the ones with the most stake)
 - Minimum delegation 1,000 (MIN_DELEGATION)
-- Minimum relay fee 1 per transaction (mempool policy; evidence and unjail are free)
+- Minimum relay fee 1 per transaction (mempool policy; evidence and unjail are free). When more wait than fit, the better paid ones come first; the wallet pays what it takes
 - Double-signing (two different prevotes or precommits for one height and round): provable on-chain, so 100% of stake (including unbonding coins) is slashed and the validator is tombstoned forever. Reporter gets 10%, the rest is burned. Nodes detect and report automatically.
 - Downtime: jailed + 1% slashed after missing more than 50 of the last 100 blocks (protocol 2 and later; protocol 1 chains keep the old rule of 10 in a row); after 15 blocks the node auto-submits `Unjail`
 - Delegator rewards (protocol 2 and later): earned every block through a reward index, collected with `qchain claim` (and automatically when a delegation changes)
@@ -96,6 +96,7 @@ Consensus and network
                                               # (QCHAIN_TRACE_CONSENSUS=1 adds timestamped consensus events to node logs)
     sudo MBIT=4 python3 tests/slow_link.py    # two homes joined by a slow line: load, longest wait for a block, bytes. CLOCK=2.4: clocks apart
     sudo python3 tests/routes.py             # votes go only where they are missing: all connected, only a line left, two votes by one validator
+    python3 tests/fees.py                     # more transactions than there is room for: who gets in, who goes, the fee of the moment, replacing one that waits
     python3 tests/evil_relay.py               # a peer that changes blocks on the way (needs: cargo build --release --example evil_relay)
     bash deploy/test-setup.sh                 # the server setup kit: encrypted keys, genesis hash, the unit's command line
     bash tests/wire-proof.sh                  # what is on the wire between two nodes (tests/wire_proof.py), and one changed bit

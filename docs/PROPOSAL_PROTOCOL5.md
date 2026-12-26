@@ -46,7 +46,7 @@ numbers, so there is room. Recommended: the smallest unit is a millionth of a co
 possible supply is then 18 million million coins. Changing it later means a new chain, so it belongs here.
 
 **6. The fee is a rule.** (O2, F11.) That a fee must be paid at all is what nodes ask for before they pass a transaction on, not a rule: a leader can put free transactions into its own blocks. Recommended:
-the lowest fee becomes a rule; ordering by fee and throwing out the cheapest from a full mempool (O18) stay with the nodes and can be done on today's chain.
+the lowest fee becomes a rule; ordering by fee and throwing out the cheapest from a full mempool (O18) stay with the nodes and can be done on today's chain (done, v0.32.0).
 
 ## B. To decide: useful, but with a price
 
@@ -75,7 +75,7 @@ Recommended: measure 10, 20 and 30 validators first; start with a small set.
 
 - Mining. The chain is proof of stake, and a second way to agree would double what has to be right.
 - A second signature scheme beside ML-DSA. The format has room for one (`scheme`), so it does not need to be decided now.
-- Anything else that can be done without new rules: the mempool (O18), pages.
+- Anything else that can be done without new rules: the mempool (O18, done), pages.
 
 ## How it was planned to be built
 

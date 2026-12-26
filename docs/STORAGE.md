@@ -1,4 +1,4 @@
-# Node storage (v0.31.0)
+# Node storage (v0.32.0)
 
 This file covers what a qchain node keeps on disk, what it trusts at start, how to migrate and roll
 back, and what is still planned. The approved long-term design is a block log, a database and node
@@ -219,6 +219,7 @@ For services and tests. An option on the command line comes first.
 |---|---|
 | `QCHAIN_DB_CACHE_MB`, `QCHAIN_STATE_CACHE_MB` | `--db-cache-mb`, `--state-cache-mb` |
 | `QCHAIN_BLOCK_TIME_MS`, `QCHAIN_IDLE_BLOCK_MS` | `--block-time-ms`, `--idle-block-ms` |
+| `QCHAIN_MEMPOOL` | `--mempool` |
 | `QCHAIN_STATE_DB`, `QCHAIN_LOW_MEMORY` | `--state-db`, `--low-memory` |
 | `QCHAIN_SCRUB_HOURS`, `QCHAIN_SCRUB_MB_S` | `--scrub-hours`, `--scrub-mb-s` |
 | `QCHAIN_PASSPHRASE_FILE`, `QCHAIN_PASSPHRASE` | (no option) the passphrase of the key files |

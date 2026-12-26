@@ -22,11 +22,11 @@ def run(*a):
 
 
 class Net:
-    def __init__(self, name):
+    def __init__(self, name, wallets="alice,bob"):
         self.d = f"{W}/{name}"
         os.makedirs(self.d)
         self.p, self.known = {}, {}
-        c, o = run("init", "--plaintext", "--dir", self.d, "--validators", 4, "--wallets", "alice,bob")
+        c, o = run("init", "--plaintext", "--dir", self.d, "--validators", 4, "--wallets", wallets)
         assert c == 0, o
 
     def start(self, i, *opt, d=None, key=None, fresh_log=False):

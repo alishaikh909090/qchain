@@ -9,7 +9,7 @@ const units = (n, decimals) => {
   return s.slice(0, at).replace(/\B(?=(\d{3})+$)/g, ',') + (rest ? '.' + rest : '');
 };
 /** How this chain counts: `coin` units are one coin (up to protocol 3 a unit is a coin). The API speaks in units, people in coins. */
-const MONEY = {coin: 1, decimals: 0, min_fee: 1, gas_per_unit: 1000000, unbonding: '20 blocks', deposit_per_byte: 0};
+const MONEY = {coin: 1, decimals: 0, min_fee: 1, gas_per_unit: 1000000, unbonding: '20 blocks', deposit_per_byte: 0, price: 1000};
 const setMoney = (status) => { for (const k in MONEY) if (status[k] !== undefined) MONEY[k] = status[k]; };
 const money = (n) => units(n, MONEY.decimals);
 const coinWord = (n) => Number(n) === MONEY.coin ? 'coin' : 'coins';
@@ -27,6 +27,10 @@ const depositRow = () => MONEY.deposit_per_byte && ['Deposit for what it stores'
 const until = (x, name) => x[name + '_ms'] ? 'on ' + new Date(x[name + '_ms']).toLocaleString('en-GB', {day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit'}) : `at block ${fmt(x[name] ?? x[name + '_height'])}`;
 /** What `gas` costs. */
 const gasFee = (gas) => Math.max(MONEY.min_fee, Math.ceil(gas / MONEY.gas_per_unit));
+/** A fee with which a transaction is in the next block. When more wait than fit, that is more than the lowest one (`price`, in thousandths of it).
+    A page never offers more than ten times the lowest by itself: whoever wants to pay more has to say so, and a node that lies cannot take much. */
+const nowFee = (fee) => Math.ceil(fee * Math.min(Math.max(MONEY.price, 1000), 10000) / 1000);
+const usual = () => MONEY.price > 1000 ? `Many transactions are waiting, so this pays ${+(nowFee(1e6) / 1e6).toFixed(1)} times the usual fee to be next.` : '';
 /** What to call a token. Anyone can give a contract any name, so its address always stands near it. */
 const tokenName = (t) => (t && (t.symbol || t.name)) || 'Unnamed token';
 const NOBODY = '0'.repeat(64);

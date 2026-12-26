@@ -1,6 +1,6 @@
 # Roadmap
 
-Status on 2026-12-26, v0.31.0. A prototype, not audited. The order is a plan, not a promise: a phase starts when the one
+Status on 2026-12-26, v0.32.0. A prototype, not audited. The order is a plan, not a promise: a phase starts when the one
 before it has passed its tests. What is done is in RELEASE_NOTES.md; nothing below is implemented unless it says so.
 
 | | Work | New chain needed? | Status |
@@ -46,7 +46,7 @@ Decided and tested together, once, before the public testnet's first block, so t
 2. **What a contract can ask for:** the block's time, and checking an ML-DSA signature. Both need a design first: time is chosen by
    the leader within limits, and a signature check must have a price.
 3. **To decide:** storage rent or a deposit for stored data, refund of unused gas, passing a callee's error text on (O15).
-4. **Fees:** ordering by fee and a full mempool (O2, O18). Most of it is node policy and can come earlier.
+4. **Fees:** the lowest fee as a rule (O2). Ordering by fee and a full mempool (O18) needed no rule: done, v0.32.0.
 5. A new measurement of the worst case of a full block, on the slowest machine that is meant to be a validator.
 
 ## Open for later

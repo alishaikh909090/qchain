@@ -1,6 +1,6 @@
-# qchain protocol specification (v0.31.0)
+# qchain protocol specification (v0.32.0)
 
-Status: describes what qchain v0.31.0 does, so that an auditor can check the code against it and another
+Status: describes what qchain v0.32.0 does, so that an auditor can check the code against it and another
 team could write a compatible client. Not audited. Where this document and the code disagree, the code
 is what runs today and the disagreement is a bug to report.
 
@@ -481,11 +481,17 @@ transactions, for the next block. Read-only calls (`view_call`, `POST /api/view`
 `VIEW_GAS` on worker threads against a snapshot of the state at the current height, and are not part of
 consensus; when the workers are busy the node answers "busy". `POST /api/try` runs a call that may change things, for a given caller and amount, on a copy of the state
 with `TRIAL_GAS` (10,000,000), and says whether it works, why not, and how much gas it used; nothing is kept, and it promises nothing about later. The mempool holds one transaction per
-(sender, nonce). A node with the `rpc` storage role keeps every receipt, every transaction location and every account history since genesis in `state.redb` for its API; a `validator` keeps none (v0.21).
+(sender, nonce); what it does beyond that is below ("Which transactions wait"). A node with the `rpc` storage role keeps every receipt, every transaction location and every account history since genesis in `state.redb` for its API; a `validator` keeps none (v0.21).
 Tokens are contracts, not a part of the protocol: contracts/TOKEN_STANDARD.md. An `rpc` node also indexes their `Transfer` events; questions to tokens for the
 API run on the same worker threads with 2,000,000 gas each, at most 25 tokens and 1.5 s for one answer.
+**Which transactions wait, and which come next** (v0.32, `src/pool.rs`; each node decides for itself, no rule). What a transaction pays is compared as its *price*: the fee divided by the
+lowest fee nodes take for it, so a payment and a call that both pay just enough are equal, whatever gas the call buys. A leader takes the highest price first; of equal ones each sender's first before
+anybody's second, then those that came first; a sender's always in the order of their nonces. A node keeps `--mempool` transactions (10,000). When there are more, a new one gets in only if it is *worth* more than the one worth least, which goes.
+A transaction is worth no more than any of the same sender before it, and nothing if one before it is missing or the sender's coins do not reach for all of them. One that waits is replaced by another with the same nonce whose
+price is a tenth higher. One behind a missing one goes after 10 minutes, and does not end the wait of a quiet chain. `price` in `/api/status` and `/api/account` says what it takes to be in the next block, in thousandths of the lowest fee:
+1,000 while everything that waits fits, else a tenth more than the last one that fits. The refusal says the fee that is needed.
 Block pacing (v0.20): a leader proposes at least `--block-time-ms` (1 s) after the previous commit; in
-round 0 with an empty mempool it waits `--idle-block-ms` (30 s) unless a transaction arrives, and while
+round 0 with nothing pending that could go in it waits `--idle-block-ms` (30 s) unless a transaction arrives, and while
 its own mempool is empty a node stretches its round-0 propose timeout by the same wait (later rounds and
 re-proposals never wait). Nodes with other settings, including v0.19.2 nodes, stay in consensus with
 it; a mixed network only finalizes empty blocks at the pace of its least patient validators.

@@ -1,5 +1,21 @@
 # Release notes
 
+## v0.32.0 — when more transactions wait than fit, the better paid ones come first (no rule changed)
+
+Not audited. **Nothing changes in the rules**, in the messages or on disk. It runs together with older versions; each node decides for itself which transactions it keeps and, when it leads, which it takes.
+
+- **The mempool can no longer be blocked for next to nothing** (AUDIT_PREP F63, was O18). Up to now a node kept 10,000 pending transactions and then took none, whatever it paid, and most of those 10,000 could be ones that never cost their sender anything. Now, when there are too many, the one worth
+  least goes for one that is worth more; one that cannot go into a block, because one before it is missing or the coins do not reach, is worth nothing.
+- **Leaders take the best paid first**, compared with the lowest fee each could have, so payments and contract calls stand equal; among equal ones every sender's first before anybody's second. Before, they took the lowest nonces first, and an account that had sent much waited behind every new one.
+- **A payment that waits can be replaced** by one with the same nonce that pays a tenth more: `qchain send --fee`.
+- **The wallet pays what it takes to be next**, says so before the signature ("pays 2.5 times the usual fee"), and never goes above ten times the lowest fee by itself. If a transaction had to go, it says that nothing was taken. The faucet pays the fee of the moment, too.
+  `/api/status` and `/api/account` have the `price`, in thousandths of the lowest fee; a refusal says the fee that is needed.
+- A transaction that waits for a missing one before it goes after ten minutes, and a quiet chain no longer makes blocks because of it.
+- Refused transactions and votes fill the log no longer (O21): 50 lines of each kind a minute, then how many more there were.
+- New option `--mempool` (`QCHAIN_MEMPOOL`), how many transactions to keep. New file `src/pool.rs`, new live test `tests/fees.py`.
+- Measured with 10,000 pending: 9 µs for one that comes in and pushes another out, 23 ns for one that is turned away (before its signature is checked), 3 ms to choose a block.
+CHECKS
+
 ## v0.31.0 — the pages show public keys (no rule changed)
 
 Not audited. **Nothing changes in the rules**, in what nodes send each other or in what they store; it runs together with v0.19.2 and later as before.

@@ -4,7 +4,7 @@ that is signed, too many coins, a delegation, the QR code read back, copying, sh
 itself, bringing the wallet back from its words, a phone's width. Checked against the node's API where the chain changes.
 usage: API=http://127.0.0.1:8080 [SHOTS=<folder>] python3 tests/wallet_ui.py
 needs a running node with --faucet that has not paid this IP lately; python playwright, opencv, zxing-cpp, google-chrome."""
-import json,os,time,urllib.request
+import json,math,os,time,urllib.request
 from playwright.sync_api import sync_playwright
 A=os.environ.get("API","http://127.0.0.1:8080"); S=os.environ.get("SHOTS"); api=lambda p: json.load(urllib.request.urlopen(A+"/api/"+p))
 def waitf(p,js,timeout=30000):
@@ -33,6 +33,16 @@ with sync_playwright() as pw:
     p.fill("#s-to",v); p.fill("#s-amt","99999999"); p.click("#b-send"); waitf(p,"document.getElementById('m-act').className.includes('bad')"); print(p.inner_text("#m-act"))
     p.fill("#s-to","12"); p.focus("#s-amt"); p.keyboard.press("Enter"); waitf(p,"document.activeElement.id==='s-to' && document.getElementById('m-act').className.includes('bad')"); p.fill("#s-to",v)
     p.click("#b-max"); print("all:",p.input_value("#s-amt")); p.fill("#s-to",""); p.fill("#s-amt","")
+    # many wait: the wallet pays more by itself and says so, but never more than ten times the lowest fee, whatever the node says
+    low,coin=api("status")["min_fee"],api("status")["coin"]; show=lambda u:f"{u/coin:,.6f}".rstrip("0").rstrip("."); busy=[2500]
+    def crowd(r): x=r.fetch(); j=x.json(); j["price"]=busy[0]; r.fulfill(response=x,json=j)
+    p.route("**/api/account/"+me,crowd); have=api("account/"+me)
+    for price,times,text in ((2500,2.5,"2.5"),(900000,10,"10")):
+        busy[0]=price; fee=math.ceil(low*times); p.fill("#s-to","ab"*32); p.fill("#s-amt","1"); p.click("#b-send"); p.wait_for_selector("#cf[open]"); t=p.inner_text("#cf-rows"); want=3 if low==1 and price==2500 else fee
+        assert f"{show(want)} coin" in t.split("Network fee")[1][:20] and f"pays {text} times the usual fee" in t,t; s("busy") if price==2500 else None
+        if price!=2500: p.click("#cf button[value=no]"); continue
+        p.click("#cf-yes"); waitf(p,"document.getElementById('m-act').className.includes('ok')",timeout=30000); assert api("account/"+me+"/txs")[0]["fee"]==want
+    p.click("#b-max"); assert abs(float(p.input_value("#s-amt").replace(",",""))*coin-(api("account/"+me)["balance"]-10*low))<1; p.unroute("**/api/account/"+me); p.fill("#s-to",""); p.fill("#s-amt",""); p.wait_for_timeout(4500); print("many wait: the fee goes up, to ten times at most")
     p.click("[data-t=deleg]"); p.fill("#d-amt","500"); p.click("#b-deleg"); p.wait_for_selector("#cf[open]"); p.click("#cf-yes"); waitf(p,"document.getElementById('m-act').className.includes('bad')"); print(p.inner_text("#m-act")); p.fill("#d-amt","1500"); p.click("#b-deleg"); p.wait_for_selector("#cf[open]"); p.click("#cf-yes"); waitf(p,"document.getElementById('m-act').className.includes('ok')",timeout=30000); print(p.inner_text("#m-act")); p.wait_for_timeout(800); assert p.locator("#m-act .done .mark").count()==2 and "/#/tx/" in p.get_attribute("#m-act a","href") and "1,500" in p.inner_text("#d-val label:has(:checked)"); s("earn"); assert api("account/"+me)["delegations"][0]["amount"]==1500*api("status")["coin"]
     wait=api("status")["unbonding"]; p.fill("#d-amt","1500"); p.click("#b-undeleg"); p.wait_for_selector("#cf[open]"); assert f"after {wait}" in p.inner_text("#cf") and "come back" in p.inner_text("#cf"); p.click("#cf-yes"); waitf(p,"document.getElementById('m-act').className.includes('ok')"); u=api("account/"+me)["unbonding"]
     if u:  # on a busy network of protocol 3 the 20 blocks can be over already

@@ -158,6 +158,9 @@ enum Cmd {
         /// (node policy; a transaction arriving ends the wait at once)
         #[arg(long, env = "QCHAIN_IDLE_BLOCK_MS", default_value_t = qchain::node::IDLE_BLOCK_MS, value_parser = clap::value_parser!(u64).range(100..=600_000))]
         idle_block_ms: u64,
+        /// most pending transactions to keep; when there are more, the one that pays least for what it asks goes
+        #[arg(long, env = "QCHAIN_MEMPOOL", default_value_t = qchain::node::MEMPOOL_MAX as u64, value_parser = clap::value_parser!(u64).range(100..=1_000_000))]
+        mempool: u64,
         /// storage role: "rpc" keeps transaction, account-history and receipt indexes (the default
         /// for a new directory), "validator" keeps only what consensus needs; default: as recorded
         #[arg(long, value_parser = ["validator", "rpc"])]
@@ -591,6 +594,7 @@ fn main() {
             repair_store,
             block_time_ms,
             idle_block_ms,
+            mempool,
             role,
             state_db,
             low_memory,
@@ -615,6 +619,7 @@ fn main() {
                     repair_store,
                     block_time_ms,
                     idle_block_ms: idle_block_ms.max(block_time_ms),
+                    mempool: mempool as usize,
                     role: role.as_deref().and_then(qchain::store::Role::parse),
                     state_db: state_db || low_memory,
                     low_memory,

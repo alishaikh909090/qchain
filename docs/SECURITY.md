@@ -1,4 +1,4 @@
-# Security assumptions and known limitations (v0.31.0)
+# Security assumptions and known limitations (v0.32.0)
 
 qchain is a research prototype. It has **not** been independently audited. Nothing here is a claim of
 production readiness. This file lists what the design assumes and what is known to be missing.
@@ -65,8 +65,8 @@ Consensus
   repeats that block's time. Up to v0.24.0 it wrote its own and lost its turn (AUDIT_PREP F58).
 - Blocks are limited to 1,000 transactions (`MAX_BLOCK_TXS`); contract transactions also to 100 M gas and 1 MiB of
   code and input per block (protocol 3). Other transactions have no byte limit beyond the 16 MB frame cap.
-  Transaction fees are a flat number chosen by the sender (the mempool requires at least 1; contracts at least
-  1 coin per 1,000,000 gas); there is no fee market.
+  The sender chooses the fee (nodes ask for at least 1 coin; contracts at least 1 coin per 1,000,000 gas). Since v0.32 those that pay more for what they ask come first. The block has no
+  price of its own: all of the fee goes to the leader, who may also ignore the order, since it is no rule.
 - Round 0's leader is a stake-weighted pick seeded by the previous block hash; later rounds rotate through the
   validator set (round-robin), so the order of fallback leaders is predictable.
 - **Protocols 1 to 3: a leader can choose who leads next, itself included, whatever its stake** (AUDIT_PREP F62). The choice depends on the previous block's hash, and
@@ -134,8 +134,8 @@ Networking
   redialed; recovery after a partition therefore takes seconds, not TCP's retransmission backoff.
 - The transport authenticates whoever answers, not a pinned key: an on-path attacker can read or delay gossip
   (all of it is public) but cannot forge consensus messages.
-- The mempool keeps one transaction per (sender, nonce) but does not order or evict by fee, so many funded
-  accounts can still fill it.
+- The mempool can be filled, but since v0.32 whoever pays more than the least in it gets in, and that one goes. Keeping others out therefore costs the fees of full blocks, again and again: 300 payments a block, so with protocol 3
+  about 300 coins a second at the lowest fee, and more than anybody else is willing to pay. Whoever has that many coins can still do it.
 
 Storage and long runs
 - Old blocks are served from disk, with at most `--block-cache-mb` (64 MiB) of blocks in memory.

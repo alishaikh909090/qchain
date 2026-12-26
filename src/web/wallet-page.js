@@ -133,11 +133,12 @@ async function send(kind, label, rows, {fee = MONEY.min_fee, spends = 0, warn, y
       if (!exact) { kind = {...kind, gas: t.gas}; fee = gasFee(t.gas); }
       if (t.why) warn = `Sent now, it would fail: ${t.why}. The fee is paid all the same.${warn ? ' ' + warn : ''}`;
     }
+    fee = nowFee(fee); // the price is that of `refresh` just now
     const dep = t && t.deposit || 0; // below zero: one comes back
     spends += Math.max(0, dep);
     if (spends + fee > acct.balance) throw new Error(`Not enough coins: this needs ${money(spends + fee)}, you have ${money(acct.balance)}.`);
     say('m-act', '');
-    if (!await review(label, [...rows, ['Network fee', inCoins(fee)], dep && [dep > 0 ? 'Deposit for storage' : 'Deposit you get back', inCoins(Math.abs(dep))], ['You have after it', inCoins(acct.balance - spends - fee + Math.max(0, -dep))]], warn, yes) || !seed) return;
+    if (!await review(label, [...rows, ['Network fee', `${inCoins(fee)}${usual() && `<br><small>${usual()}</small>`}`], dep && [dep > 0 ? 'Deposit for storage' : 'Deposit you get back', inCoins(Math.abs(dep))], ['You have after it', inCoins(acct.balance - spends - fee + Math.max(0, -dep))]], warn, yes) || !seed) return;
     way(0, 'Signing…');
     await new Promise((r) => setTimeout(r, 30)); // lets the page draw before the signature takes the processor
     const nonce = acct.nonce + acct.pending;
@@ -157,12 +158,16 @@ function drawDone(t) {
 /** Wait until the transaction is in a final block, then say so. */
 async function settle(t, done) {
   if (!t) return false;
+  let gone = 0;
   for (let i = 0; i < 60; i++) {
     await new Promise((r) => setTimeout(r, 700));
     try {
-      const x = await api('/api/tx/' + t.id);
+      const x = await api('/api/tx/' + t.id); gone = 0;
       if (!x.pending) { if (!keys) return false; way(3, `${done} Final in block ${fmt(x.height)}.`, 'ok'); drawDone(t); refresh(); return true; }
-    } catch (e) { if (i > 5 && /storage role|index|not kept/i.test(e.message)) break; }
+    } catch (e) {
+      if (i > 5 && /storage role|index|not kept/i.test(e.message)) break;
+      if (/no transaction with/.test(e.message) && ++gone > 4) { say('m-act', 'It is no longer waiting: there are too many transactions, and others pay more. Nothing was taken from you. Send it again, with the fee of now.', 'bad'); refresh(); return false; }
+    }
   }
   say('m-act', 'Sent, but no block has it yet. Look at your activity in a moment.'); refresh();
   return false;
@@ -190,7 +195,7 @@ const left = () => {
     try { const a = tokenAmount(t), r = BigInt(t.balance) - a; text = r < 0n ? `You have only ${units(t.balance, t.decimals)} ${tokenName(t)}.` : `The network takes ${about()}${inCoins(tokenFee(t))}. You keep ${units(r, t.decimals)} ${tokenName(t)}.`; } catch {}
     $('s-left').textContent = text; return;
   }
-  try { const a = whole('s-amt'); const r = acct.balance - a - MONEY.min_fee; $('s-left').textContent = r < 0 ? `That is more than you have. With the fee it needs ${money(a + MONEY.min_fee)}.` : `The network takes ${inCoins(MONEY.min_fee)}. You keep ${money(r)}.`; } catch { $('s-left').textContent = `The network takes ${inCoins(MONEY.min_fee)} for each transaction.`; }
+  try { const a = whole('s-amt'); const f = nowFee(MONEY.min_fee), r = acct.balance - a - f; $('s-left').textContent = r < 0 ? `That is more than you have. With the fee it needs ${money(a + f)}.` : `The network takes ${inCoins(f)}. You keep ${money(r)}.`; } catch { $('s-left').textContent = `The network takes ${inCoins(nowFee(MONEY.min_fee))} for each transaction.`; }
 };
 /** 12500 becomes 12,500 while it is typed; the cursor stays at its digit. */
 function commas(i) {
@@ -204,7 +209,7 @@ function commas(i) {
 }
 for (const id of ['s-amt', 'd-amt', 'k-amt', 'c-amt']) $(id).addEventListener('input', () => commas($(id)));
 $('s-amt').addEventListener('input', left);
-$('b-max').onclick = () => { const t = picked(); if (t) { $('s-amt').value = units(t.balance, t.decimals); left(); } else if (acct) { $('s-amt').value = money(Math.max(0, acct.balance - MONEY.min_fee)); left(); } };
+$('b-max').onclick = () => { const t = picked(); if (t) { $('s-amt').value = units(t.balance, t.decimals); left(); } else if (acct) { $('s-amt').value = money(Math.max(0, acct.balance - nowFee(MONEY.min_fee))); left(); } };
 $('b-send').onclick = act(async () => {
   const to = clean('s-to');
   if (!isAddr(to)) throw wrong('s-to', 'The address needs 64 characters, 0 to 9 and a to f.');
@@ -225,7 +230,7 @@ const trusted = (t, k = kept()) => (k[t.address] ?? (t.used_by_holder ? 1 : 0)) 
 /** For saying the fee before there is an address, and if the node tries nothing out. A transfer costs about 120,000 gas, and every call pays for the size of the contract. */
 const tokenGas = (t) => (MONEY.decimals ? 2e5 + 40 * (t.code_bytes || 0) : 200000 + 16 * (t.code_bytes || 0) + 300000 <= 1e6 ? 1e6 : 2e6);
 const about = () => (MONEY.decimals ? 'about ' : '');
-const tokenFee = (t) => gasFee(tokenGas(t));
+const tokenFee = (t) => nowFee(gasFee(tokenGas(t)));
 function tokenAmount(t, id = 's-amt') {
   const m = /^(\d*)(?:\.(\d*))?$/.exec($(id).value.replace(/[, ]/g, '')), d = t.decimals || 0, rest = m && (m[2] || '').replace(/0+$/, '');
   if (!m || !(m[1] || m[2])) throw wrong(id, `Enter how many ${tokenName(t)} you want to send.`);
@@ -513,7 +518,7 @@ async function refresh(strict) {
   try {
     const a = await api('/api/account/' + keys.address);
     if (!keys) return;
-    acct = a;
+    acct = a; MONEY.price = a.price || 1000;
     drawBal(a.balance);
     const given = sum(a.delegations), back = sum(a.unbonding), earned = a.delegations.reduce((x, d) => x + (d.unclaimed_rewards || 0), 0);
     drawMine();

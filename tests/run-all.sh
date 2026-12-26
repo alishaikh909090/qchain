@@ -81,6 +81,7 @@ r state-db bash tests/state_db.sh
 r state-low env MODE=--low-memory bash tests/state_db.sh
 r net-faults python3 tests/net_faults.py
 r routes python3 tests/routes.py
+r fees python3 tests/fees.py
 r slow-line env MBIT=10 python3 tests/slow_link.py
 r clocks env MBIT=20 CLOCK=2.4 python3 tests/slow_link.py
 r relay python3 tests/evil_relay.py
@@ -96,6 +97,7 @@ old mixed "${OLD:-}" OLD env HOURS=0.17 EVERY=60 B="$B" B3="${OLD:-}" python3 te
 # the draft of protocol 5: its own checks, and those above that touch its rules on chains made with it
 four() { local n=$1; shift; r "p5-$n" env QCHAIN_NEW_CHAIN_PROTOCOL=5 "$@"; }
 r p5-live python3 tests/protocol5_live.py
+r p5-fees env QCHAIN_NEW_CHAIN_PROTOCOL=5 python3 tests/fees.py
 four testnet ./testnet.sh
 four byzantine ./testnet-byzantine.sh
 four delegate ./testnet-delegate.sh
