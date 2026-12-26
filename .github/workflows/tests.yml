@@ -1,0 +1,28 @@
+# What can be checked in a few minutes on every push. The tests with real networks, damaged disks and attackers take hours: tests/run-all.sh.
+name: tests
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  program:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --release --lib
+      - run: cargo run --release -- selftest
+  rest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo fmt --check && cargo clippy --release --all-targets -- -D warnings
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # the wallet's own implementation against the test vectors, and the built file against its source
+      - run: npm ci && node vectors_check.mjs && node wallet_kat.mjs && npx esbuild entry.mjs --bundle --minify --format=iife --outfile=/tmp/wallet.js && cmp /tmp/wallet.js ../src/wallet.js
+        working-directory: wallet-src
+      - run: ./testnet.sh
+      - run: python3 tests/docs.py
